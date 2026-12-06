@@ -1,0 +1,39 @@
+# Kade owns the callers of its internal crates.
+avoid-breaking-exported-api = false
+# Keep #[cfg(test)] separate from platform conditions so Clippy recognizes test helpers.
+allow-unwrap-in-tests = true
+
+# These are incompatible release lines required by transitive dependencies.
+# The architecture check still requires one version per direct dependency.
+allowed-duplicate-crates = [
+    # Verus macros require 0.4 while derive_more uses 0.10.
+    "convert_case",
+    # cap-primitives uses 3 directly and 2 through fs-set-times.
+    "io-lifetimes",
+    # Platform bindings
+    "block2", "jni", "jni-sys", "objc2", "objc2-app-kit", "objc2-foundation",
+    "objc2-metal", "objc2-quartz-core", "r-efi", "windows", "windows-collections",
+    "windows-core", "windows-future", "windows-implement", "windows-interface",
+    "windows-link", "windows-numerics", "windows-registry", "windows-result",
+    "windows-strings", "windows-sys", "windows-targets", "windows-threading",
+    "windows_aarch64_gnullvm", "windows_aarch64_msvc", "windows_i686_gnu",
+    "windows_i686_msvc", "windows_x86_64_gnu", "windows_x86_64_gnullvm",
+    "windows_x86_64_msvc",
+    # Fonts, graphics and desktop services
+    "ashpd", "font-types", "fontdb", "harfrust", "read-fonts", "skrifa", "zbus",
+    "zbus_macros",
+    # Cryptography and randomness
+    "aes", "cipher", "cpufeatures", "crypto-common", "getrandom", "inout", "rand",
+    "rand_chacha", "rand_core",
+    # Other shared dependencies
+    "base64", "bit-set", "bit-vec", "bitflags", "embedded-io", "hashbrown", "lru",
+    "miniz_oxide", "nom", "ordered-float", "pastey", "quick-xml", "rustc-hash", "spin",
+    "syn", "synstructure", "thiserror", "thiserror-impl",
+]
+
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "Report recoverable failures with Result. A panic can abort the process." },
+    { path = "std::sync::PoisonError::into_inner", reason = "The protected state can be inconsistent after a panic." },
+    { path = "std::sync::PoisonError::get_ref", reason = "The protected state can be inconsistent after a panic." },
+    { path = "std::sync::PoisonError::get_mut", reason = "The protected state can be inconsistent after a panic." },
+]

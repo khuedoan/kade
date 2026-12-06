@@ -1,0 +1,4 @@
+[alias]
+# The pinned stable rustfmt accepts these options on the command line.
+fmt-kade = ["fmt", "--all", "--", "--config", "imports_granularity=Module,format_macro_matchers=true"]
+lint = ["clippy", "--locked", "--workspace", "--all-targets", "--all-features", "--no-deps", "--", "-Dwarnings"]

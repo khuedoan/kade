@@ -1,0 +1,13 @@
+/build/
+/docs/book/
+__pycache__/
+
+/target/
+
+/.gpui
+
+/verification/fuzz/artifacts/
+/verification/fuzz/corpus/
+/verification/fuzz/target/
+
+/verification/system/.lake/
