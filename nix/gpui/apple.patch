@@ -1,0 +1,229 @@
+--- a/src/display_link.rs
++++ b/src/display_link.rs
+@@ -9,7 +9,7 @@
+ use std::cell::{Cell, RefCell};
+ 
+ struct DisplayLinkTargetIvars {
+-    callback: Box<dyn Fn()>,
++    callback: Box<dyn Fn(&CADisplayLink)>,
+ }
+ 
+ define_class!(
+@@ -23,17 +23,17 @@
+ 
+     impl DisplayLinkTarget {
+         #[unsafe(method(displayLinkFired:))]
+-        fn display_link_fired(&self, _link: &CADisplayLink) {
++        fn display_link_fired(&self, link: &CADisplayLink) {
+             // The callback may drop its `DisplayLink`, which calls `invalidate`
+             // and releases the link's strong reference to `self`.
+             let target = self.retain();
+-            (target.ivars().callback)();
++            (target.ivars().callback)(link);
+         }
+     }
+ );
+ 
+ impl DisplayLinkTarget {
+-    fn new(main_thread: MainThreadMarker, callback: impl Fn() + 'static) -> Retained<Self> {
++    fn new(main_thread: MainThreadMarker, callback: impl Fn(&CADisplayLink) + 'static) -> Retained<Self> {
+         let this = Self::alloc(main_thread).set_ivars(DisplayLinkTargetIvars {
+             callback: Box::new(callback),
+         });
+@@ -63,7 +63,7 @@
+         create: impl FnOnce(&AnyObject, Sel) -> Retained<CADisplayLink>,
+         callback: impl Fn() + 'static,
+     ) -> Self {
+-        Self::build(main_thread, false, create, callback)
++        Self::build(main_thread, false, create, move |_| callback())
+     }
+ 
+     /// Creates a `CADisplayLink` registered on the main run loop in common
+@@ -73,14 +73,14 @@
+         create: impl FnOnce(&AnyObject, Sel) -> Retained<CADisplayLink>,
+         callback: impl Fn() + 'static,
+     ) -> Self {
+-        Self::build(main_thread, true, create, callback)
++        Self::build(main_thread, true, create, move |_| callback())
+     }
+ 
+     fn build(
+         main_thread: MainThreadMarker,
+         paused: bool,
+         create: impl FnOnce(&AnyObject, Sel) -> Retained<CADisplayLink>,
+-        callback: impl Fn() + 'static,
++        callback: impl Fn(&CADisplayLink) + 'static,
+     ) -> Self {
+         let target = DisplayLinkTarget::new(main_thread, callback);
+         let link = Self::attach(&target, paused, create);
+@@ -174,6 +174,10 @@
+ }
+ 
+ impl FrameDemand {
++    fn resume(&self) {
++        self.active.set(true);
++    }
++
+     fn stop(&self) {
+         self.active.set(false);
+         self.presented.set(false);
+@@ -204,6 +208,8 @@
+ /// The link pauses after any tick in which GPUI neither presented nor asked for
+ /// another frame, so an idle window receives no callbacks.
+ pub struct DisplayLinkFrames {
++    #[cfg(feature = "presentation-trace")]
++    observer: RefCell<Option<DisplayLink>>,
+     link: RefCell<DisplayLink>,
+     demand: FrameDemand,
+ }
+@@ -216,21 +222,59 @@
+     ) -> Self {
+         Self {
+             link: RefCell::new(DisplayLink::new_paused(main_thread, create, callback)),
++            #[cfg(feature = "presentation-trace")]
++            observer: RefCell::new(None),
+             demand: FrameDemand::default(),
+         }
+     }
+ 
++    /// Sample the view even between GPUI frames. Replace the observer
++    /// alongside the scheduler after a display reconnect.
++    #[cfg(feature = "presentation-trace")]
++    pub fn observe_refreshes(
++        &self,
++        create: impl FnOnce(&AnyObject, Sel) -> Retained<CADisplayLink>,
++    ) {
++        if !crate::presentation::observe_refresh() || self.link.borrow().is_invalidated() {
++            return;
++        }
++        let marker = self.link.borrow()._main_thread;
++        let observer = DisplayLink::build(marker, true, create, crate::presentation::refresh);
++        if !self.link.borrow().is_invalidated() {
++            observer.set_paused(!self.is_active());
++            self.observer.replace(Some(observer));
++        }
++    }
++
++    /// A paused idle link is still active. A detached one must ignore ticks.
++    pub fn is_active(&self) -> bool {
++        self.demand.active.get()
++    }
++
+     pub fn resume(&self) {
+-        self.demand.active.set(true);
++        if self.link.borrow().is_invalidated() {
++            return;
++        }
++        #[cfg(feature = "presentation-trace")]
++        if let Some(observer) = self.observer.borrow().as_ref() {
++            observer.set_paused(false);
++        }
++        self.demand.resume();
+         self.link.borrow().set_paused(false);
+     }
+ 
+     pub fn stop(&self) {
++        #[cfg(feature = "presentation-trace")]
++        if let Some(observer) = self.observer.borrow().as_ref() {
++            observer.set_paused(true);
++        }
+         self.demand.stop();
+         self.link.borrow().set_paused(true);
+     }
+ 
+     pub fn invalidate(&self) {
++        #[cfg(feature = "presentation-trace")]
++        drop(self.observer.take());
+         self.demand.stop();
+         self.link.borrow().invalidate();
+     }
+@@ -238,7 +282,21 @@
+     /// Replaces the `CADisplayLink` with a new one from `create`, keeping the
+     /// frame demand and paused state.
+     pub fn rebuild(&self, create: impl FnOnce(&AnyObject, Sel) -> Retained<CADisplayLink>) {
+-        self.link.borrow_mut().recreate(create);
++        // AppKit can notify the view during creation. Its callback may stop
++        // or invalidate this link. Do not keep a RefCell borrow across it.
++        let target = {
++            let current = self.link.borrow();
++            if current.is_invalidated() {
++                return;
++            }
++            current.target.clone()
++        };
++        let replacement = create(&target, sel!(displayLinkFired:));
++        if self.link.borrow().is_invalidated() {
++            replacement.invalidate();
++            return;
++        }
++        self.link.borrow_mut().recreate(|_, _| replacement);
+     }
+ 
+     pub fn wake(&self) {
+@@ -282,7 +340,7 @@
+     pub fn debug_state(&self) -> DisplayLinkDebugState {
+         DisplayLinkDebugState {
+             attached: !self.link.borrow().is_invalidated(),
+-            active: self.demand.active.get(),
++            active: self.is_active(),
+             paused: self.link.borrow().is_paused(),
+             woken: self.demand.woken.get(),
+         }
+@@ -333,6 +391,39 @@
+     }
+ 
+     #[test]
++    fn a_hidden_window_preserves_demand_until_a_live_display_tick() {
++        let demand = FrameDemand::default();
++        demand.resume();
++        demand.presented.set(true);
++        demand.stop();
++        assert!(!demand.wake(), "input while hidden must not run the link");
++        demand.stop();
++
++        demand.resume();
++        assert!(demand.woken.get());
++        assert!(
++            demand.can_draw_early(),
++            "the old display no longer limits this tick"
++        );
++
++        demand.begin_frame();
++        assert!(!demand.woken.get());
++        assert!(
++            demand.wake(),
++            "an unavailable drawable must schedule another tick"
++        );
++        assert!(!demand.should_pause_after_frame());
++        demand.begin_frame();
++        demand.presented.set(true);
++        assert!(!demand.should_pause_after_frame());
++        demand.begin_frame();
++        assert!(
++            demand.should_pause_after_frame(),
++            "a settled window must stop ticking"
++        );
++    }
++
++    #[test]
+     fn early_draws_cap_at_one_present_until_next_tick() {
+         let demand = FrameDemand::default();
+         assert!(
+@@ -340,7 +431,7 @@
+             "an inactive link does not draw early"
+         );
+ 
+-        demand.active.set(true);
++        demand.resume();
+         assert!(
+             demand.can_draw_early(),
+             "idle active window draws the first keypress immediately"
+@@ -361,7 +452,7 @@
+         demand.presented.set(true);
+         demand.stop();
+         assert!(!demand.can_draw_early());
+-        demand.active.set(true);
++        demand.resume();
+         assert!(
+             demand.can_draw_early(),
+             "stopping resets the presented flag"
