@@ -1,0 +1,237 @@
+--- a/src/display.rs
++++ b/src/display.rs
+@@ -8,7 +8,7 @@
+ use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, point, px, refresh_interval_from_hz, size};
+ use objc2::{msg_send, rc::Retained, sel};
+ use objc2_app_kit::NSScreen;
+-use objc2_foundation::{NSObjectProtocol, ns_string};
++use objc2_foundation::{NSArray, NSObjectProtocol, ns_string};
+ use std::time::Duration;
+ use uuid::Uuid;
+ 
+@@ -25,23 +25,20 @@
+ 
+     /// Get the primary screen - the one with the menu bar, and whose bottom left
+     /// corner is at the origin of the AppKit coordinate system.
+-    pub fn primary() -> Self {
+-        // Instead of iterating through all active systems displays via `all()` we use the first
+-        // NSScreen and gets its CGDirectDisplayID, because we can't be sure that `CGGetActiveDisplayList`
+-        // will always return a list of active displays (machine might be sleeping).
+-        //
+-        // The following is what Chromium does too:
+-        //
+-        // https://chromium.googlesource.com/chromium/src/+/66.0.3359.158/ui/display/mac/screen_mac.mm#56
++    pub fn primary() -> Option<Self> {
+         let main_thread = main_thread_marker().expect("displays require the main thread");
+-        let screens = NSScreen::screens(main_thread);
+-        let screen = screens.firstObject().expect("no primary screen");
+-        let screen_number = screen
++        Self::primary_in(&NSScreen::screens(main_thread))
++    }
++
++    fn primary_in(screens: &NSArray<NSScreen>) -> Option<Self> {
++        // AppKit lists the primary screen first, even if Core Graphics has
++        // not repopulated its active list. Both can be empty during sleep.
++        let screen = screens.firstObject()?;
++        let number = screen
+             .deviceDescription()
+-            .objectForKey(ns_string!("NSScreenNumber"))
+-            .map(|number| unsafe { msg_send![&*number, unsignedIntValue] })
+-            .unwrap_or_default();
+-        Self(screen_number)
++            .objectForKey(ns_string!("NSScreenNumber"))?;
++        // SAFETY: AppKit stores the display ID as an NSNumber.
++        Some(Self(unsafe { msg_send![&*number, unsignedIntValue] }))
+     }
+ 
+     /// Obtains an iterator over all currently active system displays.
+@@ -150,17 +147,42 @@
+     }
+ 
+     fn refresh_interval(&self) -> Option<Duration> {
+-        // `maximumFramesPerSecond` is the ProMotion maximum, where the
+-        // display mode's rate is 0 on built-in panels.
+-        let screen_hertz = self
++        let limits = self
+             .get_nsscreen()
+-            .filter(|screen| screen.respondsToSelector(sel!(maximumFramesPerSecond)))
+-            .map_or(0.0, |screen| screen.maximumFramesPerSecond() as f64);
+-        refresh_interval_from_hz(screen_hertz).or_else(|| {
+-            CGDisplay::new(self.0)
+-                .display_mode()
+-                .and_then(|mode| refresh_interval_from_hz(mode.refresh_rate()))
+-        })
++            .filter(|screen| screen.respondsToSelector(sel!(minimumRefreshInterval)))
++            .map(|screen| RefreshLimits {
++                shortest: screen.minimumRefreshInterval(),
++                longest: screen.maximumRefreshInterval(),
++            });
++        let mode = CGDisplay::new(self.0)
++            .display_mode()
++            .map(|mode| mode.refresh_rate());
++
++        refresh_interval(mode, limits)
++    }
++}
++
++/// AppKit reports equal limits for fixed-rate displays on macOS 12+.
++struct RefreshLimits {
++    shortest: f64,
++    longest: f64,
++}
++
++fn refresh_interval(mode_hz: Option<f64>, limits: Option<RefreshLimits>) -> Option<Duration> {
++    let fixed = mode_hz.and_then(refresh_interval_from_hz);
++    let Some(limits) = limits else {
++        return fixed;
++    };
++    let fastest = Duration::try_from_secs_f64(limits.shortest)
++        .ok()
++        .filter(|duration| !duration.is_zero());
++
++    // GPUI wants the upper rate for variable refresh. On a fixed screen
++    // the selected mode preserves fractional rates, such as 59.94 Hz.
++    if limits.longest > limits.shortest {
++        fastest.or(fixed)
++    } else {
++        fixed.or(fastest)
+     }
+ }
+ 
+@@ -180,3 +202,41 @@
+         })
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{MacDisplay, RefreshLimits, refresh_interval};
++    use objc2_foundation::NSArray;
++    use std::time::Duration;
++
++    #[test]
++    fn no_primary_screen_during_display_loss() {
++        assert!(MacDisplay::primary_in(&NSArray::new()).is_none());
++    }
++
++    #[test]
++    fn selected_fixed_mode_retains_fractional_rates() {
++        for hz in [59.94, 60., 120., 240.] {
++            let limits = RefreshLimits {
++                shortest: 1. / 240.,
++                longest: 1. / 240.,
++            };
++            let expected = Some(Duration::from_secs_f64(1. / hz));
++            assert_eq!(refresh_interval(Some(hz), Some(limits)), expected);
++            assert_eq!(refresh_interval(Some(hz), None), expected);
++        }
++    }
++
++    #[test]
++    fn adaptive_display_reports_its_fastest_interval_even_with_a_zero_mode() {
++        for mode in [None, Some(0.), Some(60.)] {
++            let limits = RefreshLimits {
++                shortest: 1. / 120.,
++                longest: 1. / 24.,
++            };
++            let expected = Some(Duration::from_secs_f64(1. / 120.));
++            assert_eq!(refresh_interval(mode, Some(limits)), expected);
++        }
++        assert_eq!(refresh_interval(Some(0.), None), None);
++    }
++}
+--- a/src/gpui_platform_macos.rs
++++ b/src/gpui_platform_macos.rs
+@@ -6,6 +6,7 @@
+ 
+ mod display;
+ mod display_link;
++mod drawable_request;
+ mod events;
+ mod keyboard;
+ mod pasteboard;
+@@ -43,6 +44,8 @@
+ pub(crate) use platform::*;
+ pub(crate) use window::*;
+ 
++#[cfg(feature = "presentation-trace")]
++pub use gpui_platform_apple::presentation;
+ pub use platform::MacPlatform;
+ 
+ trait BoolExt {
+--- a/src/platform.rs
++++ b/src/platform.rs
+@@ -36,7 +36,7 @@
+     NSApplicationOcclusionState, NSControlStateValueOn, NSCursor, NSDocumentController,
+     NSEventModifierFlags, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel,
+     NSSavePanel, NSScroller, NSScrollerStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
+-    NSWorkspaceWillSleepNotification,
++    NSWorkspaceScreensDidWakeNotification, NSWorkspaceWillSleepNotification,
+ };
+ use objc2_foundation::{
+     NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSProcessInfo, NSString, NSURL,
+@@ -707,7 +707,7 @@
+     }
+ 
+     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+-        Some(Rc::new(MacDisplay::primary()))
++        Some(Rc::new(MacDisplay::primary()?))
+     }
+ 
+     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
+@@ -1396,12 +1396,11 @@
+     }
+ }
+ 
+-/// `observer` must be the app delegate, whose class declares `onSystemSleep:`
+-/// and `onSystemWake:` (see `build_classes`).
++/// The app delegate handles both system power and display wake notifications.
+ fn register_system_power_observers(observer: &AnyObject) {
+     let center = NSWorkspace::sharedWorkspace().notificationCenter();
+-    // SAFETY: both selectors are declared on the delegate class with the
+-    // notification-handler signature these observers are invoked with.
++    // SAFETY: build_classes declares all three notification selectors on
++    // the app delegate with the signature NSNotificationCenter invokes.
+     unsafe {
+         center.addObserver_selector_name_object(
+             observer,
+@@ -1415,6 +1414,13 @@
+             Some(NSWorkspaceDidWakeNotification),
+             None,
+         );
++        // Screens can wake while the machine itself stayed awake.
++        center.addObserver_selector_name_object(
++            observer,
++            objc2::sel!(onScreenParametersChange:),
++            Some(NSWorkspaceScreensDidWakeNotification),
++            None,
++        );
+     }
+ }
+ 
+@@ -1474,6 +1480,7 @@
+ 
+     extern "C" fn on_screen_parameters_change(context: *mut c_void) {
+         let platform = unsafe { &*(context as *const MacPlatform) };
++        MacWindow::displays_changed(platform.1);
+         let callback = platform.0.lock().on_displays_changed.take();
+         if let Some(mut callback) = callback {
+             callback();
+@@ -1522,6 +1529,7 @@
+     extern "C" fn on_system_wake(context: *mut c_void) {
+         // SAFETY: context is the MacPlatform pointer queued above.
+         let platform = unsafe { &*(context as *const MacPlatform) };
++        MacWindow::displays_changed(platform.1);
+         let mut lock = platform.0.lock();
+         if let Some(mut callback) = lock.on_system_wake.take() {
+             drop(lock);
+@@ -1670,7 +1678,8 @@
+         actualStringLength: *mut usize,
+         unicodeString: *mut u16,
+     ) -> u32;
+-    pub(super) fn LMGetKbdType() -> u16;
++    pub(super) fn LMGetKbdType() -> u8;
++    pub(super) fn KBGetLayoutType(keyboard_type: i16) -> u32;
+     pub(super) static kTISPropertyUnicodeKeyLayoutData: CFStringRef;
+     pub(super) static kTISPropertyInputSourceID: CFStringRef;
+     pub(super) static kTISPropertyLocalizedName: CFStringRef;
