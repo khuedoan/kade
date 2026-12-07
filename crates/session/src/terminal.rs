@@ -1,9 +1,11 @@
 //! Host execution, attachment control and the ordered display stream.
 
+mod control;
 mod cursor;
 pub mod flow;
 mod grid;
 
+pub use control::{Claimant, Claims, ClientKey, Priority};
 pub use cursor::{Cursor, StreamId};
 pub use grid::Grid;
 use std::sync::Arc;
