@@ -1,7 +1,10 @@
 //! Host execution, attachment control and the ordered display stream.
 
+mod cursor;
+pub mod flow;
 mod grid;
 
+pub use cursor::{Cursor, StreamId};
 pub use grid::Grid;
 use std::sync::Arc;
 
