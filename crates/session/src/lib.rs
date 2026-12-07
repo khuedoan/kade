@@ -1,5 +1,6 @@
 //! Workspace identities, block lifetimes and valid layout transitions.
 
+mod block;
 mod identity;
 mod lifecycle;
 pub mod names;
@@ -7,6 +8,10 @@ pub mod ownership;
 mod session;
 pub mod terminal;
 
+pub use block::{
+    BlockRegistry, CloseGroup, NewTerminal, NotListed, Presence, RegisteredService,
+    RegisteredTerminal, StartConflict,
+};
 pub use identity::{
     BlockId, BootId, ClientId, CloseId, ID_INPUT_ERROR, ProcessId, ProcessRef, RegistrationId,
     RequestId, SessionId, TerminalBinding, WindowId,
