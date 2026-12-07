@@ -372,3 +372,186 @@ impl DrawableRequest {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{DevicePixels, TestAppContext, size};
+    use objc2::Message;
+    use objc2_foundation::NSSize;
+    use objc2_metal::MTLTexture;
+
+    #[gpui::test]
+    fn request_only_when_the_scene_needs_a_drawable(cx: &mut TestAppContext) {
+        assert!(DrawableRequest::with_schedule(Some("synchronous")).is_none());
+        let mut renderer = MetalRenderer::new(Default::default(), false, false).unwrap();
+        renderer.update_drawable_size(size(DevicePixels(64), DevicePixels(64)));
+        let layer = renderer.layer().unwrap();
+        layer.setMaximumDrawableCount(2);
+        let executor = &cx.background_executor;
+
+        for mode in [None, Some("on-demand")] {
+            let request = DrawableRequest::with_schedule(mode).unwrap();
+            request.prefetch(layer, executor);
+            assert!(request.mailbox.is_idle());
+            assert!(request.worker.get().is_none());
+
+            assert!(matches!(request.for_draw(&renderer, executor), Acquired::Pending));
+            cx.run_until_parked();
+            assert!(matches!(request.for_draw(&renderer, executor), Acquired::Drawable(_)));
+            assert!(request.mailbox.is_idle());
+        }
+    }
+
+    #[gpui::test]
+    fn rebind_waits_for_old_metal_call_without_claiming_its_result(cx: &mut TestAppContext) {
+        let mut renderer = MetalRenderer::new(Default::default(), false, false).unwrap();
+        renderer.update_drawable_size(size(DevicePixels(64), DevicePixels(64)));
+        let layer = renderer.layer().unwrap().retain();
+        layer.setMaximumDrawableCount(2);
+        let request = DrawableRequest::with_schedule(Some("background")).unwrap();
+        let executor = &cx.background_executor;
+
+        for fail in [true, false] {
+            request.prefetch(&layer, executor);
+            let acquisition = request.mailbox.begin().unwrap();
+            request.retire();
+            request.discard();
+            request.prefetch(&layer, executor);
+
+            // Reconnection can keep the same display ID and dimensions.
+            // An old nil result must not cancel the first frame after wake.
+            assert!(matches!(
+                request.for_draw(&renderer, executor),
+                Acquired::Pending
+            ));
+            assert!(request.mailbox.begin().is_none());
+            renderer.set_presents_with_transaction(true);
+            assert!(matches!(
+                request.for_draw(&renderer, executor),
+                Acquired::Pending
+            ));
+            renderer.set_presents_with_transaction(false);
+            if fail {
+                drop(acquisition);
+            } else {
+                autoreleasepool(move |_| acquisition.run());
+            }
+            assert!(request.mailbox.is_idle());
+
+            assert!(matches!(
+                request.for_draw(&renderer, executor),
+                Acquired::Pending
+            ));
+            cx.run_until_parked();
+            assert!(matches!(
+                request.for_draw(&renderer, executor),
+                Acquired::Drawable(_)
+            ));
+        }
+    }
+
+    #[gpui::test]
+    fn drawable_lifecycle(cx: &mut TestAppContext) {
+        let mut renderer = MetalRenderer::new(Default::default(), false, false).unwrap();
+        renderer.update_drawable_size(size(DevicePixels(64), DevicePixels(64)));
+        let layer = renderer.layer().unwrap().retain();
+        layer.setMaximumDrawableCount(2);
+        let executor = &cx.background_executor;
+        let request = DrawableRequest::with_schedule(Some("background")).unwrap();
+        let prefetch = || request.prefetch(&layer, executor);
+        let draw = |renderer: &MetalRenderer| request.for_draw(renderer, executor);
+        let resize = |width| layer.setDrawableSize(NSSize::new(width, 64.));
+        let check_drawable = |renderer: &MetalRenderer, width| {
+            let Acquired::Drawable(drawable) = draw(renderer) else {
+                panic!("expected a drawable of width {width}");
+            };
+            assert_eq!(drawable.texture().width(), width);
+        };
+
+        // The first tick is too early. The next consumes the same request.
+        prefetch();
+        assert!(matches!(draw(&renderer), Acquired::Pending));
+        cx.run_until_parked();
+        check_drawable(&renderer, 64);
+
+        // Resize both after the worker finishes and before it starts.
+        prefetch();
+        cx.run_until_parked();
+        resize(80.);
+        assert!(matches!(draw(&renderer), Acquired::Synchronous));
+        prefetch();
+        resize(96.);
+        assert!(matches!(draw(&renderer), Acquired::Synchronous));
+        prefetch();
+        cx.run_until_parked();
+        check_drawable(&renderer, 96);
+
+        // Stand in for Metal returning nil. Report it once, then recover.
+        prefetch();
+        drop(request.mailbox.begin().unwrap());
+        assert!(matches!(draw(&renderer), Acquired::Failed));
+        assert!(matches!(draw(&renderer), Acquired::Pending));
+        cx.run_until_parked();
+        check_drawable(&renderer, 96);
+
+        // Occlusion while inside Metal must discard the late result and
+        // prevent a second acquisition until the first one returns.
+        prefetch();
+        let acquiring = request.mailbox.begin().unwrap();
+        request.discard();
+        prefetch();
+        cx.run_until_parked();
+        autoreleasepool(move |_| acquiring.run());
+        assert!(request.mailbox.is_idle());
+
+        renderer.set_presents_with_transaction(true);
+        // Dropping an unfinished acquisition must publish failure, even for
+        // a transaction. Check before drawing so a missing guard fails rather
+        // than leaving the test waiting forever.
+        prefetch();
+        drop(request.mailbox.begin().unwrap());
+        assert!(request.mailbox.is_failed());
+        assert!(matches!(draw(&renderer), Acquired::Failed));
+
+        prefetch();
+        cx.run_until_parked();
+        check_drawable(&renderer, 96);
+        prefetch();
+        cx.run_until_parked();
+        resize(112.);
+        assert!(matches!(draw(&renderer), Acquired::Synchronous));
+        prefetch();
+        assert!(matches!(draw(&renderer), Acquired::Synchronous));
+        cx.run_until_parked();
+        assert!(request.mailbox.is_idle());
+
+        // AppKit stops the link before a transaction. Finish only after the
+        // transaction reclaims the call. Both outcomes must wake the waiter.
+        let real = BackgroundExecutor::new(Arc::new(gpui_platform_apple::AppleDispatcher::new()));
+        for fail in [false, true] {
+            prefetch();
+            let acquiring = request.mailbox.begin().unwrap();
+            request.discard();
+            real.scheduler_executor()
+                .spawn_dedicated(move |_| async move {
+                    while acquiring.is_discarded() {
+                        std::thread::yield_now();
+                    }
+                    autoreleasepool(move |_| {
+                        if fail {
+                            drop(acquiring);
+                        } else {
+                            acquiring.run();
+                        }
+                    });
+                })
+                .detach();
+            if fail {
+                assert!(matches!(draw(&renderer), Acquired::Failed));
+            } else {
+                check_drawable(&renderer, 112);
+            }
+        }
+    }
+}
