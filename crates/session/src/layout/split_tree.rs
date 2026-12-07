@@ -1,3 +1,5 @@
+mod restore;
+
 use super::{PaneMove, SplitAnchor, SplitRatio, floating};
 use serde::{Deserialize, Serialize};
 use std::mem;
