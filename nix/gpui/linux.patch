@@ -1,0 +1,125 @@
+--- a/src/gpui_platform_linux.rs
++++ b/src/gpui_platform_linux.rs
+@@ -2,3 +2,5 @@
+ mod linux;
++#[cfg(feature = "presentation-trace")]
++pub mod presentation;
+ 
+-pub use linux::{current_platform, linux_platform};
++pub use linux::{NotificationSound, current_platform, linux_platform, show_system_notification};
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -1471,6 +1471,7 @@
+     mut modifiers: gpui::Modifiers,
+     keycode: Keycode,
+ ) -> gpui::Keystroke {
++    const PLAY_PAUSE_KEYCODE: u32 = 164 + 8;
+     let key_utf32 = state.key_get_utf32(keycode);
+     let key_utf8 = state.key_get_utf8(keycode);
+     let key_sym = state.key_get_one_sym(keycode);
+@@ -1490,6 +1491,20 @@
+         Keysym::XF86_New => "new".to_owned(),
+         Keysym::XF86_Open => "open".to_owned(),
+         Keysym::XF86_Save => "save".to_owned(),
++        Keysym::XF86_AudioPlay if u32::from(keycode) == PLAY_PAUSE_KEYCODE => {
++            "media_play_pause".to_owned()
++        }
++        Keysym::XF86_AudioPlay => "media_play".to_owned(),
++        Keysym::XF86_AudioPause => "media_pause".to_owned(),
++        Keysym::XF86_AudioStop => "media_stop".to_owned(),
++        Keysym::XF86_AudioForward => "media_fast_forward".to_owned(),
++        Keysym::XF86_AudioRewind => "media_rewind".to_owned(),
++        Keysym::XF86_AudioNext => "media_next".to_owned(),
++        Keysym::XF86_AudioPrev => "media_previous".to_owned(),
++        Keysym::XF86_AudioRecord => "media_record".to_owned(),
++        Keysym::XF86_AudioLowerVolume => "volume_down".to_owned(),
++        Keysym::XF86_AudioRaiseVolume => "volume_up".to_owned(),
++        Keysym::XF86_AudioMute => "volume_mute".to_owned(),
+ 
+         Keysym::comma => ",".to_owned(),
+         Keysym::period => ".".to_owned(),
+--- a/src/linux/system_notifications.rs
++++ b/src/linux/system_notifications.rs
+@@ -2,18 +2,54 @@
+ //! `notify-rust`.
+ 
+ use gpui_util::collections::FxHashMap;
+-use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
+ use std::rc::Rc;
+ 
+ use futures::StreamExt as _;
+ use futures::channel::mpsc;
+ use gpui::{
+-    ForegroundExecutor, SharedString, SystemNotification, SystemNotificationResponse, Task,
++    App, ForegroundExecutor, SharedString, SystemNotification, SystemNotificationResponse, Task,
+ };
++use notify_rust::Hint;
+ 
+ /// The XDG action key invoked when the user activates the notification body
+ /// rather than a specific action button.
+ const DEFAULT_ACTION: &str = "default";
++
++/// Sound hints for the desktop notification service.
++#[derive(Clone, Copy)]
++pub enum NotificationSound {
++    /// Use the service's default sound policy.
++    Default,
++    /// Request the sound theme's new message sound.
++    Theme,
++    /// Ask the service to suppress sound.
++    Silent,
++}
++
++thread_local! {
++    static SOUND: Cell<NotificationSound> = const { Cell::new(NotificationSound::Default) };
++}
++
++/// Posts a system notification with an XDG sound hint.
++pub fn show_system_notification(
++    app: &App,
++    notification: SystemNotification,
++    sound: NotificationSound,
++) {
++    // GPUI hands the notification to the platform synchronously. Scope the hint to this call
++    // because GPUI's platform-independent notification has no sound field.
++    struct Restore(NotificationSound);
++
++    impl Drop for Restore {
++        fn drop(&mut self) {
++            SOUND.set(self.0);
++        }
++    }
++
++    let _restore = Restore(SOUND.replace(sound));
++    app.show_system_notification(notification);
++}
+ 
+ type ResponseCallback = Rc<RefCell<Option<Box<dyn FnMut(SystemNotificationResponse)>>>>;
+ 
+@@ -44,6 +80,15 @@
+             .summary(&notification.title)
+             .body(&notification.body)
+             .action(DEFAULT_ACTION, DEFAULT_ACTION);
++        match SOUND.get() {
++            NotificationSound::Default => {}
++            NotificationSound::Theme => {
++                builder.hint(Hint::SoundName("message-new-instant".to_owned()));
++            }
++            NotificationSound::Silent => {
++                builder.hint(Hint::SuppressSound(true));
++            }
++        }
+         let mut action_ids = FxHashMap::default();
+         for (index, action) in notification.actions.iter().enumerate() {
+             let transport_id = format!("gpui-action-{index}");
+--- a/src/linux.rs
++++ b/src/linux.rs
+@@ -21,6 +21,7 @@
+ pub(crate) use headless::*;
+ pub(crate) use keyboard::*;
+ pub(crate) use platform::*;
++pub use system_notifications::{NotificationSound, show_system_notification};
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) use text_system::*;
+ #[cfg(feature = "wayland")]
