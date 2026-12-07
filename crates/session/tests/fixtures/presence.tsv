@@ -1,0 +1,180 @@
+hold-session true session
+restore-session false listed
+expire-session false listed
+hold-windows true windows
+restore-windows false listed
+expire-windows false listed
+hold-panes true panes
+restore-panes false listed
+expire-panes false listed
+close true closing
+exit true exited
+stale-exit false listed
+close true closing	hold-session false closing
+close true closing	restore-session false closing
+close true closing	expire-session false closing
+close true closing	hold-windows false closing
+close true closing	restore-windows false closing
+close true closing	expire-windows false closing
+close true closing	hold-panes false closing
+close true closing	restore-panes false closing
+close true closing	expire-panes false closing
+close true closing	close false closing
+close true closing	exit true exited
+close true closing	stale-exit false closing
+exit true exited	hold-session false exited
+exit true exited	restore-session false exited
+exit true exited	expire-session false exited
+exit true exited	hold-windows false exited
+exit true exited	restore-windows false exited
+exit true exited	expire-windows false exited
+exit true exited	hold-panes false exited
+exit true exited	restore-panes false exited
+exit true exited	expire-panes false exited
+exit true exited	close false exited
+exit true exited	exit false exited
+exit true exited	stale-exit false exited
+hold-session true session	hold-session false session
+hold-session true session	restore-session true listed
+hold-session true session	expire-session true closing
+hold-session true session	hold-windows false session
+hold-session true session	restore-windows false session
+hold-session true session	expire-windows false session
+hold-session true session	hold-panes false session
+hold-session true session	restore-panes false session
+hold-session true session	expire-panes false session
+hold-session true session	close false session
+hold-session true session	exit true exited
+hold-session true session	stale-exit false session
+hold-session true session	restore-session true listed	hold-session true session
+hold-session true session	restore-session true listed	restore-session false listed
+hold-session true session	restore-session true listed	expire-session false listed
+hold-session true session	restore-session true listed	hold-windows true windows
+hold-session true session	restore-session true listed	restore-windows false listed
+hold-session true session	restore-session true listed	expire-windows false listed
+hold-session true session	restore-session true listed	hold-panes true panes
+hold-session true session	restore-session true listed	restore-panes false listed
+hold-session true session	restore-session true listed	expire-panes false listed
+hold-session true session	restore-session true listed	close true closing
+hold-session true session	restore-session true listed	exit true exited
+hold-session true session	restore-session true listed	stale-exit false listed
+hold-session true session	expire-session true closing	hold-session false closing
+hold-session true session	expire-session true closing	restore-session false closing
+hold-session true session	expire-session true closing	expire-session false closing
+hold-session true session	expire-session true closing	hold-windows false closing
+hold-session true session	expire-session true closing	restore-windows false closing
+hold-session true session	expire-session true closing	expire-windows false closing
+hold-session true session	expire-session true closing	hold-panes false closing
+hold-session true session	expire-session true closing	restore-panes false closing
+hold-session true session	expire-session true closing	expire-panes false closing
+hold-session true session	expire-session true closing	close false closing
+hold-session true session	expire-session true closing	exit true exited
+hold-session true session	expire-session true closing	stale-exit false closing
+hold-session true session	exit true exited	hold-session false exited
+hold-session true session	exit true exited	restore-session false exited
+hold-session true session	exit true exited	expire-session false exited
+hold-session true session	exit true exited	hold-windows false exited
+hold-session true session	exit true exited	restore-windows false exited
+hold-session true session	exit true exited	expire-windows false exited
+hold-session true session	exit true exited	hold-panes false exited
+hold-session true session	exit true exited	restore-panes false exited
+hold-session true session	exit true exited	expire-panes false exited
+hold-session true session	exit true exited	close false exited
+hold-session true session	exit true exited	exit false exited
+hold-session true session	exit true exited	stale-exit false exited
+hold-windows true windows	hold-session false windows
+hold-windows true windows	restore-session false windows
+hold-windows true windows	expire-session false windows
+hold-windows true windows	hold-windows false windows
+hold-windows true windows	restore-windows true listed
+hold-windows true windows	expire-windows true closing
+hold-windows true windows	hold-panes false windows
+hold-windows true windows	restore-panes false windows
+hold-windows true windows	expire-panes false windows
+hold-windows true windows	close false windows
+hold-windows true windows	exit true exited
+hold-windows true windows	stale-exit false windows
+hold-windows true windows	restore-windows true listed	hold-session true session
+hold-windows true windows	restore-windows true listed	restore-session false listed
+hold-windows true windows	restore-windows true listed	expire-session false listed
+hold-windows true windows	restore-windows true listed	hold-windows true windows
+hold-windows true windows	restore-windows true listed	restore-windows false listed
+hold-windows true windows	restore-windows true listed	expire-windows false listed
+hold-windows true windows	restore-windows true listed	hold-panes true panes
+hold-windows true windows	restore-windows true listed	restore-panes false listed
+hold-windows true windows	restore-windows true listed	expire-panes false listed
+hold-windows true windows	restore-windows true listed	close true closing
+hold-windows true windows	restore-windows true listed	exit true exited
+hold-windows true windows	restore-windows true listed	stale-exit false listed
+hold-windows true windows	expire-windows true closing	hold-session false closing
+hold-windows true windows	expire-windows true closing	restore-session false closing
+hold-windows true windows	expire-windows true closing	expire-session false closing
+hold-windows true windows	expire-windows true closing	hold-windows false closing
+hold-windows true windows	expire-windows true closing	restore-windows false closing
+hold-windows true windows	expire-windows true closing	expire-windows false closing
+hold-windows true windows	expire-windows true closing	hold-panes false closing
+hold-windows true windows	expire-windows true closing	restore-panes false closing
+hold-windows true windows	expire-windows true closing	expire-panes false closing
+hold-windows true windows	expire-windows true closing	close false closing
+hold-windows true windows	expire-windows true closing	exit true exited
+hold-windows true windows	expire-windows true closing	stale-exit false closing
+hold-windows true windows	exit true exited	hold-session false exited
+hold-windows true windows	exit true exited	restore-session false exited
+hold-windows true windows	exit true exited	expire-session false exited
+hold-windows true windows	exit true exited	hold-windows false exited
+hold-windows true windows	exit true exited	restore-windows false exited
+hold-windows true windows	exit true exited	expire-windows false exited
+hold-windows true windows	exit true exited	hold-panes false exited
+hold-windows true windows	exit true exited	restore-panes false exited
+hold-windows true windows	exit true exited	expire-panes false exited
+hold-windows true windows	exit true exited	close false exited
+hold-windows true windows	exit true exited	exit false exited
+hold-windows true windows	exit true exited	stale-exit false exited
+hold-panes true panes	hold-session false panes
+hold-panes true panes	restore-session false panes
+hold-panes true panes	expire-session false panes
+hold-panes true panes	hold-windows false panes
+hold-panes true panes	restore-windows false panes
+hold-panes true panes	expire-windows false panes
+hold-panes true panes	hold-panes false panes
+hold-panes true panes	restore-panes true listed
+hold-panes true panes	expire-panes true closing
+hold-panes true panes	close false panes
+hold-panes true panes	exit true exited
+hold-panes true panes	stale-exit false panes
+hold-panes true panes	restore-panes true listed	hold-session true session
+hold-panes true panes	restore-panes true listed	restore-session false listed
+hold-panes true panes	restore-panes true listed	expire-session false listed
+hold-panes true panes	restore-panes true listed	hold-windows true windows
+hold-panes true panes	restore-panes true listed	restore-windows false listed
+hold-panes true panes	restore-panes true listed	expire-windows false listed
+hold-panes true panes	restore-panes true listed	hold-panes true panes
+hold-panes true panes	restore-panes true listed	restore-panes false listed
+hold-panes true panes	restore-panes true listed	expire-panes false listed
+hold-panes true panes	restore-panes true listed	close true closing
+hold-panes true panes	restore-panes true listed	exit true exited
+hold-panes true panes	restore-panes true listed	stale-exit false listed
+hold-panes true panes	expire-panes true closing	hold-session false closing
+hold-panes true panes	expire-panes true closing	restore-session false closing
+hold-panes true panes	expire-panes true closing	expire-session false closing
+hold-panes true panes	expire-panes true closing	hold-windows false closing
+hold-panes true panes	expire-panes true closing	restore-windows false closing
+hold-panes true panes	expire-panes true closing	expire-windows false closing
+hold-panes true panes	expire-panes true closing	hold-panes false closing
+hold-panes true panes	expire-panes true closing	restore-panes false closing
+hold-panes true panes	expire-panes true closing	expire-panes false closing
+hold-panes true panes	expire-panes true closing	close false closing
+hold-panes true panes	expire-panes true closing	exit true exited
+hold-panes true panes	expire-panes true closing	stale-exit false closing
+hold-panes true panes	exit true exited	hold-session false exited
+hold-panes true panes	exit true exited	restore-session false exited
+hold-panes true panes	exit true exited	expire-session false exited
+hold-panes true panes	exit true exited	hold-windows false exited
+hold-panes true panes	exit true exited	restore-windows false exited
+hold-panes true panes	exit true exited	expire-windows false exited
+hold-panes true panes	exit true exited	hold-panes false exited
+hold-panes true panes	exit true exited	restore-panes false exited
+hold-panes true panes	exit true exited	expire-panes false exited
+hold-panes true panes	exit true exited	close false exited
+hold-panes true panes	exit true exited	exit false exited
+hold-panes true panes	exit true exited	stale-exit false exited

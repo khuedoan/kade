@@ -176,3 +176,104 @@ fn a_nonvisual_service_runs_before_and_after_placement() -> Result<(), Box<dyn E
     assert_eq!(receiver.into_iter().collect::<Vec<_>>(), [1, 2, 3]);
     Ok(())
 }
+
+fn group(name: &str) -> CloseGroup {
+    let key = NonZeroU128::MIN;
+    match name {
+        "windows" => CloseGroup::Windows(CloseId(key)),
+        "panes" => CloseGroup::Panes(CloseId(key)),
+        "session" => CloseGroup::Session(SessionId(key)),
+        _ => panic!("unknown group {name}"),
+    }
+}
+
+#[test]
+fn lean_terminal_presence() {
+    let host = BootId(NonZeroU128::MIN);
+    let block = BlockId(host.0);
+    let live = terminal("build", block, ProcessId(host.0));
+    let stale = ProcessRef {
+        process: ProcessId(NonZeroU128::new(2).unwrap()),
+        ..live.process
+    };
+    for path in include_str!("../../tests/fixtures/presence.tsv").lines() {
+        let mut blocks = BlockRegistry::<_, ()>::new(host);
+        blocks.insert_terminal(unplaced(&live), 1).unwrap();
+        for event in path.split('\t') {
+            let mut fields = event.split_whitespace();
+            let action = fields.next().unwrap();
+            let accepted = match action {
+                "exit" => blocks.remove(live.process).is_some(),
+                "stale-exit" => blocks.remove(stale).is_some(),
+                "close" => blocks.close(block).is_some(),
+                _ => {
+                    let (action, owner) = action.split_once('-').unwrap();
+                    let owner = group(owner);
+                    match action {
+                        "hold" => blocks.hold(owner, &BTreeSet::from([block])).is_ok(),
+                        "restore" => blocks.restore(owner) == [block],
+                        "expire" => blocks.expire(owner) == [block],
+                        _ => panic!("unknown event {action}"),
+                    }
+                }
+            };
+            assert_eq!(
+                accepted,
+                fields.next().unwrap().parse::<bool>().unwrap(),
+                "{path}"
+            );
+            let expected = fields.next().unwrap();
+            let presence = match expected {
+                "exited" => None,
+                "listed" => Some(Presence::Listed),
+                "closing" => Some(Presence::Closing),
+                name => Some(Presence::Held(group(name))),
+            };
+            assert_eq!(
+                blocks.resolve(live.process).map(|entry| entry.presence),
+                presence,
+                "{path}"
+            );
+            assert_eq!(
+                blocks.listed().count(),
+                usize::from(expected == "listed"),
+                "{path}"
+            );
+            assert_eq!(
+                blocks.check_start(&live).is_ok(),
+                expected == "exited",
+                "{path}"
+            );
+            assert!(fields.next().is_none());
+        }
+    }
+}
+
+#[test]
+fn a_failed_group_close_keeps_the_other_terminals_listed_and_in_order() {
+    let mut blocks = BlockRegistry::<_, ()>::new(BootId(NonZeroU128::MIN));
+    let [a, b, c, d] = [1, 2, 3, 4].map(|n| {
+        let id = NonZeroU128::new(n).unwrap();
+        terminal(&n.to_string(), BlockId(id), ProcessId(id))
+    });
+    for pane in [&a, &b, &c] {
+        blocks.insert_terminal(unplaced(pane), ()).unwrap();
+    }
+    let pair = BTreeSet::from([a.process.block, b.process.block]);
+    blocks
+        .hold(group("panes"), &BTreeSet::from([b.process.block]))
+        .unwrap();
+    assert!(blocks.hold(group("windows"), &pair).is_err());
+    let mut split = unplaced(&d);
+    split.after = Some(a.process.block);
+    blocks.insert_terminal(split, ()).unwrap();
+    let order = |blocks: &BlockRegistry<(), ()>| {
+        blocks
+            .listed()
+            .map(|pane| pane.binding.process)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&blocks), [a.process, d.process, c.process]);
+    assert_eq!(blocks.restore(group("panes")), [b.process.block]);
+    assert_eq!(order(&blocks), [a.process, b.process, d.process, c.process]);
+}
