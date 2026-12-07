@@ -790,3 +790,60 @@
  version = "0.12.1"
  
  [target.'cfg(target_os = "macos")'.dependencies.raw-window-handle]
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -98,6 +98,21 @@
+     Cow::Owned(String::from_utf16(&[code as u16]).unwrap())
+ }
+ 
++fn physical_key_code(code: u16) -> gpui::NativeKeyCode {
++    const SECTION: u16 = 0x0a;
++    const GRAVE: u16 = 0x32;
++    // AppKit exchanges these two virtual key codes on an ISO keyboard.
++    let code = if matches!(code, SECTION | GRAVE)
++        // SAFETY: AppKit delivers key events on the main thread.
++        && unsafe { crate::KBGetLayoutType(i16::from(LMGetKbdType())) } == u32::from_be_bytes(*b"ISO ")
++    {
++        if code == SECTION { GRAVE } else { SECTION }
++    } else {
++        code
++    };
++    gpui::NativeKeyCode::Mac(code)
++}
++
+ fn read_modifiers(native_event: &NSEvent) -> Modifiers {
+     let modifiers = native_event.modifierFlags();
+     let control = modifiers.contains(NSEventModifierFlags::Control);
+@@ -145,6 +160,10 @@
+             }
+             NSEventType::KeyDown => Some(PlatformInput::KeyDown(KeyDownEvent {
+                 keystroke: parse_keystroke(native_event),
++                physical_key: Some(gpui::PhysicalKey {
++                    code: physical_key_code(native_event.keyCode()),
++                    modifiers: read_modifiers(native_event),
++                }),
+                 is_held: native_event.isARepeat(),
+                 prefer_character_input: false,
+             })),
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -507,7 +507,19 @@
+         }
+     };
+ 
++    // Device-specific masks from IOKit/hidsystem/IOLLEvent.h.
++    const LEFT_ALT: usize = 0x20;
++    const RIGHT_ALT: usize = 0x40;
++    const BOTH_ALT: usize = LEFT_ALT | RIGHT_ALT;
++    let alt_side = match (alt, modifiers.bits() & BOTH_ALT) {
++        (true, LEFT_ALT) => Some(gpui::AltSide::Left),
++        (true, RIGHT_ALT) => Some(gpui::AltSide::Right),
++        (true, BOTH_ALT) => Some(gpui::AltSide::Both),
++        _ => None,
++    };
++
+     Keystroke {
++        alt_side,
+         modifiers: Modifiers {
+             control,
+             alt,
