@@ -7,6 +7,7 @@ pub mod names;
 pub mod ownership;
 mod session;
 pub mod terminal;
+mod undo;
 
 pub use block::{
     BlockRegistry, CloseGroup, NewTerminal, NotListed, Presence, RegisteredService,
@@ -18,6 +19,7 @@ pub use identity::{
 };
 pub use lifecycle::Lifecycle;
 pub use session::{MAX_HOSTED_SESSIONS, SessionScope, SessionView};
+pub use undo::UndoOrder;
 
 /// Maximum terminal count in one host catalog or saved workspace.
 pub const MAX_HOSTED_TERMINALS: usize = 1024;
