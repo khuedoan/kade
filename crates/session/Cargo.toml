@@ -1,0 +1,23 @@
+[package]
+name = "kade-session"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+schema = ["dep:schemars"]
+
+[dependencies]
+schemars = { workspace = true, optional = true }
+thiserror.workspace = true
+serde = { workspace = true, features = ["derive"] }
+vstd = "=0.0.0-2026-12-20-0236"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true
