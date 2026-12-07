@@ -4,6 +4,7 @@ mod identity;
 mod lifecycle;
 pub mod names;
 mod session;
+pub mod terminal;
 
 pub use identity::{
     BlockId, BootId, ClientId, CloseId, ID_INPUT_ERROR, ProcessId, ProcessRef, RegistrationId,
