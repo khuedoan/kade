@@ -3,6 +3,7 @@
 mod identity;
 mod lifecycle;
 pub mod names;
+pub mod ownership;
 mod session;
 pub mod terminal;
 
