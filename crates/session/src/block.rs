@@ -2,6 +2,8 @@
 
 mod presence;
 mod registry;
+#[cfg(test)]
+mod tests;
 
 pub use presence::{CloseGroup, NotListed, Presence};
 pub use registry::{
