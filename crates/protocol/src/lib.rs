@@ -7,6 +7,7 @@ pub mod frame;
 pub mod pairing;
 mod rejection;
 pub mod shared;
+pub mod tunnel;
 
 pub use kade_session::{
     BlockId, BootId, ClientId, CloseId, ProcessId, ProcessRef, RegistrationId, RequestId,
