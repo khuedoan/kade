@@ -158,3 +158,6 @@ pub(crate) fn append_message(data: &mut Vec<u8>, op: u8, chunk: &[u8]) -> io::Re
     data.extend_from_slice(chunk);
     Ok(false)
 }
+
+#[cfg(test)]
+mod tests;
