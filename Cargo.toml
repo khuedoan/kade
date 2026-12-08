@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/protocol",
     "crates/session",
 ]
 exclude = [
@@ -72,6 +73,7 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 image = { version = "0.25", default-features = false }
 iroh = { version = "1.6", default-features = false }
 iroh-relay = "1.6"
+kade-protocol = { path = "crates/protocol" }
 kade-session = { path = "crates/session" }
 libc = "0.2"
 mlua = "0.12"

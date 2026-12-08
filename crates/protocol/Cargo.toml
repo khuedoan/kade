@@ -1,0 +1,23 @@
+[package]
+name = "kade-protocol"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+schema = ["dep:schemars", "kade-session/schema"]
+
+[dependencies]
+schemars = { workspace = true, optional = true }
+thiserror.workspace = true
+kade-session.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde-value.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+strum = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+anyhow.workspace = true
