@@ -2,7 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod connection;
 pub mod frame;
+pub mod pairing;
 mod rejection;
 
 pub use kade_session::{
