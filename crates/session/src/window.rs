@@ -1,5 +1,6 @@
 //! A window places blocks in a split tree and floating groups.
 
+mod restore;
 pub mod selection;
 
 use crate::layout::{FloatingPane, TiledLayout, floating};
