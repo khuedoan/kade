@@ -332,3 +332,137 @@ fn a_move_joins_the_anchors_layer_and_keeps_the_requested_fraction() {
     assert_eq!(groups, [group()]);
     assert_eq!(shape(&layout.layer(&groups, None).unwrap()), "y35(3,0)");
 }
+
+#[test]
+fn editing_siblings_does_not_rebalance_the_other_columns() {
+    let mut tree = columns();
+    let mut groups = Vec::new();
+    let mut plan = PaneMove {
+        pane: 2,
+        anchor: 1.into(),
+        placement: SplitPlacement::Before(SplitAxis::Horizontal),
+        ratio: Some(SplitRatio::from_percent(25).unwrap()),
+    };
+    plan.apply(&mut tree, &mut groups, AutoBalance).unwrap();
+    assert_eq!(tree.split_ratio(), Some((1, 3)));
+    assert_eq!(shape(&tree), "x33(0,x25(2,1))");
+
+    plan.ratio = None;
+    plan.apply(&mut tree, &mut groups, AutoBalance).unwrap();
+    assert_eq!(shape(&tree), "x33(0,x25(2,1))");
+
+    plan.placement = SplitPlacement::After(SplitAxis::Horizontal);
+    plan.apply(&mut tree, &mut groups, AutoBalance).unwrap();
+    assert_eq!(tree.split_ratio(), Some((1, 3)));
+    assert_eq!(shape(&tree), "x33(0,x50(1,2))");
+}
+
+#[test]
+fn a_refused_split_move_keeps_the_tree_and_the_floating_groups() {
+    let mut layout = columns();
+    let mut groups = vec![group()];
+    let mut plan = PaneMove {
+        pane: 0,
+        anchor: 1.into(),
+        placement: SplitPlacement::After(SplitAxis::Vertical),
+        ratio: Some(SplitRatio::from_percent(25).unwrap()),
+    };
+    assert_eq!(
+        plan.apply(&mut layout, &mut groups, AutoBalance),
+        Err(LayoutError::Floating(floating::FloatingError::LastDocked))
+    );
+    assert_eq!(layout, columns());
+    assert_eq!(groups, [group()]);
+
+    groups[0].minimized = true;
+    plan.pane = 3;
+    plan.anchor = 5.into();
+    assert_eq!(
+        plan.apply(&mut layout, &mut groups, AutoBalance),
+        Err(LayoutError::InvalidPlacement)
+    );
+    assert_eq!(layout, columns());
+    assert_eq!(
+        groups,
+        [FloatingPane {
+            minimized: true,
+            ..group()
+        }]
+    );
+
+    let last = u8::try_from(TiledLayout::MAX_LEVELS - 1).unwrap();
+    let mut deep = TiledLayout::Pane { pane: 0 };
+    for pane in 1..=last {
+        assert!(deep.split(pane - 1, pane, SplitAxis::Horizontal));
+    }
+    assert!(deep.valid_for(TiledLayout::MAX_LEVELS));
+    let original = deep.clone();
+    plan.anchor = last.into();
+    plan.pane = last + 1;
+    assert_eq!(
+        plan.apply(&mut deep, &mut Vec::new(), AnchorOnly),
+        Err(LayoutError::InvalidPlacement)
+    );
+    assert_eq!(deep, original);
+}
+
+#[test]
+fn undo_wraps_the_smallest_live_group_that_contains_the_saved_neighbors() {
+    use SplitAxis::{Horizontal, Vertical};
+    for axis in [Horizontal, Vertical] {
+        for split in [1, 2] {
+            let mut saved = TiledLayout::Pane { pane: 0 };
+            assert!(saved.split(0, 4, Vertical));
+            assert!(saved.split(4, 1, Horizontal));
+            assert!(saved.split(1, 2, Vertical));
+            assert!(saved.split(4, 5, Horizontal));
+
+            let mut live = saved
+                .filter_map_panes(|pane| (pane < 4).then_some(pane))
+                .unwrap();
+            assert!(live.split(split, 3, axis));
+            let mut expected = saved.clone();
+            assert!(expected.split(split, 3, axis));
+
+            let projection = saved.filter_map_panes(|pane| Some(Some(pane))).unwrap();
+            live.restore_splits(&projection, 4).unwrap();
+            assert_eq!(live, expected);
+        }
+    }
+}
+
+#[test]
+fn undo_keeps_a_divider_when_a_pane_crosses_the_edge_of_the_neighbor_group() {
+    use SplitAxis::{Horizontal, Vertical};
+
+    let mut saved = TiledLayout::Pane { pane: 3 };
+    assert!(saved.split(3, 2, Vertical));
+    assert!(saved.split(3, 0, Horizontal));
+    assert!(saved.split(0, 1, Vertical));
+    let projection = saved.filter_map_panes(|pane| Some(Some(pane))).unwrap();
+    let remaining = saved
+        .filter_map_panes(|pane| (pane < 3).then_some(pane))
+        .unwrap();
+
+    for moved in [0, 1] {
+        let mut swapped = remaining.clone();
+        swapped.swap_panes(moved, 2);
+        let mut expected = saved.clone();
+        expected.swap_panes(moved, 2);
+        swapped.restore_splits(&projection, 3).unwrap();
+        assert_eq!(swapped, expected);
+
+        for axis in [Horizontal, Vertical] {
+            let mut live = remaining
+                .filter_map_panes(|pane| (pane != moved).then_some(pane))
+                .unwrap();
+            assert!(live.split(2, moved, axis));
+            let mut expected = saved
+                .filter_map_panes(|pane| (pane != moved).then_some(pane))
+                .unwrap();
+            assert!(expected.split(2, moved, axis));
+            live.restore_splits(&projection, 3).unwrap();
+            assert_eq!(live, expected);
+        }
+    }
+}
