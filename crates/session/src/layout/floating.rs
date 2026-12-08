@@ -295,3 +295,6 @@ pub fn remap<Id: Copy + Eq, New>(
     }
     kept
 }
+
+#[cfg(test)]
+mod tests;
