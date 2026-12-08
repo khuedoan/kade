@@ -1,5 +1,7 @@
 //! A window places blocks in a split tree and floating groups.
 
+pub mod selection;
+
 use crate::layout::{FloatingPane, TiledLayout, floating};
 use crate::{BlockId, SessionId, WindowFocus, WindowId};
 use serde::{Deserialize, Serialize};
