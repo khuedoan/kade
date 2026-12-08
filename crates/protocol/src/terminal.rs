@@ -6,12 +6,14 @@ pub const TERMINAL_SERVICE: u8 = 1;
 mod error;
 mod grid_size;
 mod names;
+mod position;
 
 use crate::{BlockId, BootId, ProcessId, ProcessRef};
 pub use error::TerminalError;
 pub use grid_size::GridSize;
 pub use kade_session::terminal::{Grid as Geometry, valid_name};
 pub use names::pane_display_name;
+pub use position::{FocusMode, Position, ResumeRequest};
 
 /// Maximum aggregate size of one screen or history record on the wire.
 pub const SNAPSHOT_RECORD_LIMIT: usize = 8 * 1024 * 1024;
