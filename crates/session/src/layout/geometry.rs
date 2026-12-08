@@ -243,3 +243,64 @@ pub fn adjacent_pane<T: Ord>(
         .min()
         .map(|(_, _, _, id)| id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::SplitRatio;
+
+    #[test]
+    fn a_divider_with_an_invalid_ratio_uses_the_available_midpoint() {
+        for ratio in [(0, 0), (9, 8), (u32::MAX, 1)] {
+            let divider = SplitDivider {
+                axis: SplitAxis::Horizontal,
+                bounds: PaneBounds::new(11, 7),
+                offset: 0,
+                first: 0,
+                second: 1,
+                ratio,
+            };
+            for span in [0, 1, 2, 11, i32::MAX] {
+                assert_eq!(
+                    divider.offset_at(span),
+                    span / 2,
+                    "ratio {ratio:?}, span {span}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extreme_nested_splits_fit_tiny_viewports() {
+        let mut layout = SplitTree::Pane { pane: 0 };
+        assert!(layout.split(0, 1, SplitAxis::Horizontal));
+        assert!(layout.split(1, 2, SplitAxis::Vertical));
+        assert!(layout.resize_divider(0, 1, SplitRatio::from_percent(1).unwrap()));
+        assert!(layout.resize_divider(1, 2, SplitRatio::from_percent(99).unwrap()));
+
+        for (span, widths, heights) in [
+            (0, [0, 0, 0], [0, 0, 0]),
+            (1, [0, 1, 1], [1, 0, 1]),
+            (2, [1, 1, 1], [2, 1, 1]),
+            (1_000, [10, 990, 990], [1_000, 990, 10]),
+        ] {
+            let mut panes = Vec::new();
+            visit_layout(
+                &layout,
+                PaneBounds::new(span, span),
+                |_, pane| panes.push(pane),
+                |_| {},
+            );
+            assert_eq!(
+                panes.iter().map(|pane| pane.width()).collect::<Vec<_>>(),
+                widths
+            );
+            assert_eq!(
+                panes.iter().map(|pane| pane.height()).collect::<Vec<_>>(),
+                heights
+            );
+            assert_eq!(panes[0].right, panes[1].left);
+            assert_eq!(panes[1].bottom, panes[2].top);
+        }
+    }
+}
