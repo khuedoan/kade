@@ -1,6 +1,7 @@
 //! Workspace identities, block lifetimes and valid layout transitions.
 
 mod block;
+mod focus;
 mod identity;
 pub mod layout;
 mod lifecycle;
@@ -9,11 +10,13 @@ pub mod ownership;
 mod session;
 pub mod terminal;
 mod undo;
+pub mod window;
 
 pub use block::{
     BlockRegistry, CloseGroup, NewTerminal, NotListed, Presence, RegisteredService,
     RegisteredTerminal, StartConflict,
 };
+pub use focus::WindowFocus;
 pub use identity::{
     BlockId, BootId, ClientId, CloseId, ID_INPUT_ERROR, ProcessId, ProcessRef, RegistrationId,
     RequestId, SessionId, TerminalBinding, WindowId,
