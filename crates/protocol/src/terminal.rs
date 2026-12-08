@@ -4,6 +4,7 @@
 pub const TERMINAL_SERVICE: u8 = 1;
 
 mod address;
+mod control;
 mod error;
 mod grid_size;
 mod names;
@@ -11,6 +12,7 @@ mod position;
 
 use crate::{BlockId, BootId, ProcessId, ProcessRef};
 pub use address::{Address, AttachMode, AttachRequest, BOUND, PendingAttachment};
+pub use control::{Claim, ControlState, PaneControlStatus, PaneController};
 pub use error::TerminalError;
 pub use grid_size::GridSize;
 pub use kade_session::terminal::{Grid as Geometry, valid_name};
