@@ -2,6 +2,7 @@
 
 mod block;
 mod identity;
+pub mod layout;
 mod lifecycle;
 pub mod names;
 pub mod ownership;
