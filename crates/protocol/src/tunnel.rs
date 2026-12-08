@@ -1,5 +1,11 @@
 //! Service identifiers and connection requests for port and socket forwarding.
 
+mod endpoint;
+
+pub use endpoint::{
+    Bind, Destination, ENDPOINT_LIMIT, Endpoint, PortReceipt, ReverseListen, ReverseStatus,
+    TcpBind, TcpDestination, TcpHost, UnixPath,
+};
 use std::fmt;
 use std::num::{NonZeroU16, ParseIntError};
 use std::str::FromStr;
@@ -37,6 +43,35 @@ pub const REVERSE_SERVICE: u8 = 8;
 pub const SSH_AGENT_SERVICE: u8 = 11;
 /// Ask the host to accept connections on a named socket for the client.
 pub const REVERSE_SOCKET_SERVICE: u8 = 12;
+
+/// Connect to an explicit destination on the host.
+pub const DIAL_ENDPOINT_SERVICE: u8 = 14;
+/// Check a destination grant without contacting the service.
+pub const CHECK_ENDPOINT_SERVICE: u8 = 15;
+/// Listen or resume at an explicit address on the host. Tag 16 used an older format.
+pub const REVERSE_ENDPOINT_SERVICE: u8 = 17;
+
+impl Destination {
+    /// Encode a request to connect to this destination.
+    #[must_use]
+    pub fn dial_request(&self) -> Vec<u8> {
+        self.request(DIAL_ENDPOINT_SERVICE)
+    }
+
+    /// Encode a request to check permission to connect to this destination.
+    #[must_use]
+    pub fn check_request(&self) -> Vec<u8> {
+        self.request(CHECK_ENDPOINT_SERVICE)
+    }
+}
+
+impl Bind {
+    /// Encode the callback prefix for connections accepted at this endpoint.
+    #[must_use]
+    pub fn reverse_request(&self) -> Vec<u8> {
+        self.request(REVERSE_ENDPOINT_SERVICE)
+    }
+}
 
 /// File name used to expose the forwarded agent to shells.
 pub const SSH_AGENT_SOCKET: &str = "ssh-agent.sock";
