@@ -7,6 +7,7 @@ mod address;
 mod control;
 mod error;
 mod grid_size;
+mod input;
 mod names;
 mod position;
 
@@ -15,6 +16,7 @@ pub use address::{Address, AttachMode, AttachRequest, BOUND, PendingAttachment};
 pub use control::{Claim, ControlState, PaneControlStatus, PaneController};
 pub use error::TerminalError;
 pub use grid_size::GridSize;
+pub use input::{Input, Intent, KeyAction, KeyEvent, MouseAction, MouseButton, ViewInput};
 pub use kade_session::terminal::{Grid as Geometry, valid_name};
 pub use names::pane_display_name;
 pub use position::{FocusMode, Position, ResumeRequest};
