@@ -10,6 +10,7 @@ pub mod ownership;
 mod session;
 pub mod terminal;
 mod undo;
+pub mod validation;
 pub mod window;
 
 pub use block::{
