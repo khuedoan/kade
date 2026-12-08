@@ -344,3 +344,6 @@ impl<P: Copy + Eq> SplitTree<P> {
         Some(placement)
     }
 }
+
+#[cfg(test)]
+mod tests;
