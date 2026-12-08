@@ -2,6 +2,8 @@
 
 mod edit;
 pub mod floating;
+pub mod geometry;
+pub mod navigation;
 mod placement;
 mod ratio;
 mod split_tree;
