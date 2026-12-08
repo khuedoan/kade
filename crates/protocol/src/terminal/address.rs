@@ -194,3 +194,94 @@ impl<'a> AttachRequest<'a> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Address, AttachMode, AttachRequest, BOUND, RESUME, WATCH};
+    use crate::terminal::{FocusMode, GridSize, Position, ResumeRequest};
+
+    #[test]
+    fn fresh_and_resumed_viewers_keep_the_wire_format() {
+        let process = Address::decode(&[1; 48]).unwrap();
+        for (mode, op) in [
+            (AttachMode::Plain, b'a'),
+            (AttachMode::Active, b'D'),
+            (AttachMode::Watch, b'F'),
+        ] {
+            for address in [Address::Lookup, Address::Bound(process)] {
+                let request = AttachRequest::Open {
+                    address,
+                    mode,
+                    name: "main",
+                };
+                let mut wire = vec![op, u8::from(address != Address::Lookup)];
+                if address != Address::Lookup {
+                    wire.extend([1; 48]);
+                }
+                wire.extend(b"main");
+                assert_eq!(request.encode(), wire);
+                assert_eq!(AttachRequest::decode(&wire).unwrap(), request);
+            }
+        }
+        let position = Position::new([2; 16], 3);
+        for mode in [FocusMode::Watch, FocusMode::Active] {
+            let request = AttachRequest::Resume {
+                process,
+                request: ResumeRequest {
+                    name: "main",
+                    position,
+                    mode,
+                },
+            };
+            let mut wire = vec![b'R', 1];
+            wire.extend([1; 48]);
+            wire.extend(position.request("main", mode));
+            assert_eq!(request.encode(), wire);
+            assert_eq!(AttachRequest::decode(&wire).unwrap(), request);
+            for len in 0..=wire.len() - 4 {
+                AttachRequest::decode(&wire[..len]).unwrap_err();
+            }
+            wire.drain(1..50);
+            wire.insert(1, 0);
+            AttachRequest::decode(&wire).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn reject_truncated_zero_and_unsafe_requests() {
+        let block = Address::decode(&[1; 48]).unwrap();
+        let bound = Address::Bound(block);
+        Address::decode(&[0; 48]).unwrap_err();
+        for wire in [
+            &[BOUND, 0][..],
+            &[RESUME, 0],
+            &[WATCH, 0, 0xff],
+            &[WATCH, 2],
+        ] {
+            AttachRequest::decode(wire).unwrap_err();
+        }
+        let mut replacement = block;
+        replacement.process = Address::decode(&[2; 48]).unwrap().process;
+        bound.check(replacement).unwrap_err();
+        let wire = AttachRequest::Open {
+            address: bound,
+            name: "main",
+            mode: AttachMode::Watch,
+        }
+        .encode();
+        for len in 0..50 {
+            AttachRequest::decode(&wire[..len]).unwrap_err();
+        }
+        assert_eq!(AttachRequest::decode(&wire).unwrap().address(), bound);
+    }
+
+    #[test]
+    fn reject_zero_or_overflowing_cell_extents() {
+        for width in [0_u16, u16::MAX] {
+            let mut bytes = [1; 8];
+            bytes[..4].copy_from_slice(&[0, 24, 0, 80]);
+            bytes[4..6].copy_from_slice(&width.to_be_bytes());
+            assert!(GridSize::decode(&bytes).is_none());
+        }
+    }
+}
