@@ -76,3 +76,6 @@ pub const CONTROL_STATE: u8 = b'c';
 pub const CONTROL_WATCH: u8 = b'W';
 /// Report the owner and queue to a subscriber.
 pub const CONTROL_STATUS: u8 = b'G';
+
+#[cfg(test)]
+mod tests;
