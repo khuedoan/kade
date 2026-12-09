@@ -5,6 +5,7 @@ pub const TERMINAL_SERVICE: u8 = 1;
 
 mod address;
 mod control;
+mod decoder;
 mod error;
 mod grid_size;
 mod input;
@@ -16,6 +17,7 @@ mod status;
 use crate::{BlockId, BootId, ProcessId, ProcessRef};
 pub use address::{Address, AttachMode, AttachRequest, BOUND, PendingAttachment};
 pub use control::{Claim, ControlState, PaneControlStatus, PaneController};
+pub use decoder::{Decoder, Event, SnapshotMarker};
 pub use error::TerminalError;
 pub use grid_size::GridSize;
 pub use input::{Input, Intent, KeyAction, KeyEvent, MouseAction, MouseButton, ViewInput};
