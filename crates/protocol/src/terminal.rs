@@ -10,6 +10,7 @@ mod grid_size;
 mod input;
 mod names;
 mod position;
+mod status;
 
 use crate::{BlockId, BootId, ProcessId, ProcessRef};
 pub use address::{Address, AttachMode, AttachRequest, BOUND, PendingAttachment};
@@ -20,6 +21,7 @@ pub use input::{Input, Intent, KeyAction, KeyEvent, MouseAction, MouseButton, Vi
 pub use kade_session::terminal::{Grid as Geometry, valid_name};
 pub use names::pane_display_name;
 pub use position::{FocusMode, Position, ResumeRequest};
+pub use status::{Activity, ProgramStatus, TerminalNotice, display_title, parse_header_color};
 
 /// Maximum aggregate size of one screen or history record on the wire.
 pub const SNAPSHOT_RECORD_LIMIT: usize = 8 * 1024 * 1024;
