@@ -487,3 +487,146 @@ impl NamedUploadHeader {
         })
     }
 }
+
+/// High bit of the path length for a directory upload or a recursive download request.
+const FOLDER_FLAG: u16 = 1 << 15;
+const CHECKED_FLAG: u16 = 1 << 14;
+const COPY_FLAG: u16 = 1 << 13;
+const COPY_EXTERNAL_LINKS_FLAG: u16 = 1 << 12;
+const COPY_LENGTH_MASK: u16 = COPY_EXTERNAL_LINKS_FLAG - 1;
+const _: () = assert!(
+    MAX_HOST_PATH == COPY_LENGTH_MASK as usize + 1,
+    "The largest zero-based copy path length must fill the length field"
+);
+
+/// A successful download carries a bounded directory archive in place of a regular file.
+pub const DIRECTORY_REPLY: u8 = 2;
+
+/// How the publisher opens the path and formats the reply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DownloadMode {
+    /// Read a preview or select paths.
+    Read,
+    /// Check every path component for a fresh private transfer.
+    Checked,
+    /// Check every path component and apply the requested copy attributes.
+    Copy(CopyAttributes),
+}
+
+/// Fixed record after a copied file's upload name or download size.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileHeader {
+    mode: u16,
+    /// Signed nanoseconds since the Unix epoch.
+    pub modified_ns: i64,
+}
+
+impl FileHeader {
+    /// Two permission bytes and one signed timestamp.
+    pub const LEN: usize = 10;
+
+    /// Check the ordinary Unix permission bits before constructing a wire record.
+    ///
+    /// # Errors
+    /// Rejects permissions outside the nine ordinary bits.
+    pub const fn try_new(mode: u16, modified_ns: i64) -> Result<Self, TransferError> {
+        if mode > 0o777 {
+            return Err(TransferError::Metadata);
+        }
+        Ok(Self { mode, modified_ns })
+    }
+
+    /// Ordinary Unix permission bits.
+    #[must_use]
+    pub const fn mode(self) -> u16 {
+        self.mode
+    }
+
+    /// Encode the permission bits and modification time.
+    #[must_use]
+    pub fn encode(self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        bytes[..2].copy_from_slice(&self.mode.to_be_bytes());
+        bytes[2..].copy_from_slice(&self.modified_ns.to_be_bytes());
+        bytes
+    }
+
+    /// Decode the metadata of a regular file.
+    ///
+    /// # Errors
+    /// Rejects permissions outside the nine ordinary bits.
+    pub const fn decode([high, low, time @ ..]: [u8; Self::LEN]) -> Result<Self, TransferError> {
+        Self::try_new(u16::from_be_bytes([high, low]), i64::from_be_bytes(time))
+    }
+}
+
+/// The name and attributes of one staged upload.
+pub enum UploadName<'a> {
+    /// A regular file. Only fresh private uploads omit metadata.
+    File(CopyName<'a>, Option<FileHeader>),
+    /// A bounded archive of regular files and directories.
+    Folder(CopyName<'a>),
+}
+
+impl UploadName<'_> {
+    /// Encode the fixed header and name before opening a stream.
+    ///
+    /// # Errors
+    /// Rejects an oversized transfer or an invalid archive length.
+    pub fn prefix(self, size: u64) -> Result<Vec<u8>, TransferError> {
+        let (name, flag, metadata, limit) = match self {
+            Self::File(name, metadata) => (name, 0, metadata, TransferLimit::File),
+            Self::Folder(name) => (name, FOLDER_FLAG, None, TransferLimit::Tree),
+        };
+        let name = name.as_str();
+        let length = u16::try_from(name.len()).map_err(|_| TransferError::Name)?;
+        limit.validate(size)?;
+        let mut bytes = Vec::with_capacity(10 + name.len() + FileHeader::LEN);
+        bytes.extend((length | flag).to_be_bytes());
+        bytes.extend(size.to_be_bytes());
+        bytes.extend(name.as_bytes());
+        if let Some(metadata) = metadata {
+            bytes.extend(metadata.encode());
+        }
+        Ok(bytes)
+    }
+}
+
+/// Limits checked before the receiver allocates memory or opens a file.
+pub struct UploadHeader {
+    /// Number of name bytes that follow this header.
+    pub name_len: usize,
+    /// Number of content bytes after the name and any file metadata.
+    pub size: u64,
+    /// Whether the contents are a folder archive.
+    pub is_folder: bool,
+}
+
+impl UploadHeader {
+    /// Read the size, name length and archive bit.
+    ///
+    /// # Errors
+    /// Rejects an invalid name length or oversized transfer.
+    pub fn decode(
+        [hi, lo, b0, b1, b2, b3, b4, b5, b6, b7]: [u8; 10],
+    ) -> Result<Self, TransferError> {
+        let tag = u16::from_be_bytes([hi, lo]);
+        let name_len = usize::from(tag & !FOLDER_FLAG);
+        if !(1..=MAX_FILE_NAME).contains(&name_len) {
+            return Err(TransferError::Name);
+        }
+        let size = u64::from_be_bytes([b0, b1, b2, b3, b4, b5, b6, b7]);
+        let is_folder = tag & FOLDER_FLAG != 0;
+        let limit = if is_folder {
+            TransferLimit::Tree
+        } else {
+            TransferLimit::File
+        };
+        limit.validate(size)?;
+        Ok(Self {
+            name_len,
+            size,
+            is_folder,
+        })
+    }
+}
