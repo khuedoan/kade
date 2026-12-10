@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod connection;
+pub mod filesystem;
 pub mod frame;
 pub mod pairing;
 mod rejection;
