@@ -3,6 +3,9 @@
 use std::fmt;
 use thiserror::Error;
 
+mod publication;
+pub use publication::{MAX_PUBLICATION_REPLY, UPLOAD_FAILURE_REPLY, UploadFailure};
+
 /// Reason a transfer cannot start.
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum TransferError {
