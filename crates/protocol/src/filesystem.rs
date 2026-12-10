@@ -253,3 +253,237 @@ impl<'a> CopyPath<'a> {
         Ok(Self::Home(relative))
     }
 }
+
+/// How to publish one staged copy.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum WriteMode {
+    /// Create a new entry without replacing an existing one.
+    #[default]
+    New,
+    /// Confirm matching files and add missing entries to directories.
+    Reconcile,
+    /// Allow a regular file to replace an existing regular file.
+    ReplaceFile,
+    /// Merge directories and update file contents and safe metadata.
+    Refresh,
+}
+
+/// Which Unix permissions a copy retains.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CopyPermissions {
+    /// Use a private mode, with the source owner execute bit.
+    #[default]
+    Private,
+    /// Retain the nine ordinary Unix permission bits.
+    PreserveMode,
+}
+
+/// Whether the caller consents to installing links that can leave a copied tree.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CopyLinks {
+    /// Keep links within the copied tree.
+    #[default]
+    Internal,
+    /// Allow external target text.
+    AllowExternal,
+}
+
+/// Attributes to retain in an ordinary copy.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CopyAttributes {
+    /// The Unix permission bits to retain.
+    pub permissions: CopyPermissions,
+    /// The target text to accept for symbolic links.
+    pub links: CopyLinks,
+}
+
+const UPLOAD_MODE_FLAG: u8 = 4;
+const UPLOAD_LINK_FLAG: u8 = 8;
+const KEYED_REPLACE: u8 = 0x12;
+const KEYED_NEW: u8 = 0x13;
+
+/// Destination kind for an upload stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UploadKind {
+    /// Save each item under a fresh private directory.
+    Private,
+    /// Resolve one granted destination for the whole batch.
+    Named(CopyAttributes),
+    /// Keep stable private paths for this device across retries.
+    Keyed {
+        /// Policy for an existing entry owned by this device.
+        mode: WriteMode,
+        /// Metadata and symbolic link policy for this copy.
+        attributes: CopyAttributes,
+    },
+}
+
+/// Fixed fields before the destination and each item.
+pub struct UploadBatchHeader {
+    /// The number of items that must arrive before publication.
+    pub items: usize,
+    /// The destination fields that follow.
+    pub kind: UploadKind,
+}
+
+impl UploadBatchHeader {
+    /// Encode the bounded item count and destination kind.
+    ///
+    /// # Errors
+    /// Rejects an empty or oversized batch.
+    pub fn encode(self) -> Result<[u8; 3], TransferError> {
+        if !(1..=MAX_BATCH_ITEMS).contains(&self.items) {
+            return Err(TransferError::Batch);
+        }
+        let [high, low] = u16::try_from(self.items)
+            .map_err(|_| TransferError::Batch)?
+            .to_be_bytes();
+        let (kind, attributes) = match self.kind {
+            UploadKind::Private => return Ok([high, low, 0]),
+            UploadKind::Named(attributes) => (1, attributes),
+            UploadKind::Keyed { mode, attributes } => {
+                let tag = match mode {
+                    WriteMode::Reconcile => 2,
+                    WriteMode::Refresh => 3,
+                    WriteMode::ReplaceFile => KEYED_REPLACE,
+                    WriteMode::New => KEYED_NEW,
+                };
+                (tag, attributes)
+            }
+        };
+        let mode = if attributes.permissions == CopyPermissions::PreserveMode {
+            UPLOAD_MODE_FLAG
+        } else {
+            0
+        };
+        let links = if attributes.links == CopyLinks::AllowExternal {
+            UPLOAD_LINK_FLAG
+        } else {
+            0
+        };
+        let kind = kind | mode | links;
+        Ok([high, low, kind])
+    }
+
+    /// Read the batch header before allocating staging resources.
+    ///
+    /// # Errors
+    /// Rejects an unknown destination kind or invalid item count.
+    pub fn decode([high, low, kind]: [u8; 3]) -> Result<Self, TransferError> {
+        let items = usize::from(u16::from_be_bytes([high, low]));
+        if !(1..=MAX_BATCH_ITEMS).contains(&items) {
+            return Err(TransferError::Batch);
+        }
+        let attributes = CopyAttributes {
+            permissions: if kind & UPLOAD_MODE_FLAG == 0 {
+                CopyPermissions::Private
+            } else {
+                CopyPermissions::PreserveMode
+            },
+            links: if kind & UPLOAD_LINK_FLAG == 0 {
+                CopyLinks::Internal
+            } else {
+                CopyLinks::AllowExternal
+            },
+        };
+        let keyed = |mode| UploadKind::Keyed { mode, attributes };
+        let kind = match kind & !(UPLOAD_MODE_FLAG | UPLOAD_LINK_FLAG) {
+            0 if kind == 0 => UploadKind::Private,
+            1 => UploadKind::Named(attributes),
+            2 => keyed(WriteMode::Reconcile),
+            3 => keyed(WriteMode::Refresh),
+            KEYED_REPLACE => keyed(WriteMode::ReplaceFile),
+            KEYED_NEW => keyed(WriteMode::New),
+            _ => return Err(TransferError::Batch),
+        };
+        Ok(Self { items, kind })
+    }
+}
+
+/// How to resolve the destination of a copy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CopyLayout {
+    /// Keep the source name when the destination is a directory.
+    Automatic,
+    /// Require an existing directory and keep each source name.
+    Directory,
+    /// Use the exact path, including when it already names a directory.
+    Exact,
+}
+
+/// The requested name and policy for a granted upload.
+pub struct NamedUpload<'a> {
+    /// Absolute destination or path relative to the publisher's home.
+    pub path: &'a str,
+    /// How to resolve the name inside the write grant.
+    pub layout: CopyLayout,
+    /// Whether a regular file can be replaced.
+    pub mode: WriteMode,
+}
+
+/// Fixed fields before the destination path and ordinary upload prefix.
+pub struct NamedUploadHeader {
+    /// Number of UTF-8 path bytes.
+    pub path_len: usize,
+    /// How to resolve the name inside the write grant.
+    pub layout: CopyLayout,
+    /// Whether a regular file can be replaced.
+    pub mode: WriteMode,
+}
+
+impl NamedUpload<'_> {
+    /// Encode the destination before opening the publisher stream.
+    ///
+    /// # Errors
+    /// Rejects invalid destination paths.
+    pub fn prefix(self) -> Result<Vec<u8>, TransferError> {
+        CopyPath::parse(self.path)?;
+        let path = self.path.as_bytes();
+        let length = u16::try_from(path.len()).map_err(|_| TransferError::Path)?;
+        let mode = match self.mode {
+            WriteMode::New => 0,
+            WriteMode::ReplaceFile => 2,
+            WriteMode::Reconcile => 4,
+            WriteMode::Refresh => 6,
+        };
+        let layout = match self.layout {
+            CopyLayout::Automatic => 0,
+            CopyLayout::Directory => 1,
+            CopyLayout::Exact => 8,
+        };
+        let flags = layout | mode;
+        let mut prefix = Vec::with_capacity(3 + path.len());
+        prefix.extend(length.to_be_bytes());
+        prefix.push(flags);
+        prefix.extend(path);
+        Ok(prefix)
+    }
+}
+
+impl NamedUploadHeader {
+    /// Validate a named upload header before reading the path.
+    ///
+    /// # Errors
+    /// Rejects invalid lengths or flags.
+    pub fn decode([hi, lo, flags]: [u8; 3]) -> Result<Self, TransferError> {
+        let path_len = usize::from(u16::from_be_bytes([hi, lo]));
+        if !(1..=MAX_HOST_PATH).contains(&path_len) {
+            return Err(TransferError::Path);
+        }
+        Ok(Self {
+            path_len,
+            layout: match flags & !6 {
+                0 => CopyLayout::Automatic,
+                1 => CopyLayout::Directory,
+                8 => CopyLayout::Exact,
+                _ => return Err(TransferError::Path),
+            },
+            mode: match flags & 6 {
+                2 => WriteMode::ReplaceFile,
+                4 => WriteMode::Reconcile,
+                6 => WriteMode::Refresh,
+                _ => WriteMode::New,
+            },
+        })
+    }
+}
