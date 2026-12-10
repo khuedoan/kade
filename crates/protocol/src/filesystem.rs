@@ -795,3 +795,302 @@ impl UploadHeader {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_preserves_the_count_and_the_source_policy() {
+        for mode in [
+            SelectionMode::Wildcard,
+            SelectionMode::ResolveParent,
+            SelectionMode::ResolvePrefix,
+        ] {
+            for count in [1, MAX_BATCH_ITEMS] {
+                let bytes = mode.encode(count).unwrap();
+                assert_eq!(SelectionMode::decode(bytes).unwrap(), (mode, count));
+            }
+            for count in [0, MAX_BATCH_ITEMS + 1] {
+                mode.encode(count).unwrap_err();
+            }
+        }
+        for invalid in [0_u16, 0x4000, 0x8000, 0xc001, 0xffff] {
+            SelectionMode::decode(invalid.to_be_bytes()).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn download_request_preserves_copy_attributes_and_checks_path_lengths() -> anyhow::Result<()> {
+        let mut modes = vec![DownloadMode::Read, DownloadMode::Checked];
+        for permissions in [CopyPermissions::Private, CopyPermissions::PreserveMode] {
+            for links in [CopyLinks::Internal, CopyLinks::AllowExternal] {
+                modes.push(DownloadMode::Copy(CopyAttributes { permissions, links }));
+            }
+        }
+        for recursive in [false, true] {
+            for &mode in &modes {
+                for size in [1, MAX_HOST_PATH] {
+                    let header = DownloadHeader {
+                        path_len: size,
+                        recursive,
+                        mode,
+                    };
+                    let request = DownloadHeader::decode(header.encode()?)?;
+                    assert_eq!(request.path_len, size);
+                    assert_eq!(request.recursive, recursive);
+                    assert_eq!(request.mode, mode);
+                }
+                for size in [0, MAX_HOST_PATH + 1] {
+                    assert_eq!(
+                        DownloadHeader {
+                            path_len: size,
+                            recursive,
+                            mode,
+                        }
+                        .encode(),
+                        Err(TransferError::Path)
+                    );
+                }
+            }
+            let flag = if recursive { FOLDER_FLAG } else { 0 };
+            for size in [0, MAX_HOST_PATH + 1] {
+                let raw = (flag | u16::try_from(size)?).to_be_bytes();
+                assert!(matches!(
+                    DownloadHeader::decode(raw),
+                    Err(TransferError::Path)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn upload_policy_is_bound_to_the_destination_kind() -> anyhow::Result<()> {
+        let mut kinds = vec![UploadKind::Private];
+        for permissions in [CopyPermissions::Private, CopyPermissions::PreserveMode] {
+            for links in [CopyLinks::Internal, CopyLinks::AllowExternal] {
+                let attributes = CopyAttributes { permissions, links };
+                kinds.push(UploadKind::Named(attributes));
+                for mode in [
+                    WriteMode::New,
+                    WriteMode::Reconcile,
+                    WriteMode::Refresh,
+                    WriteMode::ReplaceFile,
+                ] {
+                    kinds.push(UploadKind::Keyed { mode, attributes });
+                }
+            }
+        }
+        for kind in kinds {
+            let header = UploadBatchHeader { items: 2, kind };
+            let received = UploadBatchHeader::decode(header.encode()?)?;
+            assert_eq!(received.items, 2);
+            assert_eq!(received.kind, kind);
+        }
+        for kind in [UPLOAD_MODE_FLAG, UPLOAD_LINK_FLAG, 16] {
+            assert!(UploadBatchHeader::decode([0, 1, kind]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn upload_prefix_preserves_utf8_lengths_and_the_archive_bit() -> anyhow::Result<()> {
+        let name = "界".repeat(85);
+        let component = CopyName::parse(&name)?;
+        for (entry, folder) in [
+            (UploadName::File(component, None), false),
+            (UploadName::Folder(component), true),
+        ] {
+            let size = if folder {
+                TransferLimit::Tree
+            } else {
+                TransferLimit::File
+            }
+            .bytes();
+            let prefix = entry.prefix(size)?;
+            let header = UploadHeader::decode(prefix[..10].try_into()?)?;
+            assert_eq!(header.is_folder, folder);
+            assert_eq!(header.name_len, MAX_FILE_NAME);
+            assert_eq!(header.size, size);
+            assert_eq!(&prefix[10..], name.as_bytes());
+        }
+        for invalid in ["", ".", "..", "../escape", "a/b", "a\0b", &"x".repeat(256)] {
+            assert_eq!(CopyName::parse(invalid), Err(TransferError::Name));
+        }
+        assert_eq!(
+            UploadName::Folder(CopyName::parse("work")?).prefix(TransferLimit::Tree.bytes() + 1),
+            Err(TransferError::Size(TransferLimit::Tree))
+        );
+        assert!(UploadHeader::decode([0; 10]).is_err());
+        let mut name_too_long = [0; 10];
+        name_too_long[..2].copy_from_slice(&256_u16.to_be_bytes());
+        assert!(matches!(
+            UploadHeader::decode(name_too_long),
+            Err(TransferError::Name)
+        ));
+        let mut large = [0xff; 10];
+        large[..2].copy_from_slice(&1_u16.to_be_bytes());
+        assert!(UploadHeader::decode(large).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn one_stream_can_use_the_full_batch_budget() -> anyhow::Result<()> {
+        for item in [TransferLimit::File, TransferLimit::Tree] {
+            let size = 16_u64 * 1024 * 1024 * 1024;
+            item.validate(size)?;
+            assert_eq!(item.validate(size + 1), Err(TransferError::Size(item)));
+            let mut batch = CopyBudget::default();
+            assert_eq!(batch.reserved_bytes(), 0);
+            batch.reserve(size)?;
+            assert_eq!(batch.reserve(1), Err(TransferError::BatchBytes));
+            assert_eq!(batch.reserved_bytes(), size);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_sizes_are_checked_before_the_payload() -> anyhow::Result<()> {
+        assert_eq!(
+            TransferLimit::Clipboard.validate(TransferLimit::Clipboard.bytes() + 1),
+            Err(TransferError::Size(TransferLimit::Clipboard))
+        );
+        for size in [0, 512, 1025, 1535] {
+            assert_eq!(
+                UploadName::Folder(CopyName::parse("tree")?).prefix(size),
+                Err(TransferError::ArchiveLength)
+            );
+            let mut raw = [0; 10];
+            raw[..2].copy_from_slice(&(FOLDER_FLAG | 4).to_be_bytes());
+            raw[2..].copy_from_slice(&size.to_be_bytes());
+            assert!(matches!(
+                UploadHeader::decode(raw),
+                Err(TransferError::ArchiveLength)
+            ));
+        }
+
+        let mut budget = CopyBudget::default();
+        assert_eq!(budget.reserve(u64::MAX), Err(TransferError::BatchBytes));
+        for _ in 0..4 {
+            budget.reserve(4 * 1024 * 1024 * 1024)?;
+        }
+        assert_eq!(budget.reserve(1), Err(TransferError::BatchBytes));
+        budget.reserve(0)?;
+        Ok(())
+    }
+
+    #[test]
+    fn file_header_keeps_signed_nanoseconds_and_rejects_other_flags() -> anyhow::Result<()> {
+        for modified_ns in [i64::MIN, -1, 0, 1_700_000_000_123_456_789, i64::MAX] {
+            for mode in [0, 0o600, 0o700, 0o750, 0o777] {
+                let header = FileHeader::try_new(mode, modified_ns)?;
+                let prefix = UploadName::File(CopyName::parse("界")?, Some(header)).prefix(5)?;
+                assert_eq!(&prefix[..2], &3_u16.to_be_bytes());
+                assert_eq!(&prefix[2..10], &5_u64.to_be_bytes());
+                assert_eq!(&prefix[10..13], "界".as_bytes());
+                assert_eq!(&prefix[13..15], &mode.to_be_bytes());
+                assert_eq!(&prefix[15..], &modified_ns.to_be_bytes());
+                assert_eq!(FileHeader::decode(prefix[13..].try_into()?)?, header);
+            }
+        }
+        for mode in [0o1000_u16, 0o4750, 0o40750, u16::MAX] {
+            let mut bytes = [0; FileHeader::LEN];
+            bytes[..2].copy_from_slice(&mode.to_be_bytes());
+            assert_eq!(FileHeader::decode(bytes), Err(TransferError::Metadata));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_copy_requests_accept_names_relative_to_the_host_home() {
+        let name = "projects/界";
+        for path in [name, "./projects/界", "~/projects/界"] {
+            assert_eq!(CopyPath::parse(path), Ok(CopyPath::Home(name)));
+            assert_eq!(copy_path(path), Err(TransferError::Path));
+            assert_eq!(host_path(path), Err(TransferError::Path));
+        }
+        assert_eq!(CopyPath::parse("/name"), Ok(CopyPath::Absolute("/name")));
+        for path in [
+            "",
+            ".",
+            "~",
+            "~/",
+            "~user/a",
+            "~//a",
+            "../a",
+            "./../a",
+            "/./a",
+            "bad\0name",
+            "one//two",
+            "one/./two",
+            "project/",
+            &"n".repeat(MAX_HOST_PATH + 1),
+        ] {
+            assert_eq!(CopyPath::parse(path), Err(TransferError::Path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn copy_paths_keep_unix_names_and_preview_keeps_its_own_rules() -> anyhow::Result<()> {
+        let name = "Icon\r\n\t\\file\x1b";
+        let relative = format!("parent\\dir/{name}");
+        let absolute = format!("/{relative}");
+        assert_eq!(CopyName::from_source_path(&absolute)?.as_str(), name);
+        assert_eq!(copy_path(&absolute)?, absolute);
+        assert_eq!(CopyPath::parse(&relative)?, CopyPath::Home(&relative));
+        assert_eq!(host_path(&absolute), Err(TransferError::Path));
+        Ok(())
+    }
+
+    #[test]
+    fn named_upload_keeps_the_path_separate_from_the_write_policy() -> anyhow::Result<()> {
+        let prefix = NamedUpload {
+            path: "/incoming/界",
+            layout: CopyLayout::Directory,
+            mode: WriteMode::ReplaceFile,
+        }
+        .prefix()?;
+        let header = NamedUploadHeader::decode(prefix[..3].try_into()?)?;
+        assert_eq!(header.path_len, "/incoming/界".len());
+        assert_eq!(header.layout, CopyLayout::Directory);
+        assert_eq!(header.mode, WriteMode::ReplaceFile);
+        assert_eq!(&prefix[3..], b"/incoming/\xe7\x95\x8c");
+        for path in [
+            "relative",
+            "/folder//file",
+            "/folder/../file",
+            "/folder/./file",
+        ] {
+            assert_eq!(copy_path(path), Err(TransferError::Path));
+        }
+        assert!(NamedUploadHeader::decode([0, 0, 0]).is_err());
+        assert_eq!(
+            NamedUploadHeader::decode([0, 1, 4])?.mode,
+            WriteMode::Reconcile
+        );
+        assert!(NamedUploadHeader::decode([0, 1, 9]).is_err());
+        for layout in [
+            CopyLayout::Automatic,
+            CopyLayout::Directory,
+            CopyLayout::Exact,
+        ] {
+            for mode in [
+                WriteMode::New,
+                WriteMode::ReplaceFile,
+                WriteMode::Reconcile,
+                WriteMode::Refresh,
+            ] {
+                let prefix = NamedUpload {
+                    path: "/output",
+                    layout,
+                    mode,
+                }
+                .prefix()?;
+                let parsed = NamedUploadHeader::decode(prefix[..3].try_into()?)?;
+                assert_eq!((parsed.layout, parsed.mode), (layout, mode));
+            }
+        }
+        Ok(())
+    }
+}
