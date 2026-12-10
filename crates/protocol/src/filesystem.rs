@@ -560,6 +560,168 @@ impl FileHeader {
     }
 }
 
+/// How brackets in a remote source component are interpreted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionSyntax {
+    /// Expand brackets as wildcard character classes.
+    Wildcard,
+    /// Prefer an existing bracketed name over its character class matches.
+    PreferBracketNames,
+}
+
+impl SelectionSyntax {
+    /// Whether an exact name can take precedence in this component.
+    #[must_use]
+    pub fn prefers_name(self, component: &str) -> bool {
+        self == Self::PreferBracketNames
+            && component.contains('[')
+            && !component.contains(['*', '?'])
+    }
+}
+
+/// Paths selected by the publisher before a copy.
+pub enum SelectedPaths {
+    /// One path selected without wildcard expansion.
+    Exact(String),
+    /// Paths selected by wildcard expansion.
+    Pattern(Vec<String>),
+}
+
+/// How a publisher handles parents while selecting source names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionMode {
+    /// Expand a pattern without traversing symbolic links.
+    Wildcard,
+    /// Resolve the parent of an explicitly named file or directory.
+    ResolveParent,
+    /// Resolve only the fixed prefix before expanding a pattern.
+    ResolvePrefix,
+}
+
+impl SelectionMode {
+    const PARENT: u16 = 1 << 15;
+    const PREFIX: u16 = 1 << 14;
+
+    /// Encode the selection rule with the number of available batch slots.
+    ///
+    /// # Errors
+    /// Rejects an empty or oversized batch.
+    pub fn encode(self, limit: usize) -> Result<[u8; 2], TransferError> {
+        if !(1..=MAX_BATCH_ITEMS).contains(&limit) {
+            return Err(TransferError::Batch);
+        }
+        let flag = match self {
+            Self::Wildcard => 0,
+            Self::ResolveParent => Self::PARENT,
+            Self::ResolvePrefix => Self::PREFIX,
+        };
+        Ok((flag | u16::try_from(limit).map_err(|_| TransferError::Batch)?).to_be_bytes())
+    }
+
+    /// Read a selection rule and a bounded match count.
+    ///
+    /// # Errors
+    /// Rejects conflicting rules, zero and counts above the batch limit.
+    pub fn decode(bytes: [u8; 2]) -> Result<(Self, usize), TransferError> {
+        let value = u16::from_be_bytes(bytes);
+        let flags = Self::PARENT | Self::PREFIX;
+        let mode = match value & flags {
+            0 => Self::Wildcard,
+            Self::PARENT => Self::ResolveParent,
+            Self::PREFIX => Self::ResolvePrefix,
+            _ => return Err(TransferError::Batch),
+        };
+        let limit = usize::from(value & !flags);
+        if !(1..=MAX_BATCH_ITEMS).contains(&limit) {
+            return Err(TransferError::Batch);
+        }
+        Ok((mode, limit))
+    }
+}
+
+/// Path size and request mode for a download.
+pub struct DownloadHeader {
+    /// Number of UTF-8 path bytes that follow this header.
+    pub path_len: usize,
+    /// The caller permits a directory tree as well as a regular file.
+    pub recursive: bool,
+    /// The path checks and metadata that the caller requests.
+    pub mode: DownloadMode,
+}
+
+impl DownloadHeader {
+    /// Encode the request length, directory permission and copy attributes.
+    ///
+    /// # Errors
+    /// Rejects missing or oversized paths.
+    pub fn encode(self) -> Result<[u8; 2], TransferError> {
+        if !(1..=MAX_HOST_PATH).contains(&self.path_len) {
+            return Err(TransferError::Path);
+        }
+        let length = u16::try_from(self.path_len).map_err(|_| TransferError::Path)?;
+        let folder = if self.recursive { FOLDER_FLAG } else { 0 };
+        let path = match self.mode {
+            DownloadMode::Read => length,
+            DownloadMode::Checked => CHECKED_FLAG | length,
+            DownloadMode::Copy(attributes) => {
+                let permissions = if attributes.permissions == CopyPermissions::Private {
+                    CHECKED_FLAG
+                } else {
+                    0
+                };
+                let links = if attributes.links == CopyLinks::AllowExternal {
+                    COPY_EXTERNAL_LINKS_FLAG
+                } else {
+                    0
+                };
+                let zero_based_len = length - 1;
+                COPY_FLAG | permissions | links | zero_based_len
+            }
+        };
+        Ok((folder | path).to_be_bytes())
+    }
+
+    /// Validate the request before allocating the path buffer.
+    ///
+    /// # Errors
+    /// Rejects missing or oversized paths.
+    pub fn decode(bytes: [u8; 2]) -> Result<Self, TransferError> {
+        let tag = u16::from_be_bytes(bytes);
+        let path = tag & !(FOLDER_FLAG | CHECKED_FLAG | COPY_FLAG);
+        let (mode, path_len) = if tag & COPY_FLAG != 0 {
+            let permissions = if tag & CHECKED_FLAG != 0 {
+                CopyPermissions::Private
+            } else {
+                CopyPermissions::PreserveMode
+            };
+            let links = if tag & COPY_EXTERNAL_LINKS_FLAG == 0 {
+                CopyLinks::Internal
+            } else {
+                CopyLinks::AllowExternal
+            };
+            (
+                DownloadMode::Copy(CopyAttributes { permissions, links }),
+                usize::from(path & COPY_LENGTH_MASK) + 1,
+            )
+        } else {
+            let mode = if tag & CHECKED_FLAG == 0 {
+                DownloadMode::Read
+            } else {
+                DownloadMode::Checked
+            };
+            (mode, usize::from(path))
+        };
+        if !(1..=MAX_HOST_PATH).contains(&path_len) {
+            return Err(TransferError::Path);
+        }
+        Ok(Self {
+            path_len,
+            recursive: tag & FOLDER_FLAG != 0,
+            mode,
+        })
+    }
+}
+
 /// The name and attributes of one staged upload.
 pub enum UploadName<'a> {
     /// A regular file. Only fresh private uploads omit metadata.
