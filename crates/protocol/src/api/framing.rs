@@ -1,6 +1,7 @@
 //! Messages on a workspace stream. `kade-client` conducts the exchange.
 
 mod checked;
+pub mod launch;
 
 pub use checked::{CHECKED_COMMAND, accept_checked, encode_checked};
 
