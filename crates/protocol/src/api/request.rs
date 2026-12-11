@@ -501,6 +501,129 @@ requests! {
             second: PlacedPane,
         },
     }
+    /// Connected clients, prompts and actions.
+    Client(ClientRequest) {
+        /// List desktops registered for client control.
+        "client.list" => List,
+        /// Register a desktop for client control.
+        "client.subscribe" => Subscribe {
+            /// Set the interaction reporting policy for this stream.
+            subscription: ClientSubscription,
+            /// Name to reserve for this connection. It must be unique among active desktops.
+            client: String,
+        },
+        /// Wait for the first desktop response or a cancellation reason.
+        "client.prompt" => Prompt {
+            /// Limit the prompt to one desktop. Omit to ask all registered desktops.
+            client: Option<String>,
+            /// Question with its input constraints and timeout.
+            prompt: prompt::ClientPrompt,
+        },
+        /// Ask one desktop to perform an action and acknowledge it.
+        "client.action" => Action {
+            /// Desktop name. Required when several desktops are registered.
+            client: Option<String>,
+            /// Action to validate in the selected window.
+            request: ClientAction,
+        },
+        /// Find an exact retained close without restoring it.
+        "client.resolve_undo" => ResolveUndo {
+            /// Client history on the authenticated device. Command line calls share one history.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            client: Option<kade_session::ClientId>,
+            /// Pick the most recent close or find the close of a particular window.
+            selector: UndoSelector,
+        },
+        /// Restore one exact close. Reuse the target on retry.
+        "client.undo_close" => UndoClose {
+            /// Client history on the authenticated device. Command line calls share one history.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            client: Option<kade_session::ClientId>,
+            /// A specific reservation on this host.
+            target: CloseTarget,
+        },
+    }
+    /// Terminal input, output and process control.
+    Terminal(TerminalRequest) {
+        /// Find TCP listeners associated with a live shell.
+        "terminal.ports" => Ports {
+            /// Visible terminal whose process tree to inspect.
+            terminal: ProcessRef,
+        },
+        /// List running terminals, including processes held for Undo.
+        "terminal.list" => List,
+        /// Start a terminal without putting it in a tab.
+        "terminal.run" => Run {
+            /// A fresh client key for this launch. Reuse it only for an exact retry.
+            request_id: RequestId,
+            /// Owning session. Omit for an ungrouped terminal.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            session: Option<SessionId>,
+            /// Program and arguments. Omit to start an interactive shell.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            argv: Option<Program>,
+            /// Absolute working directory on the host.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            cwd: Option<String>,
+            /// Include the job exit status in the final frame.
+            wait: bool,
+            /// Environment and presentation overrides.
+            #[serde(default, skip_serializing_if = "LaunchOptions::is_empty")]
+            options: LaunchOptions,
+        },
+        /// Return the identity of a live terminal or retained job.
+        "terminal.resolve" => Resolve {
+            /// A handle, label, block ID or unique ID suffix.
+            name: String,
+        },
+        /// Read terminal output, including retained job output when available.
+        "terminal.capture" => Capture {
+            /// Live or retained terminal process.
+            terminal: ProcessRef,
+            /// Output encoding. The default is plain text.
+            #[serde(default)]
+            format: CaptureFormat,
+            /// Select the part of the buffer to export.
+            #[serde(default)]
+            range: CaptureRange,
+        },
+        /// Read the current controller and waiting attachments.
+        "terminal.control" => Control {
+            /// A visible terminal process.
+            terminal: ProcessRef,
+        },
+    }
+    /// File browsing and preview requests.
+    Filesystem(FilesystemRequest) {
+        /// Resolve path candidates from terminal output on the host.
+        "filesystem.resolve" => Resolve {
+            /// Use the working directory of this visible terminal.
+            terminal: ProcessRef,
+            /// Up to 128 candidates in display order.
+            paths: Vec<String>,
+            /// Zero-based index of the candidate under the pointer.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pointed: Option<usize>,
+        },
+        /// Read a bounded file as a byte count followed by chunks.
+        "filesystem.preview" => Preview {
+            /// Absolute host path of a regular file.
+            path: String,
+        },
+        /// List Git worktrees for the active terminal on this host.
+        "filesystem.worktrees" => Worktrees {
+            /// A visible terminal whose working directory selects the repository.
+            terminal: ProcessRef,
+        },
+        /// List a directory for the host file picker.
+        "filesystem.list" => List {
+            /// Absolute host path, `~`, or a path below `~/`.
+            path: String,
+            /// Include regular files in the same listing budget as directories.
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+            include_files: bool,
+        },
+    }
 }
 
 impl SessionRequest {
