@@ -94,6 +94,9 @@ pub fn read_command(reader: &mut dyn Read, first: Vec<u8>) -> Result<ApiRequest>
 /// Maximum size of a live capture or a buffered workspace reply.
 pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
+#[cfg(test)]
+mod tests;
+
 /// Local publisher header. The payload identifies the authenticated peer and its grants.
 pub const PUBLISHED_PEER: u8 = 0xfe;
 
