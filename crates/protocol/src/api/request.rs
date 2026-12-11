@@ -244,6 +244,263 @@ requests! {
             before: Option<SessionId>,
         },
     }
+    /// Window layout, movement and selection.
+    Window(WindowRequest) {
+        /// Return the host layout and focus for one window.
+        "window.inspect" => Inspect {
+            /// Window identity.
+            id: WindowId,
+        },
+        /// Move windows together in their current order.
+        "window.move" => Move {
+            /// Nonempty set of window IDs.
+            #[cfg_attr(feature = "schema", schemars(length(max = MAX_HOSTED_WINDOWS)))]
+            selection: Vec<WindowId>,
+            /// Insert before an unselected window. Omit to append.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            before: Option<WindowId>,
+        },
+        /// Transfer windows and their running blocks to another session.
+        "window.transfer" => Transfer {
+            /// Nonempty set of window IDs.
+            #[cfg_attr(feature = "schema", schemars(length(max = MAX_HOSTED_WINDOWS)))]
+            selection: Vec<WindowId>,
+            /// Destination session. Omit to remove the windows from their session.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            session: Option<SessionId>,
+        },
+        /// Close a set of windows with one Undo entry.
+        "window.close" => Close {
+            /// Nonempty set of window IDs.
+            #[cfg_attr(feature = "schema", schemars(length(max = MAX_HOSTED_WINDOWS)))]
+            selection: Vec<WindowId>,
+            /// Require the selected IDs, the exact catalog or the reviewed tab contents.
+            #[serde(default)]
+            guard: WindowCloseGuard,
+            /// Client history on the authenticated device. CLI calls share one history.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            client: Option<kade_session::ClientId>,
+            /// Client-generated identity for this entry.
+            close: CloseId,
+            /// Catalog version used to prepare this close. Keep it on retry.
+            at: CatalogVersion,
+        },
+        /// Put a layout of existing terminals under host management.
+        "window.create" => Create {
+            /// Client-generated ID of 32 lowercase hexadecimal digits. Reuse it on retry.
+            id: WindowId,
+            /// Resolve every terminal in the same edit that adopts the layout.
+            layout: WindowLayout<ProcessRef>,
+            /// Insert before this tab ID, or append when absent.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            before: Option<WindowId>,
+        },
+        /// Start a window and its complete terminal layout in one revision.
+        "window.build" => Build {
+            /// Client key. Reuse it with the same arguments after a lost reply.
+            request_id: RequestId,
+            /// Owning session ID, or null for the ungrouped workspace.
+            session: SessionScope,
+            /// A terminal in this session to supply the default working directory.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            inherit_from: Option<ProcessRef>,
+            /// Window name, identity and terminal layout to start.
+            window: InitialWindow,
+        },
+        /// Start a complete terminal layout beside a pane or group in one revision.
+        "window.split" => Split {
+            /// Client key. Reuse it with the same arguments after a lost reply.
+            request_id: RequestId,
+            /// Existing window, live anchor, and placement of the new layout.
+            target: PaneSplit,
+            /// Layout to start on the selected side of the anchor.
+            layout: InitialLayout,
+        },
+        /// Start a shell or program with explicit placement options.
+        "window.launch" => Launch {
+            /// A fresh client key for this launch. Reuse it only for an exact retry.
+            request_id: RequestId,
+            /// Destination tab and optional split anchor.
+            target: PaneTarget,
+            /// Absolute host directory. Omit to use the launch default.
+            cwd: Option<String>,
+            /// Program and arguments. Omit for the default shell.
+            argv: Option<Program>,
+            /// Environment and presentation overrides.
+            #[serde(default, skip_serializing_if = "LaunchOptions::is_empty")]
+            options: LaunchOptions,
+        },
+        /// Adjust pane sizes without replacing the split tree.
+        "window.resize" => Resize {
+            /// ID of the tab that owns the layout.
+            id: WindowId,
+            /// Absolute, relative, or balanced adjustment.
+            resize: SplitResize,
+        },
+        /// Change a floating group and its docked representation together.
+        "window.layer" => Layer {
+            /// ID of the tab that owns the layout.
+            id: WindowId,
+            /// Operation on one group or all floating groups.
+            edit: FloatingEdit,
+        },
+        /// Activate a window without changing its focused block or zoom.
+        "window.focus" => Focus {
+            /// Window to activate in its session.
+            window: WindowId,
+        },
+        /// Move a running terminal within a tab and return the saved catalog version.
+        "window.arrange" => Arrange {
+            /// ID of the tab that owns the layout.
+            id: WindowId,
+            /// Terminal being dragged.
+            pane: ProcessRef,
+            /// Terminal under the drop position.
+            target: ProcessRef,
+            /// Edge of the target, or a swap within the same layer.
+            placement: PanePlacement,
+        },
+        /// Replace the automatic or user-provided tab label.
+        "window.rename" => Rename {
+            /// Stable ID of the tab.
+            id: WindowId,
+            /// A display label, or no override to resume automatic titles.
+            name: Option<String>,
+        },
+        /// Hide a selection of panes in one edit. Undo restores the surviving shells together.
+        "window.close_blocks" => CloseBlocks {
+            /// Client history on the authenticated device. Command line calls share one history.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            client: Option<kade_session::ClientId>,
+            /// ID of the window that must own the selected terminals.
+            source: WindowId,
+            /// Distinct terminals in this tab.
+            terminals: Vec<ProcessRef>,
+            /// Client-generated ID of 32 lowercase hexadecimal digits. Reuse it on retry.
+            close: CloseId,
+            /// Catalog version used to prepare this close. Keep it on retry.
+            at: CatalogVersion,
+        },
+    }
+    /// Block resources, placement and provider operations.
+    Block(BlockRequest) {
+        /// Return installed providers and their capabilities.
+        "block.types" => Types,
+        /// Return live blocks, including detached resources.
+        "block.list" => List {
+            /// Limit the result to one session.
+            session: Option<SessionId>,
+        },
+        /// Inspect one current block by identity.
+        "block.inspect" => Inspect {
+            /// Stable block ID.
+            block: BlockId,
+        },
+        /// Acquire a nonvisual resource, with optional session ownership.
+        "block.create" => Create {
+            /// Client key for an exact retry. The host allocates the block ID.
+            request_id: RequestId,
+            /// Optional owning session.
+            session: Option<SessionId>,
+            /// Provider and fixed resource parameters.
+            provider: ServiceSpec<Option<NonZeroU16>>,
+        },
+        /// Transfer a nonvisual block or clear its owner.
+        "block.assign" => Assign {
+            /// Existing resource.
+            block: BlockId,
+            /// New owner. Omit to detach.
+            session: Option<SessionId>,
+        },
+        /// Send one input event to the same running process.
+        "block.event" => Event {
+            /// Address returned by the launch or resolution request.
+            process: ProcessRef,
+            /// Literal text or a key and its modifiers.
+            event: BlockEvent,
+        },
+        /// Call one method implemented by this provider.
+        "block.method" => Method {
+            /// Live block ID.
+            block: BlockId,
+            /// Operation and typed arguments.
+            request: BlockMethod,
+        },
+        /// Open a provider data stream.
+        "block.stream" => Stream {
+            /// Live block ID.
+            block: BlockId,
+            /// Stream and typed arguments.
+            request: BlockStream,
+        },
+        /// Override the label displayed for a terminal.
+        "block.rename" => Rename {
+            /// Target terminal.
+            terminal: ProcessRef,
+            /// Use the supplied label, or clear the override when absent.
+            label: Option<String>,
+        },
+        /// Activate a window and select one of its visible blocks.
+        "block.focus" => Focus {
+            /// Window that must still contain the block.
+            window: WindowId,
+            /// Persistent block identity.
+            block: BlockId,
+        },
+        /// Activate a window and show one of its visible blocks alone.
+        "block.zoom" => Zoom {
+            /// Window that must still contain the block.
+            window: WindowId,
+            /// Persistent block identity.
+            block: BlockId,
+        },
+        /// Remove a terminal from its tab and keep it running in its session.
+        "block.detach" => Detach {
+            /// Persistent identity of the terminal.
+            block: BlockId,
+            /// Tab that must still own the placement.
+            from: WindowId,
+        },
+        /// Place an unplaced terminal in a tab in the same session.
+        "block.place" => Place {
+            /// Persistent identity of the terminal.
+            block: BlockId,
+            /// Existing destination tab.
+            to: WindowId,
+            /// Axis for splitting the first pane.
+            axis: SplitAxis,
+        },
+        /// Stop a detached terminal or close a service.
+        "block.close" => Close {
+            /// Persistent identity of the terminal.
+            block: BlockId,
+        },
+        /// Place a running terminal in its session, including a detached terminal.
+        "block.move" => Move {
+            /// Reuse this ID only when retrying this move.
+            request_id: RequestId,
+            /// Terminal whose process must survive the move.
+            pane: ProcessRef,
+            /// Expected tab ID or null for a detached pane.
+            from: MoveSource,
+            /// Keep the destination selection or follow the focused pane by default.
+            #[serde(default)]
+            focus: MoveFocus,
+            /// Split an existing tab or create a tab in the same session.
+            to: MoveDestination,
+        },
+        /// Exchange two placed terminals in the same session.
+        "block.swap" => Swap {
+            /// Reuse this ID only for an exact retry.
+            request_id: RequestId,
+            /// Catalog version used to select both panes.
+            at: CatalogVersion,
+            /// One pane and its expected window.
+            first: PlacedPane,
+            /// The other pane and its expected window.
+            second: PlacedPane,
+        },
+    }
 }
 
 impl SessionRequest {
@@ -267,6 +524,18 @@ impl SessionRequest {
             id,
             close,
             at,
+        }
+    }
+}
+
+impl BlockRequest {
+    /// Select a visible block and set its zoom in one revision.
+    #[must_use]
+    pub const fn select(window: WindowId, block: BlockId, zoomed: bool) -> Self {
+        if zoomed {
+            Self::Zoom { window, block }
+        } else {
+            Self::Focus { window, block }
         }
     }
 }
