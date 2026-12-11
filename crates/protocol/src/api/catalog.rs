@@ -1,5 +1,7 @@
 //! Workspace state at one server revision.
 
+mod stream;
+
 use crate::api::block::{ServiceView, TerminalBinding, TerminalResource};
 use crate::api::server::HostBuild;
 use crate::api::session::SessionView;
@@ -7,6 +9,7 @@ use crate::api::window::{SplitPolicy, WindowView};
 use kade_session::{BlockId, BootId, CloseId};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
+pub use stream::CatalogDecoder;
 
 /// Visible workspace resources at one host revision.
 #[derive(Clone, Debug, Deserialize, Serialize)]
