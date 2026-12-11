@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod api;
 pub mod connection;
 pub mod filesystem;
 pub mod frame;
