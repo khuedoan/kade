@@ -132,3 +132,202 @@ fn catalog_version_keeps_the_flat_wire_format() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_tab_rename_sends_one_row_and_reuses_the_prior_inventory() -> Result<()> {
+    let names: Vec<String> = (1..=24).map(|n| format!("terminal-{n}")).collect();
+    let mut initial = catalog(
+        RUN,
+        1,
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    initial["windows"] = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            json!({
+                "id": format!("{:032x}", n + 1),
+                "is_active":n==0,"focused_block_id":format!("{:032x}", n + 1),
+                "layout": { "name": name, "blocks": [format!("{:032x}",n+1)], "tree": {"k": "p", "i": 0} }
+            })
+        })
+        .collect();
+    let mut decoder = CatalogDecoder::default();
+    let before = decoder
+        .receive(b'm', &serde_json::to_vec(&initial)?)?
+        .unwrap();
+    let mut after = before.clone();
+    after.catalog.version.revision += 1;
+    after.windows[7].layout.name = "deploy".into();
+    let mut bytes = Vec::new();
+    after.write_after(&mut bytes, Some(&before))?;
+    let (tag, bytes) = frame::read_frame(&mut bytes.as_slice())?;
+    assert_eq!(tag, b'd');
+    let update: Value = serde_json::from_slice(&bytes)?;
+    assert!(update.get("terminals").is_none());
+    assert!(update.get("sessions").is_none());
+    let tabs = update["windows"].as_array().unwrap();
+    assert_eq!(tabs.iter().filter(|row| row.is_object()).count(), 1);
+    assert_eq!(tabs[7]["layout"]["name"], "deploy");
+    let next = decoder.receive(tag, &bytes)?.unwrap();
+    assert_eq!(serde_json::to_value(next)?, serde_json::to_value(after)?);
+    Ok(())
+}
+
+#[test]
+fn catalog_order_is_scoped_to_the_stream() -> Result<()> {
+    let snapshot = |epoch, revision| header(epoch, revision, &["main"]);
+
+    let mut decoder = CatalogDecoder::default();
+    assert_eq!(
+        decoder
+            .receive(b'm', &snapshot(RUN, 4))?
+            .unwrap()
+            .catalog
+            .terminals[0]
+            .name,
+        "main"
+    );
+
+    assert!(decoder.receive(b'h', &[])?.is_none());
+    for (host, base, next) in [(RUN, 4, 3), (RUN, 4, 4), (RUN, 3, 6), (OTHER_RUN, 4, 6)] {
+        let invalid = json!({"base":{"epoch":host, "revision":base}, "revision":next,"focus":null});
+        decoder
+            .receive(b'd', &serde_json::to_vec(&invalid)?)
+            .unwrap_err();
+    }
+    let mut delta = json!({"base":{"epoch":"00000000000000000000000000000001","revision":4},"revision":6,"focus":null,"terminals":[4]});
+    decoder
+        .receive(b'd', &serde_json::to_vec(&delta)?)
+        .unwrap_err();
+    delta["terminals"] = json!([0, 0]);
+    decoder
+        .receive(b'd', &serde_json::to_vec(&delta)?)
+        .unwrap_err();
+    delta["terminals"] = json!([0]);
+    let updated = decoder
+        .receive(b'd', &serde_json::to_vec(&delta)?)?
+        .unwrap();
+    assert_eq!(updated.catalog.terminals[0].name, "main");
+    assert_eq!(updated.catalog.version.revision, 6);
+
+    let mut reconnected = CatalogDecoder::default();
+    assert!(
+        reconnected
+            .receive(b'm', &snapshot(OTHER_RUN, 1))?
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn catalog_rejects_invalid_pane_lists_before_advancing_stream_order() -> Result<()> {
+    let mut decoder = CatalogDecoder::default();
+    let mut unknown = catalog(RUN, 9, &["main"]);
+    unknown["terminals"][0]["kind"] = json!("unknown");
+    decoder
+        .receive(b'm', &serde_json::to_vec(&unknown)?)
+        .unwrap_err();
+    unknown["terminals"][0] = json!({"name":"main","block_id":"a".repeat(32)});
+    decoder
+        .receive(b'm', &serde_json::to_vec(&unknown)?)
+        .unwrap_err();
+    decoder
+        .receive(b'm', &header(RUN, 9, &["main", "main"]))
+        .unwrap_err();
+    decoder
+        .receive(b'm', &header(RUN, 9, &["main other"]))
+        .unwrap_err();
+    let snapshot = decoder
+        .receive(b'm', &header(RUN, 1, &["main", "two"]))?
+        .unwrap();
+    assert_eq!(snapshot.catalog.version.revision, 1);
+    let names: Vec<_> = snapshot
+        .catalog
+        .terminals
+        .iter()
+        .map(|pane| pane.name.as_str())
+        .collect();
+    assert_eq!(names, ["main", "two"]);
+    Ok(())
+}
+
+#[test]
+fn services_cannot_alias_terminals_or_occupy_a_window() -> Result<()> {
+    let mut view = catalog(RUN, 0, &["main"]);
+    let id = "a".repeat(32);
+    view["services"] =
+        json!([{"block_id":id,"session":null,"provider":{"kind":"dial_tunnel","port":8010}}]);
+    let mut decoder = CatalogDecoder::default();
+    let initial = decoder.receive(b'm', &serde_json::to_vec(&view)?)?.unwrap();
+    assert_eq!(initial.catalog.services.len(), 1);
+
+    let change =
+        |services: Value| json!({"base":initial.catalog.version,"revision":1,"services":services});
+    for invalid in [
+        change(json!([0, 0])),
+        change(
+            json!([{"block_id":view["terminals"][0]["block_id"],"session":null,"provider":{"kind":"listen_tunnel","port":8010}}]),
+        ),
+        change(
+            json!([{"block_id":id,"session":"b".repeat(32),"provider":{"kind":"filesystem","root":"/tmp"}}]),
+        ),
+    ] {
+        decoder
+            .receive(b'd', &serde_json::to_vec(&invalid)?)
+            .unwrap_err();
+    }
+    let mut window = change(json!([0]));
+    window["windows"] = json!([{"id":"c".repeat(32),"focused_block_id":id,"is_active":true,
+        "layout":{"name":"Service","blocks":[id],"tree":{"k":"p","i":0}}}]);
+    decoder
+        .receive(b'd', &serde_json::to_vec(&window)?)
+        .unwrap_err();
+    let closed = decoder
+        .receive(b'd', &serde_json::to_vec(&change(json!([])))?)?
+        .unwrap();
+    assert_eq!(closed.catalog.services, []);
+    Ok(())
+}
+
+#[test]
+fn workspace_catalog_publishes_only_complete_snapshots() -> Result<()> {
+    let mut decoder = CatalogDecoder::default();
+    decoder.receive(b'd', b"{}").unwrap_err();
+    assert!(decoder.receive(b'm', &[])?.is_none());
+    decoder.receive(b'h', &[]).unwrap_err();
+    assert!(decoder.receive(b'm', &[])?.is_none());
+    assert!(decoder.receive(b'i', b"{")?.is_none());
+    decoder.receive(b'x', &[]).unwrap_err();
+    let first = header(RUN, 1, &["p"]);
+    decoder.receive(b'm', &first)?.unwrap();
+    assert!(decoder.receive(b'd', &[])?.is_none());
+    decoder.receive(b'm', &first).unwrap_err();
+    let valid = br#"{"base":{"epoch":"00000000000000000000000000000001","revision":1},"revision":2,"focus":null}"#;
+    assert_eq!(
+        decoder
+            .receive(b'd', valid)?
+            .unwrap()
+            .catalog
+            .version
+            .revision,
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn duplicate_blocks_and_processes_cannot_appear_under_two_names() -> Result<()> {
+    for key in ["block_id", "process_id"] {
+        let mut value = catalog(RUN, 1, &["main", "other"]);
+        value["terminals"][1][key] = value["terminals"][0][key].clone();
+        let mut decoder = CatalogDecoder::default();
+        assert!(
+            decoder
+                .receive(b'm', &serde_json::to_vec(&value)?)
+                .is_err_and(|e| matches!(e, WorkspaceError::Catalog(CatalogError::Duplicate(_)))),
+            "{key}"
+        );
+    }
+    Ok(())
+}
