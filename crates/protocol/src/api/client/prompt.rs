@@ -52,3 +52,6 @@ pub const CLIENT_PROMPT: u8 = b'Q';
 pub const PROMPT_POLL: u8 = b'?';
 /// Close a pending question when the caller leaves or another desktop answers.
 pub const PROMPT_DISMISS: u8 = b'D';
+
+#[cfg(test)]
+mod tests;
