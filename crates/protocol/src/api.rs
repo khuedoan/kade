@@ -15,3 +15,6 @@ pub mod server;
 pub mod session;
 pub mod validation;
 pub mod window;
+
+#[cfg(test)]
+mod tests;
