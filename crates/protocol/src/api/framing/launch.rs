@@ -243,3 +243,6 @@ pub fn acknowledge(
 pub fn reject(stream: &mut dyn Write, code: ErrorCode, message: &str) -> io::Result<()> {
     frame::write_frame(stream, REJECTED, &code.encode(message))
 }
+
+#[cfg(test)]
+mod tests;
