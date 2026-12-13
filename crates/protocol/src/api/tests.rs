@@ -1,3 +1,5 @@
+mod activity;
+
 use crate::api::catalog::{Catalog, CatalogDecoder, CatalogVersion, WorkspaceSnapshot};
 use crate::api::discovery::WORKSPACE_PROTOCOL;
 use crate::api::error::WorkspaceError;
