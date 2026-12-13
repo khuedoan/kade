@@ -1,4 +1,5 @@
 mod activity;
+mod placement;
 
 use crate::api::catalog::{Catalog, CatalogDecoder, CatalogVersion, WorkspaceSnapshot};
 use crate::api::discovery::WORKSPACE_PROTOCOL;
