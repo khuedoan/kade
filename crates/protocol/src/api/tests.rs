@@ -433,3 +433,187 @@ fn malformed_layout_is_excluded_from_the_catalog() -> Result<()> {
     }
     Ok(())
 }
+
+fn check_catalog_protocol(wire: &str, compatible: bool) -> Result<()> {
+    let header = |protocol: Option<u16>| {
+        let mut catalog = catalog(RUN, 2, &[]);
+        let fields = catalog.as_object_mut().unwrap();
+        fields.remove("protocol");
+        if let Some(protocol) = protocol {
+            fields.insert("protocol".into(), protocol.into());
+        }
+        serde_json::to_vec(&catalog)
+    };
+
+    let mut decoder = CatalogDecoder::default();
+    let protocol = (wire != "-").then(|| wire.parse()).transpose()?;
+    let received = decoder.receive(b'm', &header(protocol)?);
+    let snapshot = if compatible {
+        received?
+    } else {
+        let error = received.unwrap_err();
+        assert_eq!(
+            matches!(error, WorkspaceError::Incompatible(_)),
+            wire != "-",
+            "{error}"
+        );
+        decoder.receive(b'm', &header(Some(WORKSPACE_PROTOCOL))?)?
+    };
+
+    assert_eq!(snapshot.unwrap().catalog.version.revision, 2);
+    decoder
+        .receive(b'm', &header(Some(WORKSPACE_PROTOCOL))?)
+        .unwrap_err();
+    Ok(())
+}
+
+fn check_delta(
+    trace: &str,
+    host: &str,
+    base: &str,
+    next: &str,
+    order: &str,
+    valid: &str,
+    expected: &str,
+) -> Result<()> {
+    let mut decoder = CatalogDecoder::default();
+    decoder.receive(b'm', &header(RUN, 5, &["1", "2"]))?;
+    let base = json!({"epoch":BootId(host.parse()?), "revision":base.parse::<u64>()?});
+    let next = next.parse::<u64>()?;
+    let change = json!({"base":base, "revision":next, "focus":null, "terminals":serde_json::from_str::<Value>(order)?});
+    let received = decoder.receive(b'd', &serde_json::to_vec(&change)?);
+    let valid = valid.parse::<bool>()?;
+    assert_eq!(received.is_ok(), valid, "{trace}");
+
+    let previous = if valid { next } else { 5 };
+    let retry =
+        json!({"base":{"epoch":RUN, "revision":previous}, "revision":previous+1, "focus":null});
+    let current = decoder
+        .receive(b'd', &serde_json::to_vec(&retry)?)?
+        .unwrap();
+    let panes = current
+        .catalog
+        .terminals
+        .iter()
+        .map(|pane| pane.name.parse())
+        .collect::<Result<Vec<u64>, _>>()?;
+    assert_eq!(
+        panes,
+        serde_json::from_str::<Vec<u64>>(expected)?,
+        "{trace}"
+    );
+    Ok(())
+}
+
+#[test]
+fn lean_catalog_traces() -> Result<()> {
+    let key = |n: &str| format!("{n:0>32}");
+    let header = |revision: u64| {
+        let mut catalog = catalog(RUN, 5, &["1", "2"]);
+        catalog["sessions"] = json!([{"id": key("1"), "name": "Work"}]);
+        catalog["focus"] = json!({"block_id": key("1"), "revision": revision});
+        serde_json::to_vec(&catalog)
+    };
+    let tab = |id: &str, pane: &str, session: &str| {
+        serde_json::to_vec(&json!({
+            "id":key(id), "session":(session != "0").then(|| key(session)),
+            "is_active":id=="1" || session!="0", "focused_block_id":key(pane),
+            "layout":{"name": format!("Tab {id}"), "blocks":[key(pane)], "tree":{"k":"p","i":0}}
+        }))
+    };
+
+    for trace in include_str!("../../tests/fixtures/catalog.tsv").lines() {
+        let mut decoder = CatalogDecoder::default();
+        let fields: Vec<_> = trace.split('\t').collect();
+        match fields.as_slice() {
+            ["delta", host, base, next, order, valid, expected] => {
+                check_delta(trace, host, base, next, order, valid, expected)?;
+            }
+            ["metadata", host, revision, accepted] => {
+                use crate::api::activity::MetadataVersion;
+                let previous = MetadataVersion {
+                    epoch: RUN,
+                    revision: 2,
+                };
+                let next = MetadataVersion {
+                    epoch: key(host).parse().unwrap(),
+                    revision: revision.parse()?,
+                };
+                assert_eq!(next.follows(previous), accepted.parse::<bool>()?, "{trace}");
+            }
+            ["protocol", wire, accept] => check_catalog_protocol(wire, accept.parse()?)?,
+            ["tabs", pane, session, id, assigned, valid] => {
+                let mut snapshot: Value = serde_json::from_slice(&header(0)?)?;
+                if *assigned != "0"
+                    && let Some(item) = snapshot["terminals"].get_mut(pane.parse::<usize>()? - 1)
+                {
+                    item["session"] = json!(key(assigned));
+                }
+                snapshot["windows"] = json!([
+                    serde_json::from_slice::<Value>(&tab("1", "1", "0")?)?,
+                    serde_json::from_slice::<Value>(&tab(id, pane, session)?)?,
+                ]);
+                let result = decoder.receive(b'm', &serde_json::to_vec(&snapshot)?);
+                if valid.parse::<bool>()? {
+                    assert_eq!(result?.unwrap().windows.len(), 2, "{trace}");
+                } else {
+                    assert!(result.is_err(), "{trace}");
+                    assert_eq!(
+                        decoder.receive(b'm', &header(0)?)?.unwrap().windows,
+                        Vec::new()
+                    );
+                }
+                decoder.receive(b'm', &header(0)?).unwrap_err();
+            }
+            ["focus", epoch, revision, request, accept] => {
+                let previous = match *epoch {
+                    "0" => None,
+                    id => Some(CatalogVersion {
+                        epoch: BootId(id.parse()?),
+                        revision: revision.parse()?,
+                    }),
+                };
+
+                let current = decoder
+                    .receive(b'm', &header(request.parse()?)?)?
+                    .unwrap()
+                    .catalog;
+                assert_eq!(
+                    current.focus_since(previous.as_ref()),
+                    accept.parse::<bool>()?.then_some(key("1").parse().unwrap()),
+                    "{trace}"
+                );
+            }
+            _ => panic!("unknown catalog trace: {trace}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn wire_names_match_command_logs_and_enum_parsers() -> Result<()> {
+    use crate::api::block::CaptureFormat;
+    use crate::api::discovery::WORKSPACE_OPERATIONS;
+    use crate::api::request::{ApiRequest, ServerRequest, SessionRequest, TerminalRequest};
+    use crate::terminal::KeyAction;
+    use strum::VariantNames as _;
+
+    for command in [
+        ApiRequest::Server(ServerRequest::Info),
+        ApiRequest::Terminal(TerminalRequest::List),
+        ApiRequest::Session(SessionRequest::List {
+            include_closed: false,
+        }),
+    ] {
+        let operation = command.method();
+        assert_eq!(serde_json::to_value(&command)?["op"], operation);
+        assert!(WORKSPACE_OPERATIONS.contains(&operation));
+    }
+    for name in CaptureFormat::VARIANTS {
+        assert_eq!(serde_json::to_value(name.parse::<CaptureFormat>()?)?, *name);
+    }
+    for name in KeyAction::VARIANTS {
+        assert_eq!(serde_json::to_value(name.parse::<KeyAction>()?)?, *name);
+    }
+    Ok(())
+}
