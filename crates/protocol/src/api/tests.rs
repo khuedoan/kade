@@ -331,3 +331,105 @@ fn duplicate_blocks_and_processes_cannot_appear_under_two_names() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn a_full_workspace_can_stream_snapshots_and_deltas() -> Result<()> {
+    let mut catalog = catalog(RUN, 2, &[]);
+    let session_id = |i: usize| format!("{:032x}", i % MAX_HOSTED_SESSIONS + 1);
+    let label = "\\".repeat(64);
+    catalog["sessions"] = (0..MAX_HOSTED_SESSIONS)
+        .map(|i| json!({"id": session_id(i), "name": label}))
+        .collect();
+    catalog["terminals"] = (0..MAX_HOSTED_TERMINALS)
+        .map(|i| {
+            let id = format!("{:032x}", i + 1);
+            json!({"name": format!("{i:064}"), "block_id": id, "process_id": id,
+                "session": session_id(i), "label": label})
+        })
+        .collect();
+    catalog["windows"] = (0..MAX_HOSTED_WINDOWS)
+        .map(|i| {
+            let id = format!("{:032x}", i + 1);
+            json!({"id": id, "session": session_id(i), "focused_block_id": id,
+                "is_active": i < MAX_HOSTED_SESSIONS,
+                "layout":{"name": label, "blocks":[id], "tree":{"k":"p","i":0}}})
+        })
+        .collect();
+    let workspace: WorkspaceSnapshot = serde_json::from_value(catalog)?;
+    let mut delta = workspace.clone();
+    delta.catalog.version.revision += 1;
+    delta.windows.reverse();
+    for terminal in &mut delta.catalog.terminals {
+        terminal.label = Some("\"".repeat(64));
+    }
+
+    let mut decoder = CatalogDecoder::default();
+    for (snapshot, before) in [(&workspace, None), (&delta, Some(&workspace))] {
+        let mut wire = Vec::new();
+        snapshot.write_after(&mut wire, before)?;
+        assert!(wire.len() > FRAME_LIMIT);
+        let mut input = wire.as_slice();
+        loop {
+            let (kind, bytes) = frame::read_frame(&mut input)?;
+            if let Some(decoded) = decoder.receive(kind, &bytes)? {
+                assert_eq!(input, [] as [u8; 0]);
+                assert_eq!(decoded.catalog.sessions, snapshot.catalog.sessions);
+                assert_eq!(decoded.catalog.terminals, snapshot.catalog.terminals);
+                assert_eq!(decoded.windows, snapshot.windows);
+                break;
+            }
+        }
+    }
+
+    let mut too_many = delta.clone();
+    too_many.catalog.version.revision += 1;
+    too_many.windows.push(workspace.windows[0].clone());
+    let mut wire = Vec::new();
+    too_many.write_after(&mut wire, Some(&delta))?;
+    let mut input = wire.as_slice();
+    loop {
+        let (kind, bytes) = frame::read_frame(&mut input)?;
+        match decoder.receive(kind, &bytes) {
+            Ok(None) => (),
+            Err(WorkspaceError::Catalog(CatalogError::Limit)) => break,
+            other => panic!("unexpected result for oversized delta: {other:?}"),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_missing_session_id_cannot_resolve_to_a_display_name() {
+    let original = "a".repeat(32);
+    let replacement = SessionView {
+        id: "b".repeat(32).parse().unwrap(),
+        name: original.clone(),
+    };
+    assert_eq!(SessionView::resolve([&replacement], &original).ok(), None);
+    assert!(validate_windows([&replacement], [], |_| false).is_err());
+    assert!(SessionView::valid_name(&"a".repeat(31)));
+    assert!(SessionView::valid_name(&"z".repeat(32)));
+}
+
+#[test]
+fn malformed_layout_is_excluded_from_the_catalog() -> Result<()> {
+    let mut decoder = CatalogDecoder::default();
+    let mut snapshot = catalog(RUN, 1, &["p"]);
+    let block = "01".repeat(16);
+    snapshot["terminals"][0]["block_id"] = json!(block);
+    for (panes, index, focused) in [
+        (vec![block.clone(), block.clone()], 0, block.clone()),
+        (vec![block.clone()], 2, block.clone()),
+        (vec!["2".repeat(32)], 0, "2".repeat(32)),
+        (vec![block], 0, "2".repeat(32)),
+    ] {
+        snapshot["windows"] = json!([{
+            "id":"0123456789abcdef0123456789abcdef","focused_block_id":focused,"is_active":true,
+            "layout":{"name":"Tab", "blocks":panes,"tree":{"k":"p","i":index}}
+        }]);
+        decoder
+            .receive(b'm', &serde_json::to_vec(&snapshot)?)
+            .unwrap_err();
+    }
+    Ok(())
+}
