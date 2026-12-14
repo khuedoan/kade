@@ -11,6 +11,7 @@ mod rejection;
 pub mod shared;
 pub mod terminal;
 pub mod tunnel;
+pub mod update;
 
 pub use kade_session::{
     BlockId, BootId, ClientId, CloseId, ProcessId, ProcessRef, RegistrationId, RequestId,
