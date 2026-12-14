@@ -1,6 +1,7 @@
 //! Per-user locations, private state files and local directory operations.
 #![deny(unsafe_code)]
 
+pub mod policy;
 mod private;
 
 use ::directories::{BaseDirs, UserDirs};
