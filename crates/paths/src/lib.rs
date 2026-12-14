@@ -1,6 +1,7 @@
 //! Per-user locations, private state files and local directory operations.
 #![deny(unsafe_code)]
 
+pub mod directories;
 pub mod policy;
 mod private;
 
