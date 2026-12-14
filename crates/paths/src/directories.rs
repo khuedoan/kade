@@ -284,3 +284,104 @@ pub fn worktrees(cwd: &Path) -> Result<Vec<String>> {
     }
     Ok(paths)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::Error;
+    use std::fs;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn preview_errors_keep_file_type_size_and_io_distinct() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("file");
+        let path = file.to_str().unwrap();
+        assert!(
+            matches!(super::open_preview(path, 3), Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound)
+        );
+        assert!(matches!(
+            super::open_preview(temp.path().to_str().unwrap(), 3),
+            Err(Error::NotFile)
+        ));
+        fs::write(&file, b"abcd")?;
+        assert!(matches!(
+            super::open_preview(path, 3),
+            Err(Error::PreviewTooLarge)
+        ));
+        assert_eq!(super::open_preview(path, 4)?.1, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn only_directories_are_listed_and_large_lists_are_bounded() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        fs::write(temp.path().join("file"), b"example")?;
+        fs::create_dir(temp.path().join("logs"))?;
+
+        let path = temp.path().to_str().unwrap();
+        assert_eq!(super::list(path, false)?.names, ["logs"]);
+        assert_eq!(super::list(path, true)?.files.unwrap(), ["file"]);
+
+        for n in 0..150 {
+            fs::create_dir(temp.path().join(n.to_string()))?;
+        }
+
+        let list = super::list(path, false)?;
+        assert!(list.truncated);
+        assert_eq!(list.names.len(), 128);
+
+        assert!(matches!(
+            super::list("../relative", false),
+            Err(Error::InvalidPath(_))
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn git_lists_sibling_checkouts_with_spaces() -> anyhow::Result<()> {
+        use std::process::Command;
+        let dir = tempfile::tempdir()?;
+        let repo = dir.path().canonicalize()?;
+        let main = repo.join("main");
+        let sibling = repo.join("other checkout");
+        for args in [
+            &["init", "-q", "main"][..],
+            &[
+                "-C",
+                "main",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "init",
+                "--allow-empty",
+            ],
+            &[
+                "-C",
+                "main",
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                "../other checkout",
+            ],
+        ] {
+            assert!(
+                Command::new("git")
+                    .current_dir(&repo)
+                    .args(args)
+                    .status()?
+                    .success()
+            );
+        }
+        let paths = super::worktrees(&sibling)?;
+        assert_eq!(paths, [main.to_str().unwrap(), sibling.to_str().unwrap()]);
+        assert!(matches!(super::worktrees(&repo), Err(Error::GitFailed(_))));
+        Ok(())
+    }
+}
