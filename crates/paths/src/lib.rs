@@ -1,7 +1,14 @@
 //! Per-user locations, private state files and local directory operations.
 #![deny(unsafe_code)]
 
+mod private;
+
 use ::directories::{BaseDirs, UserDirs};
+pub use private::{
+    check_private_directory, create_private, install_private, lock, open_private,
+    private_directory, private_tempdir_in, read_private, remove_state_file, replace_private,
+    replace_private_committed, wait_for_lock,
+};
 pub use std::fs::canonicalize;
 use std::path::PathBuf;
 use std::process::ExitStatus;
