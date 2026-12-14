@@ -1,0 +1,28 @@
+[package]
+name = "kade-paths"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+libc.workspace = true
+rustix = { workspace = true, features = ["fs", "process"] }
+xdg = "3"
+tempfile.workspace = true
+thiserror.workspace = true
+directories = "6"
+serde = { workspace = true, features = ["derive"] }
+tar.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-raw-sys = { version = "0.12", default-features = false, features = ["general"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = ["NSString", "NSUserDefaults", "std"] }
+
+[dev-dependencies]
+anyhow.workspace = true
