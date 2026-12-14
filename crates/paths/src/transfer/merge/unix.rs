@@ -13,6 +13,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 use std::sync::Arc;
 
+mod exclusive;
 #[cfg(target_os = "linux")]
 mod mount;
 
