@@ -289,3 +289,70 @@ pub enum EntryType {
 pub fn existing(directory: &Directory, name: &OsStr) -> io::Result<Option<EntryType>> {
     unix::existing(directory, name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::create_stage;
+    use std::{fs, io};
+
+    #[test]
+    fn batch_items_keep_their_bytes_and_directory_until_publication() -> anyhow::Result<()> {
+        use super::Stage;
+        use crate::transfer::merge::{BatchCommit, DestinationAccess, Publication};
+        use std::io::Write as _;
+        use std::sync::Arc;
+
+        let temp = tempfile::tempdir()?;
+        let parent = Arc::new(fs::File::open(temp.path())?);
+        let stage = Stage::create(&parent, ".copy-")?;
+        let path = temp.path().join(stage.name());
+        let prepare = |index, name: &str, bytes: &[u8]| {
+            let item = Arc::new(stage.batch_item(index));
+            let mut file = item.payload()?;
+            file.write_all(bytes)?;
+            item.finish_file(file, None, 64, || false)?.prepare(
+                Arc::clone(&parent),
+                name.into(),
+                Publication::Create,
+                DestinationAccess::OwnerOnlyWrite,
+                || false,
+            )
+        };
+        let first = prepare(0, "first", b"one")?;
+        let last = prepare(1, "last", b"two")?;
+        let occupied = stage.batch_item(0).payload().unwrap_err();
+        assert_eq!(occupied.kind(), io::ErrorKind::AlreadyExists);
+        drop(stage);
+
+        let mut batch = BatchCommit::default();
+        batch.publish(first)?;
+        assert_eq!(fs::read(temp.path().join("first"))?, b"one");
+        assert!(path.is_dir());
+        assert!(!temp.path().join("last").try_exists()?);
+
+        batch.publish(last)?;
+        assert_eq!(batch.published().get(), 2);
+        assert_eq!(fs::read(temp.path().join("last"))?, b"two");
+        assert!(!path.try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_stage_retries_a_taken_name_without_replacing_it() -> io::Result<()> {
+        let parent = tempfile::tempdir()?;
+        let mut occupied = None;
+        let chosen = create_stage(".kade-copy-", |name| {
+            let path = parent.path().join(name);
+            if occupied.is_none() {
+                fs::write(&path, b"original")?;
+                occupied = Some(path.clone());
+            }
+            fs::create_dir(&path)?;
+            Ok(path)
+        })?;
+        assert_eq!(fs::read(occupied.unwrap())?, b"original");
+        assert!(chosen.is_dir());
+        assert_eq!(chosen.parent(), Some(parent.path()));
+        Ok(())
+    }
+}
