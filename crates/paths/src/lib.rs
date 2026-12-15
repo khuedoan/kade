@@ -4,6 +4,7 @@
 pub mod directories;
 pub mod policy;
 mod private;
+pub mod transfer;
 
 use ::directories::{BaseDirs, UserDirs};
 pub use private::{
