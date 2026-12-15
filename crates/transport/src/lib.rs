@@ -1,6 +1,7 @@
 //! Open and accept byte streams. Callers decide who may connect and what the bytes mean.
 #![forbid(unsafe_code)]
 
+pub mod local;
 mod unix;
 
 use std::io::{self, ErrorKind};
