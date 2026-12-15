@@ -293,3 +293,133 @@ fn invalid_file_metadata_discards_the_staged_tree() -> Result<()> {
     }
     Ok(())
 }
+
+fn prepare_file(parent: &Arc<fs::File>, bytes: &[u8]) -> io::Result<Prepared> {
+    let stage = Arc::new(Stage::create(parent, ".copy-")?);
+    let mut payload = stage.payload()?;
+    payload.write_all(bytes)?;
+    stage.finish_file(payload, None, 64, || false)?.prepare(
+        Arc::clone(parent),
+        "saved".into(),
+        Publication::Create,
+        DestinationAccess::OwnerOnlyWrite,
+        || false,
+    )
+}
+
+#[test]
+fn competing_copies_keep_the_first_file_and_remove_both_stages() -> Result<()> {
+    let root = tempdir()?;
+    let parent = Arc::new(fs::File::open(root.path())?);
+    let first = prepare_file(&parent, b"first")?;
+    let second = prepare_file(&parent, b"second")?;
+    assert_eq!(first.commit()?.get(), 1);
+    let (count, _, error) = second.commit().unwrap_err().into_parts();
+    assert_eq!(count.get(), 0);
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(root.path().join("saved"))?, b"first");
+    for entry in fs::read_dir(root.path())? {
+        let name = entry?.file_name();
+        assert!(name == "saved" || name == "._saved", "{name:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_competing_dot_file_survives_publication() -> Result<()> {
+    let root = tempdir()?;
+    let parent = Arc::new(fs::File::open(root.path())?);
+    let copy = prepare_file(&parent, b"incoming")?;
+    let existing = root.path().join("._saved");
+    fs::write(&existing, b"independent")?;
+    let result = copy.commit();
+    assert_eq!(fs::read(existing)?, b"independent");
+    let target = root.path().join("saved");
+    match result {
+        Ok(_) => assert_eq!(fs::read(target)?, b"incoming"),
+        Err(error) => {
+            let (count, _, error) = error.into_parts();
+            assert_eq!(count.get(), 0);
+            assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+            assert!(!target.exists());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn discarding_a_copy_reservation_removes_the_stage() -> Result<()> {
+    let root = tempdir()?;
+    let parent = Arc::new(fs::File::open(root.path())?);
+    let stage = Stage::create(&parent, ".copy-")?;
+    stage.reserve("café-e\u{301}.txt".as_ref())?;
+    drop(stage);
+    assert_eq!(fs::read_dir(root.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn project_copies_merge_new_members_and_keep_explicit_dot_files() -> Result<()> {
+    let root = tempdir()?;
+    let source = root.path().join("source");
+    let target = root.path().join("target");
+    fs::create_dir_all(source.join("src"))?;
+    fs::write(source.join("src/main"), b"original")?;
+    fs::write(source.join("._notes"), b"notes")?;
+    let parent = Arc::new(fs::File::open(root.path())?);
+    let copy = |publication| -> Result<_> {
+        let archive = open(&source, true, 128 * 1024, || false)?;
+        let stage = Arc::new(Stage::create(&parent, ".copy-")?);
+        let staged =
+            stage.extract_bytes(&archive.archive_bytes()?, ArchivePolicy::Plain, 128 * 1024)?;
+        let prepared = staged.prepare(
+            Arc::clone(&parent),
+            "target".into(),
+            publication,
+            DestinationAccess::OwnerOnlyWrite,
+            || false,
+        )?;
+        Ok(prepared.commit()?.get())
+    };
+
+    copy(Publication::Create)?;
+    fs::write(source.join("src/main"), b"updated")?;
+    fs::write(source.join("src/café"), b"new")?;
+    fs::create_dir(source.join("empty"))?;
+    copy(Publication::Refresh)?;
+    assert_eq!(copy(Publication::Reconcile)?, 0);
+    assert_eq!(fs::read(target.join("src/main"))?, b"updated");
+    assert_eq!(fs::read(target.join("src/café"))?, b"new");
+    assert_eq!(fs::read(target.join("._notes"))?, b"notes");
+    assert!(target.join("empty").is_dir());
+    Ok(())
+}
+
+#[test]
+fn refresh_rechecks_owner_execute_before_replacing_a_file() -> Result<()> {
+    let root = tempdir()?;
+    let target = root.path().join("saved");
+    fs::write(&target, b"old")?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600))?;
+    let parent = Arc::new(fs::File::open(root.path())?);
+    let stage = Arc::new(Stage::create(&parent, ".copy-")?);
+    let mut payload = stage.payload()?;
+    payload.write_all(b"new")?;
+    let staged = stage.finish_file(payload, None, 3, || false)?;
+    let prepared = staged.prepare(
+        parent,
+        "saved".into(),
+        Publication::Refresh,
+        DestinationAccess::OwnerOnlyWrite,
+        || false,
+    )?;
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o700))?;
+    assert_eq!(
+        prepared.commit().unwrap_err().into_parts().2.kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(fs::read(&target)?, b"old");
+    assert_eq!(fs::metadata(&target)?.permissions().mode() & 0o7777, 0o700);
+    assert_eq!(fs::read_dir(root.path())?.count(), 1);
+    Ok(())
+}
