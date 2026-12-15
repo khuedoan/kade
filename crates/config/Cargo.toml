@@ -1,0 +1,19 @@
+[package]
+name = "kade-config"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["lua"]
+lua = ["dep:mlua"]
+
+[dependencies]
+bitflags = "2"
+kade-protocol.workspace = true
+mlua = { workspace = true, optional = true, features = ["error-send", "lua54", "vendored", "serde"] }
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
