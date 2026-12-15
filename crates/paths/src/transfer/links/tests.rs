@@ -178,3 +178,157 @@ fn archive_rejects_invalid_long_link_records() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn preparation_preserves_nested_merge_error_kinds() -> Result<()> {
+    let root = tempdir()?;
+    let root = fs::canonicalize(root.path())?;
+    let source = root.join("source");
+    let saved = root.join("saved");
+    fs::create_dir_all(source.join("nested"))?;
+    fs::create_dir_all(saved.join("nested"))?;
+    fs::write(source.join("nested/file"), b"new")?;
+    fs::write(saved.join("nested/file"), b"old")?;
+    fs::set_permissions(saved.join("nested/file"), Permissions::from_mode(0o600))?;
+    let parent = Arc::new(File::open(&root)?);
+    let prepare = |publication| -> Result<_> {
+        Ok(stage(&source, &parent, INTERNAL)?.prepare(
+            Arc::clone(&parent),
+            "saved".into(),
+            publication,
+            DestinationAccess::OwnerOnlyWrite,
+            || false,
+        ))
+    };
+
+    let Err(conflict) = prepare(Publication::Reconcile)? else {
+        anyhow::bail!("Reconciliation accepted different contents");
+    };
+    assert_eq!(conflict.kind(), ErrorKind::AlreadyExists);
+    assert!(conflict.to_string().contains("nested/file"));
+
+    fs::set_permissions(saved.join("nested/file"), Permissions::from_mode(0o664))?;
+    let Err(access) = prepare(Publication::Refresh)? else {
+        anyhow::bail!("Refresh accepted a group-writable destination");
+    };
+    assert_eq!(access.kind(), ErrorKind::PermissionDenied);
+    assert!(access.to_string().contains("nested/file"));
+    assert_eq!(fs::read(saved.join("nested/file"))?, b"old");
+    Ok(())
+}
+
+#[test]
+fn refresh_replaces_unix_leaves_by_name_and_counts_each_rename() -> Result<()> {
+    let root = tempdir()?;
+    let root = fs::canonicalize(root.path())?;
+    let source = root.join("source");
+    let saved = root.join("saved");
+    let sibling = root.join("sibling");
+    fs::create_dir(&source)?;
+    fs::create_dir(&saved)?;
+    fs::write(&sibling, b"old")?;
+    fs::set_permissions(&sibling, Permissions::from_mode(0o644))?;
+    for name in ["linked-a", "linked-b", "becomes-link"] {
+        fs::hard_link(&sibling, saved.join(name))?;
+    }
+    for (name, bytes) in [
+        ("linked-a", b"first".as_slice()),
+        ("linked-b", b"second"),
+        ("becomes-file", b"regular"),
+    ] {
+        fs::write(source.join(name), bytes)?;
+    }
+    symlink("linked-a", source.join("becomes-link"))?;
+    symlink("../sibling", saved.join("becomes-file"))?;
+    fs::create_dir(source.join("unrelated"))?;
+    fs::write(saved.join("unrelated"), b"local")?;
+    let parent = Arc::new(File::open(&root)?);
+    let prepare = |publication, access| -> Result<_> {
+        Ok(stage(&source, &parent, INTERNAL)?.prepare(
+            Arc::clone(&parent),
+            "saved".into(),
+            publication,
+            access,
+            || false,
+        ))
+    };
+
+    let refresh = || prepare(Publication::Refresh, DestinationAccess::OwnerOnlyWrite);
+    let Err(error) = refresh()? else {
+        anyhow::bail!("Refresh accepted a file where a directory was required");
+    };
+    assert!(error.to_string().contains("unrelated"), "{error}");
+    let inode = fs::metadata(&sibling)?.ino();
+    assert_eq!(fs::metadata(saved.join("linked-a"))?.ino(), inode);
+    assert_eq!(
+        fs::read_link(saved.join("becomes-file"))?,
+        Path::new("../sibling")
+    );
+    fs::remove_file(saved.join("unrelated"))?;
+    fs::create_dir(saved.join("unrelated"))?;
+
+    assert!(prepare(Publication::Reconcile, DestinationAccess::OwnerOnlyWrite)?.is_err());
+    assert!(prepare(Publication::Refresh, DestinationAccess::Private)?.is_err());
+    assert_eq!(refresh()??.commit()?.get(), 4);
+    assert_eq!(fs::read(saved.join("linked-a"))?, b"first");
+    assert_eq!(fs::read(saved.join("linked-b"))?, b"second");
+    assert_eq!(fs::read(saved.join("becomes-file"))?, b"regular");
+    assert_eq!(
+        fs::metadata(saved.join("becomes-file"))?.mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::read_link(saved.join("becomes-link"))?,
+        Path::new("linked-a")
+    );
+    assert_eq!(fs::metadata(&sibling)?.ino(), inode);
+    assert_eq!(fs::metadata(&sibling)?.mode() & 0o777, 0o644);
+    assert_eq!(fs::read(&sibling)?, b"old");
+    assert_eq!(refresh()??.commit()?.get(), 0);
+    Ok(())
+}
+
+#[test]
+fn refresh_checks_file_access_before_and_during_a_link_replacement() -> Result<()> {
+    let root = tempdir()?;
+    let root = fs::canonicalize(root.path())?;
+    let source = root.join("source");
+    let saved = root.join("saved");
+    fs::create_dir(&source)?;
+    fs::create_dir(&saved)?;
+    fs::set_permissions(&saved, Permissions::from_mode(0o700))?;
+    symlink("missing", source.join("entry"))?;
+    let file = saved.join("entry");
+    fs::write(&file, b"original")?;
+    fs::set_permissions(&file, Permissions::from_mode(0o664))?;
+
+    let parent = Arc::new(File::open(&root)?);
+    let prepare = |access| -> Result<_> {
+        Ok(stage(&source, &parent, INTERNAL)?.prepare(
+            Arc::clone(&parent),
+            "saved".into(),
+            Publication::Refresh,
+            access,
+            || false,
+        ))
+    };
+    let Err(error) = prepare(DestinationAccess::OwnerOnlyWrite)? else {
+        anyhow::bail!("Refresh accepted a group-writable file");
+    };
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+
+    fs::set_permissions(&file, Permissions::from_mode(0o600))?;
+    let Err(error) = prepare(DestinationAccess::Private)? else {
+        anyhow::bail!("A private refresh accepted a type change");
+    };
+    assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+    let prepared = prepare(DestinationAccess::OwnerOnlyWrite)??;
+    fs::set_permissions(&file, Permissions::from_mode(0o664))?;
+    let (published, entry, cause) = prepared.commit().unwrap_err().into_parts();
+    assert_eq!(published.get(), 0);
+    assert_eq!(entry, Path::new("entry"));
+    assert_eq!(cause.kind(), ErrorKind::PermissionDenied);
+    assert!(!file.is_symlink());
+    assert_eq!(fs::read(&file)?, b"original");
+    Ok(())
+}
