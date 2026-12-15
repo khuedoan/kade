@@ -10,6 +10,9 @@ use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) fn publish(
     from: &Directory,
     name: &OsStr,
