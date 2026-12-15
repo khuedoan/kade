@@ -378,3 +378,6 @@ impl ArchiveSize {
         self.0 - TAR_END
     }
 }
+
+#[cfg(test)]
+mod tests;
