@@ -6,6 +6,9 @@ use std::{io, result};
 use thiserror::Error;
 use tokio::time::error::Elapsed;
 
+#[cfg(test)]
+mod tests;
+
 /// A route, stream or file transfer could not be completed.
 #[derive(Debug, Error)]
 pub enum Error {

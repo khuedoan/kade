@@ -208,3 +208,65 @@ impl Connection {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CloseReason, Connection, PathKind, Protocol};
+    use anyhow::{Context as _, Result};
+    use iroh::endpoint::presets;
+    use iroh::{Endpoint, RelayMode};
+    use std::future;
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+    use tokio::sync::oneshot;
+    use tokio::time;
+
+    #[tokio::test]
+    async fn selected_path_is_reported_and_the_observer_ends_on_close() -> Result<()> {
+        let local_endpoint = || {
+            Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Disabled)
+                .clear_ip_transports()
+                .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        };
+        let host = local_endpoint()?
+            .alpns(vec![Protocol::Workspace.alpn().to_vec()])
+            .bind()
+            .await?;
+        let client = local_endpoint()?.bind().await?;
+
+        let (link, incoming) = time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                client.connect(host.addr(), Protocol::Workspace.alpn()),
+                async {
+                    Ok::<_, anyhow::Error>(host.accept().await.context("fixture stopped")?.await?)
+                }
+            )
+        })
+        .await?;
+        let link = Connection::try_from(link?)?;
+        let incoming = Connection::try_from(incoming?)?;
+        let (ready, direct) = oneshot::channel();
+        let mut ready = Some(ready);
+
+        time::timeout(Duration::from_secs(5), async {
+            let watch = link.watch_selected_path(move |path| {
+                if path == Some(PathKind::Direct)
+                    && let Some(ready) = ready.take()
+                {
+                    let _sent = ready.send(());
+                }
+                future::ready(true)
+            });
+            let close = async {
+                direct.await?;
+                incoming.close(CloseReason::Shutdown);
+                Ok::<(), oneshot::error::RecvError>(())
+            };
+            let ((), result) = tokio::join!(watch, close);
+            result
+        })
+        .await??;
+        Ok(())
+    }
+}
