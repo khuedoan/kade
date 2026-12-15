@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 
 pub mod local;
+#[cfg(feature = "iroh")]
+pub mod policy;
 mod unix;
 
 use std::io::{self, ErrorKind};
