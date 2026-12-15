@@ -306,3 +306,114 @@ pub fn confirmation(text: &str) -> Result<(EndpointAddr, [u8; 32])> {
     let Target { addr, token, .. } = decode(text, CONFIRM)?;
     Ok((addr, token.ok_or(Error::Invitation)?))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use iroh::SecretKey;
+
+    #[test]
+    fn ticket_limit_excludes_one_line_ending() -> Result<()> {
+        let full = "a".repeat(MAX_TICKET_LEN);
+
+        for ending in ["", "\n", "\r\n"] {
+            assert_eq!(read_ticket(format!("{full}{ending}").as_bytes())?, full);
+            assert!(matches!(
+                read_ticket(format!("{full}b{ending}").as_bytes()),
+                Err(Error::TooLong)
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn bare_keys_use_discovery_and_explicit_routes_stay_private() {
+        let mut addr = EndpointAddr::new(SecretKey::generate().public());
+        let key = addr.id.to_string();
+        assert!(is_host_key(&key));
+        assert_eq!(ticket(&addr).unwrap(), key);
+        assert_eq!(
+            connection(&key).unwrap(),
+            Target {
+                addr: addr.clone(),
+                token: None,
+                hints: vec![]
+            }
+        );
+        assert_eq!(public_id(&key).unwrap(), key);
+
+        for port in 1..=64 {
+            addr = addr.with_ip_addr(([127, 0, 0, 1], port).into());
+        }
+
+        assert_eq!(parse_ticket(&ticket(&addr).unwrap()).unwrap(), addr);
+        ticket(&addr.with_ip_addr(([127, 0, 0, 1], 65).into())).unwrap_err();
+    }
+
+    #[test]
+    fn bootstrap_hints_are_for_dialing_only() -> Result<()> {
+        let id = SecretKey::generate().public();
+        let ip = "192.168.1.2:4000".parse()?;
+        let address = EndpointAddr::new(id).with_ip_addr(ip);
+        for token in [None, Some([7; 32])] {
+            let text = bootstrap(&address, token.as_ref())?;
+            let Target {
+                addr: target,
+                token: invite,
+                hints,
+            } = connection(&text)?;
+            assert_eq!(hints, [ip]);
+            assert_eq!(invite, token);
+            assert_eq!(ticket(&target)?, id.to_string());
+            let local = connection(&ticket_with_hints(&target, &hints)?)?;
+            assert_eq!(local.addr, target);
+            assert_eq!(local.hints, [ip]);
+            assert_eq!(local.token, None);
+            assert_eq!(ticket(&local.addr)?, id.to_string());
+        }
+        ticket_with_hints(&address, &[ip]).unwrap_err();
+        ticket_with_hints(&EndpointAddr::new(id), &[ip; MAX_HINTS + 1]).unwrap_err();
+        Ok(())
+    }
+
+    #[test]
+    fn only_public_tickets_can_be_saved() -> Result<()> {
+        let addr = EndpointAddr::new(SecretKey::generate().public())
+            .with_ip_addr(([127, 0, 0, 1], 8080).into());
+        let public = ticket(&addr)?;
+        let automatic = invitation(&addr, &[1; 32], InvitationMode::Automatic)?;
+        let confirmed = invitation(&addr, &[2; 32], InvitationMode::Confirm)?;
+
+        assert_eq!(public_id(&public)?, addr.id.to_string());
+        assert_eq!(
+            connection(&public)?,
+            Target {
+                addr: addr.clone(),
+                token: None,
+                hints: vec![]
+            }
+        );
+        assert_eq!(
+            connection(&automatic)?,
+            Target {
+                addr: addr.clone(),
+                token: Some([1; 32]),
+                hints: vec![]
+            }
+        );
+        assert_eq!(confirmation(&confirmed)?, (addr, [2; 32]));
+
+        confirmation(&public).unwrap_err();
+        confirmation(&automatic).unwrap_err();
+        connection(&confirmed).unwrap_err();
+        public_id(&automatic).unwrap_err();
+        public_id(&confirmed).unwrap_err();
+
+        public_id(&automatic.replace(AUTOMATIC, PUBLIC)).unwrap_err();
+        confirmation(&public.replace(PUBLIC, CONFIRM)).unwrap_err();
+
+        Ok(())
+    }
+}
