@@ -351,3 +351,6 @@ impl DeferredModes {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
