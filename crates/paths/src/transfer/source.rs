@@ -12,6 +12,8 @@ use std::os::fd::AsFd as _;
 use std::path::Path;
 mod pack;
 mod plan;
+#[cfg(test)]
+mod tests;
 
 use plan::{Member, Plan};
 
