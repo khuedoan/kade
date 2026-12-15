@@ -332,3 +332,138 @@ fn refresh_checks_file_access_before_and_during_a_link_replacement() -> Result<(
     assert_eq!(fs::read(&file)?, b"original");
     Ok(())
 }
+
+#[test]
+fn refresh_checks_dangling_targets_and_rechecks_the_existing_link() -> Result<()> {
+    let root = tempdir()?;
+    let root = fs::canonicalize(root.path())?;
+    let source = root.join("source");
+    let saved = root.join("saved");
+    fs::create_dir(&source)?;
+    fs::create_dir(&saved)?;
+    fs::write(root.join("outside"), b"outside")?;
+    symlink("later", source.join("link"))?;
+    symlink("old", saved.join("link"))?;
+    symlink("../outside", saved.join("later"))?;
+    let parent = Arc::new(File::open(&root)?);
+    let prepare = |policy, publication| -> Result<_> {
+        Ok(stage(&source, &parent, policy)?.prepare(
+            Arc::clone(&parent),
+            "saved".into(),
+            publication,
+            DestinationAccess::OwnerOnlyWrite,
+            || false,
+        )?)
+    };
+    let Err(error) = prepare(INTERNAL, Publication::Refresh) else {
+        anyhow::bail!("Refresh accepted a dangling link redirected by the destination");
+    };
+    assert!(error.to_string().contains("--allow-external-links"));
+    assert_eq!(fs::read_link(saved.join("link"))?, Path::new("old"));
+
+    fs::remove_file(saved.join("later"))?;
+    let prepared = prepare(INTERNAL, Publication::Refresh)?;
+    symlink("../outside", saved.join("later"))?;
+    let (published, entry, cause) = prepared.commit().unwrap_err().into_parts();
+    assert_eq!(published.get(), 0);
+    assert_eq!(entry, Path::new("link"));
+    assert_eq!(cause.kind(), ErrorKind::InvalidData);
+    assert!(cause.to_string().contains("--allow-external-links"));
+    assert_eq!(fs::read_link(saved.join("link"))?, Path::new("old"));
+
+    let prepared = prepare(EXTERNAL, Publication::Refresh)?;
+    fs::remove_file(saved.join("link"))?;
+    symlink("../outside", saved.join("link"))?;
+    let (published, entry, _) = prepared.commit().unwrap_err().into_parts();
+    assert_eq!(published.get(), 0);
+    assert_eq!(entry, Path::new("link"));
+    assert_eq!(fs::read_link(saved.join("link"))?, Path::new("../outside"));
+    assert_eq!(fs::read(root.join("outside"))?, b"outside");
+
+    prepare(EXTERNAL, Publication::Refresh)?.commit()?;
+    assert_eq!(fs::read_link(saved.join("link"))?, Path::new("later"));
+    let inode = fs::symlink_metadata(saved.join("link"))?.ino();
+    prepare(EXTERNAL, Publication::Refresh)?.commit()?;
+    assert_eq!(fs::symlink_metadata(saved.join("link"))?.ino(), inode);
+
+    fs::remove_file(saved.join("link"))?;
+    symlink("old", saved.join("link"))?;
+    let Err(error) = prepare(EXTERNAL, Publication::Reconcile) else {
+        anyhow::bail!("Reconcile accepted a changed symbolic link");
+    };
+    assert!(error.to_string().contains("link"));
+    assert_eq!(fs::read_link(saved.join("link"))?, Path::new("old"));
+    Ok(())
+}
+
+#[test]
+fn copy_detects_an_indirect_escape_without_following_link_targets() -> Result<()> {
+    let root = tempdir()?;
+    let root = fs::canonicalize(root.path())?;
+    let source = root.join("source");
+    fs::create_dir(&source)?;
+    symlink(".", source.join("alias"))?;
+    symlink("alias/../outside", source.join("escape"))?;
+    let error = open_checked(&source, true, LIMITS, INTERNAL, || false).unwrap_err();
+    assert!(error.to_string().contains("escape"));
+    assert!(error.to_string().contains("--allow-external-links"));
+
+    let archive = open_checked(&source, true, LIMITS, EXTERNAL, || false)?;
+    let parent = Arc::new(File::open(&root)?);
+    let stage = Stage::create(&parent, ".copy-")?;
+    let payload = archive.archive_bytes()?;
+    let error = Arc::new(stage)
+        .extract_bytes(&payload, INTERNAL, LIMIT)
+        .err()
+        .expect("The receiver must reject the indirect escape");
+    assert!(error.to_string().contains("escape"));
+    assert!(error.to_string().contains("--allow-external-links"));
+    assert_eq!(fs::read_dir(root)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn deferred_file_modes_refuse_a_link_in_the_staged_path() -> Result<()> {
+    let root = tempdir()?;
+    let root = fs::canonicalize(root.path())?;
+    let source = root.join("source");
+    fs::create_dir_all(source.join("sub"))?;
+    let script = source.join("sub/script");
+    fs::write(&script, b"script")?;
+    fs::set_permissions(&script, Permissions::from_mode(0o700))?;
+    symlink("script", source.join("sub/link"))?;
+    let outside = root.join("outside");
+    fs::create_dir(&outside)?;
+    let other = outside.join("script");
+    fs::write(&other, b"other")?;
+    fs::set_permissions(&other, Permissions::from_mode(0o600))?;
+    let policy = ArchivePolicy::Copy(MetadataPolicy::PreserveMode, LinkPolicy::Internal);
+    let limits = SourceLimits {
+        tree: 4096,
+        ..LIMITS
+    };
+    let archive = open_checked(&source, true, limits, policy, || false)?;
+
+    let parent = Arc::new(File::open(&root)?);
+    let stage = Arc::new(Stage::create(&parent, ".copy-")?);
+    let tree = root.join(stage.name()).join("contents");
+    let payload = archive.archive_bytes()?;
+    let staged = stage.extract_bytes(&payload, policy, 4096)?;
+
+    fs::rename(tree.join("sub"), tree.join("saved"))?;
+    symlink(&outside, tree.join("sub"))?;
+    let result = staged.prepare(
+        parent,
+        "target".into(),
+        Publication::Create,
+        DestinationAccess::OwnerOnlyWrite,
+        || false,
+    );
+    assert!(matches!(result, Err(error)
+        if error.kind() == ErrorKind::NotADirectory
+            || error.raw_os_error() == Some(Errno::LOOP.raw_os_error())
+    ));
+    assert!(!root.join("target").exists());
+    assert_eq!(fs::metadata(other)?.permissions().mode() & 0o777, 0o600);
+    Ok(())
+}
