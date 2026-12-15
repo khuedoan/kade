@@ -3,6 +3,7 @@ members = [
     "crates/paths",
     "crates/protocol",
     "crates/session",
+    "crates/transport",
 ]
 exclude = [
     ".gpui/gpui",
@@ -77,6 +78,7 @@ iroh-relay = "1.6"
 kade-paths = { path = "crates/paths" }
 kade-protocol = { path = "crates/protocol" }
 kade-session = { path = "crates/session" }
+kade-transport = { path = "crates/transport" }
 libc = "0.2"
 mlua = "0.12"
 nix = "0.32"

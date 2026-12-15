@@ -1,0 +1,36 @@
+[package]
+name = "kade-transport"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+iroh = ["dep:thiserror", "dep:data-encoding", "dep:serde", "dep:serde_json", "dep:iroh", "dep:tokio", "dep:tokio-util"]
+
+[dependencies]
+rustix = { workspace = true, features = ["fs", "net"] }
+tracing.workspace = true
+thiserror = { workspace = true, optional = true }
+data-encoding = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["derive"] }
+serde_json = { workspace = true, optional = true }
+tempfile.workspace = true
+kade-paths.workspace = true
+iroh = { workspace = true, optional = true, features = ["tls-ring"] }
+tokio = { workspace = true, features = [
+    "fs",
+    "io-util",
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+], optional = true }
+tokio-util = { version = "0.7", features = ["io-util"], optional = true }
+
+[dev-dependencies]
+anyhow.workspace = true
+iroh-relay = { workspace = true, features = ["server"] }
+tokio = { workspace = true, features = ["macros", "rt", "signal"] }
