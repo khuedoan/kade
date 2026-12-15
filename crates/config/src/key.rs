@@ -1,5 +1,7 @@
 //! Shortcut keys and logical terminal input.
 
+pub mod option;
+
 use kade_protocol::terminal::{KeyAction, KeyEvent};
 use std::num::{NonZeroU32, ParseIntError};
 
