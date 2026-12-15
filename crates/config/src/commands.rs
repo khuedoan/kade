@@ -339,3 +339,6 @@ impl<'name> ModeCommand<'name> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
