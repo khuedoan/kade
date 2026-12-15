@@ -9,6 +9,9 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(test)]
+mod tests;
+
 pub(super) const MAX_TARGET_BYTES: usize = 4096;
 
 // The supported Unix kernels stop path lookup before this many links.
