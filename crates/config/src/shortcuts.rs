@@ -633,3 +633,6 @@ impl<T: Clone> Engine<T> {
         (layer, press.select(bindings, self.prefix(), in_palette))
     }
 }
+
+#[cfg(test)]
+mod tests;
