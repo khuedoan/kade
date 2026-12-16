@@ -176,3 +176,77 @@ fn preview_text(bytes: &[u8]) -> Result<&str, PreviewError> {
     }
     Ok(text)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Content, MAX_PREVIEW_BYTES, PreviewError, PreviewKind, text};
+    use anyhow::Result;
+    use image::ImageFormat;
+
+    #[test]
+    fn preserves_utf8_and_rejects_binary_controls_and_oversize() {
+        let text = "界 e\u{301}\t\r\n";
+        assert_eq!(super::preview_text(text.as_bytes()).unwrap(), text);
+        assert!(matches!(
+            super::preview_text(&[0xff]),
+            Err(PreviewError::Binary(_))
+        ));
+        assert!(matches!(
+            super::preview_text(b"\x1b[31m"),
+            Err(PreviewError::Controls)
+        ));
+
+        super::preview_text(&vec![b'x'; MAX_PREVIEW_BYTES]).unwrap();
+        assert!(matches!(
+            super::preview_text(&vec![b'x'; MAX_PREVIEW_BYTES + 1]),
+            Err(PreviewError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn selects_media_by_content_without_interpreting_markup() {
+        assert!(matches!(
+            super::preview_kind(b"\x89PNG\r\n\x1a\n"),
+            Ok(PreviewKind::Image(ImageFormat::Png, ".png"))
+        ));
+        assert!(matches!(
+            super::preview_kind(b"%PDF-1.7\n"),
+            Ok(PreviewKind::Pdf)
+        ));
+
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+        assert!(
+            matches!(super::preview_kind(svg.as_bytes()), Ok(PreviewKind::Text(text)) if text == svg)
+        );
+    }
+
+    #[test]
+    fn shows_large_text_and_formats_tabular_data_within_its_cell_limit() -> Result<()> {
+        let text = "# Release notes\n\n".repeat(2_000);
+        assert!(
+            matches!(super::decode("notes.md", text.as_bytes(), &[])?.content, Content::Text(value) if value == text)
+        );
+
+        let table = b"Name\tStatus\r\nJanuary\tShipped\r\n";
+        let Content::Document(table) = super::decode("release.tsv", table, &[])?.content else {
+            anyhow::bail!("Expected a table");
+        };
+
+        assert_eq!(table.lines.len(), 4);
+        assert_eq!(table.lines[3].spans[0].text, "Shipped");
+        assert_eq!(
+            table.lines[3].kind,
+            text::Kind::Cell {
+                header: false,
+                first: false
+            }
+        );
+
+        let oversized = "Name\tStatus\n".repeat(257);
+        assert!(
+            matches!(super::decode("release.tsv", oversized.as_bytes(), &[])?.content, Content::Text(value) if value == oversized)
+        );
+
+        Ok(())
+    }
+}
