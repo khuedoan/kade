@@ -716,3 +716,118 @@ fn text_decorations_keep_distinct_runs_and_colors_across_replay() -> Result<()> 
 
     Ok(())
 }
+
+#[test]
+fn scroll_fractions_stop_at_the_history_edges() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    terminal.resize(GridSize {
+        columns: 70,
+        rows: 3,
+    })?;
+    terminal.feed(b"L0\r\nL1\r\nL2\r\nL3\r\nL4");
+
+    for fraction in [0., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(!terminal.scroll_by(ScrollbackAmount::PageFraction(fraction)));
+    }
+
+    assert!(terminal.scroll_by(ScrollbackAmount::PageFraction(-f32::EPSILON)));
+    assert_eq!(terminal.scroll_position()?, (1, 2));
+    assert!(terminal.scroll_by(ScrollbackAmount::PageFraction(f32::MIN)));
+    assert_eq!(terminal.scroll_position()?, (0, 2));
+    assert!(terminal.scroll_by(ScrollbackAmount::PageFraction(f32::MAX)));
+    assert_eq!(terminal.scroll_position()?, (2, 2));
+
+    Ok(())
+}
+
+#[test]
+fn line_scrollback_preserves_the_viewport_during_output() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    terminal.resize(GridSize {
+        columns: 70,
+        rows: 3,
+    })?;
+    terminal.feed(b"L0\r\nL1\r\nL2\r\nL3\r\nL4");
+    assert_eq!(terminal.scroll_position()?, (2, 2));
+
+    let screen = terminal.screen()?;
+    let (row, first) = screen.paint_spans(false).next().unwrap();
+    assert_eq!((row, first.text.as_str()), (0, "L2"));
+    assert_eq!(terminal.scroll_position()?, (2, 2));
+
+    terminal.scroll(-2);
+    terminal.feed(b"\r\nL5");
+    let screen = terminal.screen()?;
+    let (row, first) = screen.paint_spans(false).next().unwrap();
+    assert_eq!((row, first.text.as_str()), (0, "L0"));
+    assert_eq!(terminal.scroll_position()?, (0, 3));
+    assert!(!terminal.scroll_to_edge(ScrollbackEdge::Top));
+
+    terminal.scroll(1);
+    assert!(terminal.scroll_to_edge(ScrollbackEdge::Top));
+    assert_eq!(terminal.scroll_position()?.0, 0);
+
+    assert!(terminal.scroll_to_edge(ScrollbackEdge::Bottom));
+    assert_eq!(terminal.screen()?.spans().next().unwrap().text, "L3");
+    assert!(!terminal.scroll_to_edge(ScrollbackEdge::Bottom));
+
+    Ok(())
+}
+
+#[test]
+fn prompt_navigation_uses_shell_marks_in_scrollback() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    terminal.resize(GridSize {
+        columns: 40,
+        rows: 3,
+    })?;
+
+    for prompt in ["First", "Second", "Third"] {
+        let command = format!(
+            "\x1b]133;A\x07{prompt}> \x1b]133;B\x07echo\r\n\x1b]133;C\x07output\r\nmore\r\n\x1b]133;D;0\x07"
+        );
+        terminal.feed(command.as_bytes());
+    }
+
+    for prompt in ["Third", "Second", "First"] {
+        assert!(terminal.jump_to_prompt(true)?, "expected {prompt}");
+        let screen = terminal.screen()?;
+        let top = &screen.spans().next().unwrap().text;
+        assert!(top.starts_with(prompt), "expected {prompt}, got {top}");
+    }
+    assert!(!terminal.jump_to_prompt(true)?);
+
+    assert!(terminal.jump_to_prompt(false)?);
+    assert!(
+        terminal
+            .screen()?
+            .spans()
+            .next()
+            .unwrap()
+            .text
+            .starts_with("Second>")
+    );
+
+    Ok(())
+}
+
+#[test]
+fn next_prompt_from_final_multiline_prompt_returns_to_live_output() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    terminal.resize(GridSize {
+        columns: 40,
+        rows: 3,
+    })?;
+    terminal.feed(
+        b"\x1b]133;P;k=i\x07prompt\r\n\x1b]133;P;k=c\x07continued\r\ncontinued\r\ncontinued\r\ncontinued\r\ncontinued\r\ncontinued",
+    );
+
+    let (_, bottom) = terminal.scroll_position()?;
+    terminal.scroll_to_row(1);
+    assert_eq!(terminal.scroll_position()?.0, 1);
+
+    assert!(terminal.jump_to_prompt(false)?);
+    assert_eq!(terminal.scroll_position()?.0, bottom);
+
+    Ok(())
+}
