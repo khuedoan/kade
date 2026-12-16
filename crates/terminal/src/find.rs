@@ -266,3 +266,207 @@ impl Emulator {
         self.find = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GridSize, tests};
+    use anyhow::Result;
+    use kade_protocol::terminal::Event;
+
+    const SHORT_GRID: GridSize = GridSize {
+        columns: 32,
+        rows: 2,
+    };
+
+    fn match_count(view: &mut Emulator) -> Result<usize> {
+        for _ in 0..32 {
+            let progress = view.find_progress()?;
+            if !progress.pending {
+                return Ok(progress.count);
+            }
+        }
+
+        anyhow::bail!("Search did not finish")
+    }
+
+    #[test]
+    fn active_search_follows_a_replaced_screen() -> Result<()> {
+        let mut host = crate::new_terminal(SHORT_GRID)?;
+        host.vt_write(b"mesh-replay-");
+
+        let mut view = Emulator::try_new()?;
+        view.find("mesh-replay-")?;
+        assert_eq!(match_count(&mut view)?, 0);
+
+        tests::restore(&mut view, &host)?;
+        assert_eq!(match_count(&mut view)?, 1);
+        assert_eq!(view.copy_selection()?.as_deref(), Some("mesh-replay-"));
+
+        view.apply(Event::Reset)?;
+        view.apply(Event::Replay(b"next mesh-replay-".to_vec()))?;
+        assert_eq!(match_count(&mut view)?, 1);
+        assert_eq!(view.copy_selection()?.as_deref(), Some("mesh-replay-"));
+
+        view.finish_find();
+        tests::restore(&mut view, &host)?;
+        assert_eq!(view.find_progress()?, FindProgress::default());
+        assert_eq!(view.copy_selection()?, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_replaced_copy_search_leaves_selection_to_the_user() -> Result<()> {
+        let mut host = crate::new_terminal(SHORT_GRID)?;
+        host.vt_write(b"next harbor");
+
+        let mut view = Emulator::try_new()?;
+        view.prepare_copy_find("harbor")?;
+        tests::restore(&mut view, &host)?;
+        assert_eq!(match_count(&mut view)?, 1);
+
+        view.find_step(FindDirection::Newer)?;
+        assert_eq!(view.copy_selection()?, None);
+        assert_eq!(
+            view.move_to_copy_match(0, 0, FindDirection::Newer)?,
+            Some((5, 0))
+        );
+
+        Ok(())
+    }
+
+    fn direction(key: u8) -> FindDirection {
+        match key {
+            b'o' => FindDirection::Older,
+            b'n' => FindDirection::Newer,
+            _ => panic!("unknown Find step {key}"),
+        }
+    }
+
+    #[test]
+    fn lean_find_steps() -> Result<()> {
+        for line in include_str!("../tests/fixtures/find.tsv").lines() {
+            let [count, keys, expected]: [&str; 3] =
+                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let count = count.parse::<usize>()?;
+            let row = u32::try_from(count - 1 - expected.parse::<usize>()?)?;
+
+            let data = vec!["harbor"; count].join("\r\n");
+            let mut host = crate::new_terminal(SHORT_GRID)?;
+            host.vt_write(data.as_bytes());
+
+            for split in 0..=keys.len() {
+                for replace in [false, true] {
+                    let mut terminal = Emulator::try_new()?;
+                    terminal.resize(SHORT_GRID)?;
+                    if !replace {
+                        terminal.feed(data.as_bytes());
+                    }
+
+                    terminal.find("harbor")?;
+                    let (early, late) = keys.split_at(split);
+                    for key in early.bytes() {
+                        terminal.find_step(direction(key))?;
+                    }
+
+                    if replace {
+                        assert_eq!(match_count(&mut terminal)?, 0);
+                        terminal.apply(Event::Reset)?;
+                        tests::restore(&mut terminal, &host)?;
+                    }
+
+                    assert_eq!(match_count(&mut terminal)?, count);
+
+                    for key in late.bytes() {
+                        terminal.find_step(direction(key))?;
+                    }
+
+                    assert_eq!(terminal.copy_selection()?.as_deref(), Some("harbor"));
+                    let grid = terminal.term.get();
+                    let selection = grid.selection()?.unwrap();
+                    let point = grid
+                        .point_from_grid_ref(&selection.start(), PointSpace::Screen)?
+                        .unwrap();
+                    assert_eq!(point.y, row, "{line} split at {split}, replace={replace}");
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_the_query_discards_queued_steps() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(SHORT_GRID)?;
+        terminal.feed(b"harbor A\r\n1\r\n2\r\nharbor B");
+        let start = terminal.scroll_position()?;
+
+        terminal.find("har")?;
+        terminal.find_step(FindDirection::Older)?;
+        terminal.find("harbor")?;
+
+        assert_eq!(match_count(&mut terminal)?, 2);
+        assert_eq!(terminal.copy_selection()?.as_deref(), Some("harbor"));
+        assert_eq!(terminal.scroll_position()?, start);
+
+        Ok(())
+    }
+
+    #[test]
+    fn copy_search_moves_relative_to_the_cursor_and_keeps_the_selection_anchor() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 20,
+            rows: 4,
+        })?;
+        terminal.feed(b"hit one\r\nstart hit two\r\nhit three\r\nlast\r\n");
+        terminal.scroll_to_edge(crate::ScrollbackEdge::Top);
+
+        terminal.start_selection(0, 1, false)?;
+        terminal.prepare_copy_find("hit")?;
+        assert_eq!(match_count(&mut terminal)?, 3);
+
+        let older = terminal.move_to_copy_match(0, 1, FindDirection::Older)?;
+        assert_eq!(older, Some((0, 0)));
+        let newer = terminal.move_to_copy_match(0, 1, FindDirection::Newer)?;
+        assert_eq!(newer, Some((6, 1)));
+        let latest = terminal.move_to_copy_match(6, 1, FindDirection::Newer)?;
+        assert_eq!(latest, Some((0, 2)));
+
+        terminal.extend_selection(6, 1)?;
+        assert_eq!(terminal.copy_selection()?.as_deref(), Some("start h"));
+        assert_eq!(
+            terminal.move_to_copy_match(0, 2, FindDirection::Newer)?,
+            Some((0, 0))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn find_cycles_through_matches_outside_the_viewport() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        emulator.resize(GridSize {
+            columns: 40,
+            rows: 4,
+        })?;
+        emulator.feed(
+            b"first match\r\nsecond line\r\nthird line\r\nfourth line\r\nfifth line\r\nlast match",
+        );
+
+        emulator.find("match")?;
+        assert_eq!(match_count(&mut emulator)?, 2);
+        assert_eq!(emulator.copy_selection()?.as_deref(), Some("match"));
+
+        let start = emulator.scroll_position()?.0;
+        emulator.find_step(FindDirection::Older)?;
+        assert_ne!(emulator.scroll_position()?.0, start);
+
+        emulator.find_step(FindDirection::Newer)?;
+        assert_eq!(emulator.scroll_position()?.0, start);
+
+        Ok(())
+    }
+}
