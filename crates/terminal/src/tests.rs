@@ -122,3 +122,90 @@ fn in_band_resize_returns_the_reply_with_the_size_event() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn composition_commit_uses_associated_text_only_when_requested() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    let commit = "漢e\u{301}";
+    assert_eq!(
+        encode_commit(terminal.term.get(), commit)?,
+        commit.as_bytes()
+    );
+
+    terminal.feed(b"\x1b[>11u");
+    assert_eq!(
+        encode_commit(terminal.term.get(), commit)?,
+        commit.as_bytes()
+    );
+
+    terminal.feed(b"\x1b[>31u");
+    assert_eq!(
+        encode_commit(terminal.term.get(), commit)?,
+        b"\x1b[0;1;28450:101:769u"
+    );
+    assert_eq!(encode_commit(terminal.term.get(), "")?, b"");
+
+    Ok(())
+}
+
+#[test]
+fn control_chords_follow_the_programs_keyboard_mode() -> Result<()> {
+    let mut terminal = crate::new_terminal(GridSize::INITIAL)?;
+    for (chord, plain, kitty, xterm) in [
+        ("ctrl+shift+2", "\0", "\x1b[50;6u", "\x1b[27;6;64~"),
+        ("ctrl+i", "\t", "\x1b[105;5u", "\x1b[27;5;105~"),
+        ("ctrl+m", "\r", "\x1b[109;5u", "\x1b[27;5;109~"),
+        ("ctrl+[", "\x1b", "\x1b[91;5u", "\x1b[27;5;91~"),
+        ("ctrl+shift+a", "", "\x1b[97;6u", "\x1b[27;6;65~"),
+        ("ctrl+shift+m", "", "\x1b[109;6u", "\x1b[27;6;77~"),
+        ("ctrl+;", "", "\x1b[59;5u", "\x1b[27;5;59~"),
+        ("ctrl+.", "", "\x1b[46;5u", "\x1b[27;5;46~"),
+    ] {
+        let key = named_key(chord, KeyAction::Press)?;
+        terminal.vt_write(b"\x1b[>1u");
+        assert_eq!(encode_key(&terminal, &key)?, kitty.as_bytes(), "{chord}");
+        terminal.vt_write(b"\x1b[<u\x1b[>4;2m");
+        assert_eq!(encode_key(&terminal, &key)?, xterm.as_bytes(), "{chord}");
+        terminal.vt_write(b"\x1b[>4;0m");
+        for action in [KeyAction::Press, KeyAction::Repeat] {
+            let event = named_key(chord, action)?;
+            assert_eq!(encode_key(&terminal, &event)?, plain.as_bytes(), "{chord}");
+        }
+        let release = named_key(chord, KeyAction::Release)?;
+        assert_eq!(encode_key(&terminal, &release)?, b"", "{chord}");
+    }
+    Ok(())
+}
+
+#[test]
+fn plain_control_chords_use_the_layout_text() -> Result<()> {
+    let terminal = crate::new_terminal(GridSize::INITIAL)?;
+    for action in [KeyAction::Press, KeyAction::Repeat] {
+        let mut event = named_key("ctrl+shift+2", action)?;
+        event.consumed_modifiers = Modifiers::SHIFT.bits();
+        assert_eq!(encode_key(&terminal, &event)?, b"\0");
+
+        event.text = Some("\"".into());
+        assert_eq!(encode_key(&terminal, &event)?, b"");
+
+        event.text = Some("e\u{301}".into());
+        assert_eq!(encode_key(&terminal, &event)?, "e\u{301}".as_bytes());
+    }
+    Ok(())
+}
+
+#[test]
+fn media_keys_follow_kitty_keyboard_modes() -> Result<()> {
+    let mut terminal = crate::new_terminal(GridSize::INITIAL)?;
+    let play = named_key("media_play_pause", KeyAction::Press)?;
+    let next = named_key("ctrl+media_next", KeyAction::Repeat)?;
+    let release = named_key("media_play_pause", KeyAction::Release)?;
+    assert_eq!(encode_key(&terminal, &play)?, b"");
+
+    terminal.vt_write(b"\x1b[>3u");
+    assert_eq!(encode_key(&terminal, &play)?, b"\x1b[57430u");
+    assert_eq!(encode_key(&terminal, &next)?, b"\x1b[57435;5:2u");
+    assert_eq!(encode_key(&terminal, &release)?, b"\x1b[57430;1:3u");
+
+    Ok(())
+}

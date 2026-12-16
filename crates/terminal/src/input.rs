@@ -397,3 +397,135 @@ fn physical_key(k: &str) -> key::Key {
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GridSize;
+    use anyhow::Result;
+
+    #[test]
+    fn ansi_linefeed_applies_once_to_each_terminal_write() -> Result<()> {
+        let mut view = Emulator::try_new()?;
+        let enter = key_name::input("enter", KeyAction::Press)?;
+        assert_eq!(encode_key(view.term.get(), &enter)?, b"\r");
+        view.feed(b"\x1b[20h");
+        assert_eq!(encode_key(view.term.get(), &enter)?, b"\r\n");
+        assert_eq!(view.paste("one\ntwo")?, b"one\r\ntwo");
+        assert_eq!(encode_commit(view.term.get(), "a\rb")?, b"a\r\nb");
+        view.term.get().set_enquiry_response(Some(b"a\rb".to_vec()));
+        assert_eq!(view.feed(b"\x05"), b"a\r\nb");
+        view.feed(b"\x1b[20l");
+        assert_eq!(view.feed(b"\x05"), b"a\rb");
+        Ok(())
+    }
+
+    #[test]
+    fn lean_named_symbols() -> Result<()> {
+        let plain = crate::new_terminal(GridSize::INITIAL)?;
+        let mut kitty = crate::new_terminal(GridSize::INITIAL)?;
+        kitty.vt_write(b"\x1b[>31u");
+
+        for case in include_str!("../tests/fixtures/symbols.tsv").lines() {
+            let [name, base, shifted]: [&str; 3] =
+                case.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let chord = format!("shift+{name}");
+            let key = key_name::input(name, KeyAction::Press)?;
+            let upper = key_name::input(&chord, KeyAction::Press)?;
+
+            assert_eq!(encode_key(&plain, &key)?, [base.parse::<u8>()?], "{name}");
+            assert_eq!(
+                encode_key(&plain, &upper)?,
+                [shifted.parse::<u8>()?],
+                "{chord}"
+            );
+
+            let code = if base == shifted {
+                base.to_owned()
+            } else {
+                format!("{base}:{shifted}")
+            };
+
+            for (action, suffix) in [
+                (KeyAction::Press, format!(";2;{shifted}u")),
+                (KeyAction::Repeat, format!(";2:2;{shifted}u")),
+                (KeyAction::Release, ";2:3u".to_owned()),
+            ] {
+                let input = key_name::input(&chord, action)?;
+                let expected = format!("\x1b[{code}{suffix}");
+                assert_eq!(encode_key(&kitty, &input)?, expected.as_bytes(), "{chord}");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn desktop_text_uses_the_keyboard_layout() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        assert_eq!(
+            encode_key(
+                terminal.term.get(),
+                &key_name::event("2", Modifiers::SHIFT, KeyAction::Press, Some("\"".into()))
+            )?,
+            b"\"",
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_alt_respects_terminal_mode_and_layout_consumption() -> Result<()> {
+        let mut terminal = crate::new_terminal(GridSize::INITIAL)?;
+        let alt = key_name::input("alt+f", KeyAction::Press)?;
+        assert_eq!(encode_key(&terminal, &alt)?, b"\x1bf");
+
+        let mut layout = key_name::event("f", Modifiers::ALT, KeyAction::Press, Some("ƒ".into()));
+        layout.consumed_modifiers = Modifiers::ALT.bits();
+        assert_eq!(encode_key(&terminal, &layout)?, "ƒ".as_bytes());
+
+        terminal.vt_write(b"\x1b[?1036l");
+        assert_eq!(encode_key(&terminal, &alt)?, b"f");
+        Ok(())
+    }
+
+    #[test]
+    fn lean_modifier_encodings() -> Result<()> {
+        let mut terminal = crate::new_terminal(GridSize::INITIAL)?;
+        terminal.vt_write(b"\x1b[>9u");
+
+        let cases = include_str!("../tests/fixtures/modifiers.tsv");
+        assert_eq!(cases.lines().count(), 16);
+
+        for case in cases.lines() {
+            let [label, wire, vt, kitty]: [&str; 4] =
+                case.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let input = key_name::input(label, KeyAction::Press)?;
+
+            assert_eq!(input.modifiers, wire.parse::<u8>()?, "{label}");
+            assert_eq!(
+                terminal_modifiers(Modifiers::from_bits(input.modifiers).unwrap()).bits(),
+                vt.parse::<u16>()?,
+                "{label}",
+            );
+
+            let expected = if kitty == "1" {
+                "\x1b[27u".to_owned()
+            } else {
+                format!("\x1b[27;{kitty}u")
+            };
+            assert_eq!(
+                encode_key(&terminal, &input)?,
+                expected.as_bytes(),
+                "{label}"
+            );
+        }
+
+        let mut input = key_name::input("escape", KeyAction::Press)?;
+        for bits in 16..=u8::MAX {
+            input.modifiers = bits;
+            assert!(encode_key(&terminal, &input).is_err(), "{bits}");
+        }
+
+        Ok(())
+    }
+}
