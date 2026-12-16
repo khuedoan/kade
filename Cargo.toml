@@ -4,6 +4,7 @@ members = [
     "crates/paths",
     "crates/preview",
     "crates/protocol",
+    "crates/release",
     "crates/session",
     "crates/transport",
 ]
@@ -81,6 +82,7 @@ kade-config = { path = "crates/config", default-features = false }
 kade-paths = { path = "crates/paths" }
 kade-preview = { path = "crates/preview" }
 kade-protocol = { path = "crates/protocol" }
+kade-release = { path = "crates/release" }
 kade-session = { path = "crates/session" }
 kade-transport = { path = "crates/transport" }
 libc = "0.2"
