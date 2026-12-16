@@ -220,6 +220,9 @@ impl Config {
 }
 
 #[cfg(test)]
+mod limits;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::lua::Result;
