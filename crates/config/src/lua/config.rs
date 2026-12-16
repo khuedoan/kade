@@ -218,3 +218,181 @@ impl Config {
         Ok(rows)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lua::Result;
+    use crate::{ActivityGroup, SidebarPosition};
+
+    #[test]
+    fn action_and_panel_names_share_one_command_namespace() -> Result<()> {
+        let actions = "actions = { Build = function() end }";
+        let panels = "panels = { Logs = { render = function() return {} end, open = true } }";
+
+        for fields in [
+            format!("{actions}, {panels}"),
+            format!("{panels}, {actions}"),
+        ] {
+            let config = Config::parse(&format!("return {{ {fields} }}"))?;
+            assert!(config.desktop_commands().eq(["Build", "Logs"]));
+            assert_eq!(config.initial_panel(), Some("Logs"));
+
+            let duplicate = fields.replace("Logs", "Build");
+            assert!(Config::parse(&format!("return {{ {duplicate} }}")).is_err());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn actions_and_panels_cannot_shadow_shortcuts_or_commands() {
+        for name in [
+            "window.new",
+            "terminal.scroll 2 lines",
+            "mode.enter edit",
+            "mode.exit",
+            "mode.exit_all",
+            " ",
+            "invalid\\nname",
+            "evil\u{202e}text",
+        ] {
+            for (kind, spec) in [
+                ("actions", "function() end"),
+                ("panels", "{ render = function() return {} end }"),
+            ] {
+                let source = format!("return {{ {kind} = {{ ['{name}'] = {spec} }} }}");
+                let Some(error) = Config::parse(&source).err() else {
+                    panic!("accepted {kind}.{name}");
+                };
+
+                assert!(
+                    matches!(error, Error::Reserved(_) | Error::InvalidName("command", _)),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_position_defaults_to_left_and_rejects_unknown_edges() -> Result<()> {
+        assert_eq!(
+            Config::default().workspace.sidebar_position,
+            SidebarPosition::Left
+        );
+
+        let config = Config::parse(r#"return {workspace={sidebar_position="right"}}"#)?;
+        assert_eq!(config.workspace.sidebar_position, SidebarPosition::Right);
+        assert!(Config::parse(r#"return {workspace={sidebar_position="top"}}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn fractional_sizes_check_bounds_before_rounding() -> Result<()> {
+        let parse = |value| Config::parse(&format!("return {{terminal={{cell_width={value}}}}}"));
+        assert_eq!(parse("1")?.terminal.cell_width, Some(1.));
+        assert_eq!(parse("7.25")?.terminal.cell_width, Some(7.25));
+        assert_eq!(parse("120")?.terminal.cell_width, Some(120.));
+
+        for invalid in ["0.999999999", "120.00000001", "4294967297", "0/0", "1/0"] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn undo_seconds_requires_a_bounded_integer() -> Result<()> {
+        let parse =
+            |value| Config::parse(&format!("return {{workspace={{undo_seconds={value}}}}}"));
+        assert_eq!(Config::default().workspace.undo_seconds, 60);
+        assert_eq!(parse("0")?.workspace.undo_seconds, 0);
+        assert_eq!(parse("300")?.workspace.undo_seconds, 300);
+
+        for invalid in ["-1", "301", "0.5", "'2'", "true"] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn activity_preferences_check_group_and_event_names() -> Result<()> {
+        let config = Config::parse(
+            r#"return {workspace={activity_group="session", notification_states={done=false,blocked=true}}}"#,
+        )?;
+        assert_eq!(config.workspace.activity_group, ActivityGroup::Session);
+        assert!(!config.workspace.notification_states["done"]);
+
+        assert!(Config::parse(r#"return {workspace={activity_group="other"}}"#).is_err());
+        assert!(Config::parse(r"return {workspace={notification_states={typo=true}}}").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn lua_config_evaluates_values_and_runs_actions_with_context() -> Result<()> {
+        let config = Config::parse(
+            r#"
+            local size = 9
+            local prefix = "pane="
+            return {
+                terminal = { font_size = size * 2 },
+                workspace = { pane_headers = false },
+                shortcuts = { bindings = { ["alt+a"] = "Print pane", ["alt+b"] = false } },
+                actions = {
+                    ["Print pane"] = function(ctx)
+                        return { send = prefix .. ctx.pane .. "\r" }
+                    end,
+                },
+            }
+        "#,
+        )?;
+
+        assert_eq!(config.terminal.font_size, Some(18));
+        assert_eq!(config.workspace.pane_headers, Some(false));
+        assert_eq!(config.shortcuts.bindings["alt+b"], None);
+
+        assert_eq!(
+            config.run_action(
+                "Print pane",
+                ActionContext {
+                    pane: Some("main"),
+                    host: None
+                },
+                BTreeMap::new(),
+            )?,
+            Some(Effect::Send(b"pane=main\r".to_vec()))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn command_arguments_require_contiguous_indexes() -> Result<()> {
+        let parse = |items: &str| {
+            Config::parse(&format!("return {{terminal={{startup_command={items}}}}}"))
+        };
+
+        let config = parse("{[2]='arg', [1]='program'}")?;
+        let command = config.terminal.startup_command.unwrap();
+        assert_eq!(command.executable(), "program");
+        assert_eq!(command.arguments(), ["arg"]);
+        for invalid in ["{}", "{''}", "{'   '}", r"{'prog', 'a\0b'}"] {
+            assert!(parse(invalid).is_err(), "accepted {invalid}");
+        }
+
+        for index in [-1_i64, 0, 3, 129, 4_294_967_297] {
+            let items = format!("{{'program', [{index}]='arg'}}");
+            assert!(parse(&items).is_err(), "accepted index {index}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_properties_and_unbounded_code_return_errors() {
+        assert!(Config::parse("return { terminal = { font_size = 99 } }").is_err());
+        assert!(Config::parse("return { typo = {} }").is_err());
+        assert!(Config::parse("while true do end").is_err());
+    }
+}
