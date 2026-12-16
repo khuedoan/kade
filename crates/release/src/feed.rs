@@ -417,3 +417,6 @@ impl Package {
         Ok(serde_json::to_writer(output, &self.record)?)
     }
 }
+
+#[cfg(test)]
+mod tests;
