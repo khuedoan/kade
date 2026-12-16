@@ -110,3 +110,6 @@ impl Action {
         Effect::parse(&self.function.call(input)?)
     }
 }
+
+#[cfg(test)]
+mod tests;
