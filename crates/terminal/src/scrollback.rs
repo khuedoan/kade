@@ -214,3 +214,329 @@ impl Emulator {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GridSize, screen};
+    use anyhow::Result;
+    use std::ptr;
+    use std::sync::Arc;
+
+    fn sample() -> Result<Emulator> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 40,
+            rows: 3,
+        })?;
+        terminal.feed(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
+
+        Ok(terminal)
+    }
+
+    #[test]
+    fn small_deltas_reveal_one_more_row_without_resizing_or_rebuilding() -> Result<()> {
+        let mut terminal = sample()?;
+        assert_eq!(terminal.scroll_position()?, (2, 2));
+
+        assert!(terminal.scroll_pixels(-1., 14.));
+        assert_eq!(terminal.scroll_position()?, (1, 2));
+        let frame = terminal.screen()?;
+        assert_eq!(terminal.scroll_offset(), 13.);
+        assert_eq!(
+            terminal.dimensions(),
+            GridSize {
+                columns: 40,
+                rows: 3
+            }
+        );
+        assert_eq!(frame.grid_text(), "two\nthree\nfour");
+
+        let spans = |partial| {
+            frame
+                .paint_spans(partial)
+                .map(|(_, span)| span.text.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spans(false), ["two", "three", "four"]);
+        assert_eq!(spans(true), ["two", "three", "four", "five"]);
+        assert_eq!(
+            frame.paint_cursor(true).map(|c| (c.column, c.row)),
+            Some((4, 3))
+        );
+        assert_eq!(frame.paint_cursor(false), None);
+
+        for pixel in (0..13_u8).rev() {
+            assert!(terminal.scroll_pixels(-1., 14.));
+            assert_eq!(terminal.scroll_offset(), f32::from(pixel));
+            assert!(Arc::ptr_eq(&frame, &terminal.screen()?));
+        }
+
+        assert_eq!(terminal.scroll_position()?, (1, 2));
+
+        assert!(terminal.scroll_pixels(14., 14.));
+        assert_eq!(terminal.scroll_position()?, (2, 2));
+        assert_eq!(terminal.scroll_offset(), 0.);
+        assert_eq!(terminal.screen()?.paint_spans(true).count(), 3);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_viewport_shift_reuses_text_and_updates_row_numbers() -> Result<()> {
+        let mut terminal = sample()?;
+        let before = terminal.screen()?;
+        let first = before.spans().next().unwrap();
+
+        assert!(terminal.scroll_pixels(-4., 14.));
+        let next = terminal.screen()?;
+        let (y, moved) = next.paint_spans(true).nth(1).unwrap();
+        assert_eq!(y, 1);
+        assert!(ptr::eq(first, moved));
+
+        let overscan = next.paint_spans(true).last().unwrap().1;
+        terminal.scroll_pixels(-14., 14.);
+        terminal.scroll_pixels(18., 14.);
+        let back = terminal.screen()?;
+        assert_eq!(back, before);
+        assert!(ptr::eq(overscan, back.spans().last().unwrap()));
+
+        Ok(())
+    }
+
+    #[test]
+    fn reused_rows_match_a_full_render_after_scrolling_and_edits() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 31,
+            rows: 8,
+        })?;
+
+        for line in 0..50 {
+            terminal.feed(format!("\x1b[3{}mline {line} 界\x1b[0m\r\n", line % 8).as_bytes());
+        }
+
+        terminal.start_selection(2, 2, false)?;
+        terminal.extend_selection(7, 6)?;
+        terminal.screen()?;
+
+        for (n, distance) in [
+            -1., -28., -6., -126., 17., 121., -18., 8., 32., 800., -6., -701., 42., 334.,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            terminal.scroll_pixels(distance, 14.);
+            if n == 7 {
+                terminal.feed(b"new output\r\n");
+            }
+
+            if n == 8 {
+                terminal.clear_selection()?;
+            }
+
+            let frame = terminal.screen()?;
+            terminal.state = screen::render_state()?;
+            terminal.redraw = true;
+            assert_eq!(frame, terminal.screen()?, "step {n}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn column_resize_preserves_the_partial_row() -> Result<()> {
+        let mut terminal = sample()?;
+        assert!(terminal.scroll_pixels(-1., 14.));
+        let before = terminal.screen()?;
+
+        terminal.resize(GridSize {
+            columns: 39,
+            rows: 3,
+        })?;
+
+        assert_eq!(terminal.screen()?.grid_text(), before.grid_text());
+        assert_eq!(terminal.scroll_offset(), 13.);
+
+        Ok(())
+    }
+
+    #[test]
+    fn selection_and_links_include_only_the_exposed_bottom_row() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 48,
+            rows: 3,
+        })?;
+        terminal.feed(b"one\r\ntwo\r\nthree\r\nhttps://example.org/next");
+        terminal.scroll(-1);
+        assert_eq!(terminal.link_at(3, 3), None);
+
+        assert!(terminal.scroll_pixels(4., 14.));
+        assert_eq!(
+            terminal.link_at(3, 3),
+            Some(crate::TerminalLink::Web(
+                "https://example.org/next".to_owned()
+            ))
+        );
+
+        terminal.start_selection(0, 2, false)?;
+        assert!(terminal.extend_selection(4, 3)?);
+        assert_eq!(terminal.copy_selection()?.as_deref(), Some("three\nhttps"));
+        let frame = terminal.screen()?;
+        assert!(frame.paint_spans(true).any(|(y, s)| y == 3
+            && s.text == "https"
+            && s.bg == terminal.colors.selection_background));
+
+        terminal.clear_selection()?;
+        assert!(terminal.scroll_pixels(10., 14.));
+        assert_eq!(terminal.link_at(3, 3), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn partial_frames_match_a_fresh_render_during_output_and_screen_changes() -> Result<()> {
+        let mut terminal = sample()?;
+
+        for (distance, bytes) in [
+            (-4., b"" as &[u8]),
+            (-1., b"\rFIVE"),
+            (-11., b"\r\nsix"),
+            (5., b"\x1b[?1049hother"),
+            (0., b"\x1b[?1049l"),
+            (-1., b"\x1b[3J"),
+        ] {
+            terminal.scroll_pixels(distance, 14.);
+            terminal.feed(bytes);
+            let frame = terminal.screen()?;
+
+            terminal.state = screen::render_state()?;
+            terminal.redraw = true;
+            assert_eq!(frame, terminal.screen()?);
+
+            let (row, bottom) = terminal.scroll_position()?;
+            if row == bottom {
+                assert_eq!(terminal.scroll_offset(), 0.);
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn lean_pixel_scroll() -> Result<()> {
+        let traces = include_str!("../tests/fixtures/pixels.tsv");
+        assert_eq!(traces.lines().count(), 24);
+
+        for line in traces.lines() {
+            let values = line
+                .split('\t')
+                .map(str::parse::<i16>)
+                .collect::<Result<Vec<_>, _>>()?;
+            let (&[last, height], steps) = values.split_first_chunk().unwrap();
+            let (steps, []) = steps.as_chunks::<3>() else {
+                anyhow::bail!("Incomplete pixel scroll step in {line}");
+            };
+            assert_eq!(steps.len(), 20);
+
+            let mut terminal = Emulator::try_new()?;
+            terminal.resize(GridSize {
+                columns: 16,
+                rows: 3,
+            })?;
+            terminal.feed(&b"line\r\n".repeat(usize::try_from(last)? + 2));
+
+            let mut previous = (last, 0);
+            for &[delta, row, shift] in steps {
+                let moved = terminal.scroll_pixels(f32::from(delta) / 4., f32::from(height) / 4.);
+                assert_eq!(moved, previous != (row, shift), "{line}, delta {delta}");
+                assert_eq!(
+                    terminal.scroll_position()?,
+                    (u64::try_from(row)?, u64::try_from(last)?)
+                );
+                assert_eq!(
+                    terminal.scroll_offset(),
+                    f32::from(shift) / 4.,
+                    "{line}, delta {delta}"
+                );
+
+                previous = (row, shift);
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn whole_row_scrolls_at_fractional_heights_leave_no_extra_pixels() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 16,
+            rows: 3,
+        })?;
+        terminal.feed(&b"line\r\n".repeat(12));
+        terminal.scroll_to_row(2);
+
+        for height in [10.9, 11.1, 12.2, 13.4, 17.8, 19.6] {
+            assert!(terminal.scroll_pixels(3. * height, height));
+            assert_eq!(terminal.scroll_position()?, (5, 10));
+            assert_eq!(terminal.scroll_offset(), 0., "height {height}");
+
+            assert!(terminal.scroll_pixels(-3. * height, height));
+            assert_eq!(terminal.scroll_position()?, (2, 10));
+            assert_eq!(terminal.scroll_offset(), 0., "height {height}");
+        }
+
+        assert!(terminal.scroll_pixels(-f32::EPSILON, 14.));
+        assert!((0.0..14.0).contains(&terminal.scroll_offset()));
+
+        Ok(())
+    }
+
+    #[test]
+    fn reversing_fractional_pixels_resumes_live_output() -> Result<()> {
+        let mut terminal = sample()?;
+
+        for delta in [-0.1, -0.1, 0.2] {
+            assert!(terminal.scroll_pixels(delta, 14.));
+        }
+
+        assert_eq!(terminal.scroll_position()?, (2, 2));
+        assert_eq!(terminal.scroll_offset(), 0.);
+
+        terminal.feed(b"\r\nsix");
+        assert_eq!(terminal.scroll_position()?, (3, 3));
+        assert!(terminal.screen()?.grid_text().contains("six"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn reversing_at_either_edge_has_no_accumulated_motion() -> Result<()> {
+        let mut terminal = sample()?;
+        assert!(!terminal.scroll_pixels(1000., 14.));
+        assert!(terminal.scroll_pixels(-0.5, 14.));
+        assert_eq!(terminal.scroll_offset(), 13.5);
+        assert!(terminal.scroll_pixels(0.5, 14.));
+        assert_eq!(terminal.scroll_position()?, (2, 2));
+
+        assert!(terminal.scroll_pixels(f32::MIN, 14.));
+        assert!(!terminal.scroll_pixels(-200., 14.));
+        assert_eq!(terminal.scroll_position()?, (0, 2));
+        assert!(terminal.scroll_pixels(0.5, 14.));
+        assert_eq!(terminal.scroll_offset(), 0.5);
+        assert!(terminal.scroll_to_edge(ScrollbackEdge::Top));
+        assert_eq!(terminal.scroll_offset(), 0.);
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.] {
+            assert!(!terminal.scroll_pixels(bad, 14.));
+            assert!(!terminal.scroll_pixels(1., bad));
+        }
+
+        assert!(terminal.scroll_pixels(f32::MAX, 14.));
+        assert_eq!(terminal.scroll_position()?, (2, 2));
+
+        Ok(())
+    }
+}
