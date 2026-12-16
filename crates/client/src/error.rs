@@ -1,3 +1,4 @@
+use crate::pairing::ssh;
 use kade_protocol::api::error::WorkspaceError;
 use kade_protocol::api::validation::CatalogError;
 use kade_protocol::shared::InvalidHost;
@@ -114,6 +115,9 @@ pub enum Error {
     /// A local grant command ran but did not succeed.
     #[error("Cannot {0}. Check the local Kade service.")]
     DeviceCommand(&'static str, ExitStatus),
+    /// SSH could not authorize the local device.
+    #[error(transparent)]
+    Ssh(#[from] ssh::Error),
     /// A host address or invitation could not be encoded.
     #[error(transparent)]
     Address(#[from] address::Error),

@@ -4,6 +4,7 @@ pub mod api;
 pub mod block;
 mod error;
 mod link;
+pub mod pairing;
 mod pane;
 mod stream;
 
