@@ -206,3 +206,6 @@ fn accepted<R: Read, W>((mut reader, writer): (R, W)) -> Result<(R, W)> {
         _ => Err(Error::UnexpectedReply),
     }
 }
+
+#[cfg(test)]
+mod tests;
