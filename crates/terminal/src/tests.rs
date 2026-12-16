@@ -1,3 +1,5 @@
+mod reference;
+
 use crate::input::{encode_commit, encode_key};
 use crate::{
     CellSize, Emulator, Engine, EngineEvent, GridSize, ScrollbackAmount, ScrollbackEdge, Underline,
@@ -413,6 +415,120 @@ fn pane_title_follows_program_then_terminal_title() -> Result<()> {
 
     terminal.apply(TerminalEvent::Reset)?;
     assert_eq!(terminal.pane_name(), None);
+
+    Ok(())
+}
+
+#[test]
+fn incremental_rows_match_a_full_frame() -> Result<()> {
+    let mut incremental = Emulator::try_new()?;
+    let mut full = Emulator::try_new()?;
+    for terminal in [&mut incremental, &mut full] {
+        terminal.resize(GridSize {
+            columns: 20,
+            rows: 4,
+        })?;
+    }
+
+    for input in [
+        "first\r\n\x1b[31msecond\x1b[0m\r\nthird\r\nfourth",
+        "\x1b[2;1H\x1b[2Ksecond changed",
+        "\x1b[1;5H",
+        "\x1b[1;4r\x1b[4;1H\r\nscroll",
+        "\x1b[2;3r\x1b[3;1H\r\nregion",
+        "\x1b[?25l\x1b[?1049hwide 界 e\u{301}",
+        "\x1b[?1049l\x1b[?25h\x1b[?5h",
+        "\x1b[?5l\x1b]11;#002244\x07",
+        "\x1b[31mold palette\x1b]4;1;#e3e3e3\x07",
+        "\x1b[2J\x1b[Hclear",
+    ] {
+        incremental.feed(input.as_bytes());
+        full.feed(input.as_bytes());
+        full.state = screen::render_state()?;
+        assert_eq!(incremental.screen()?, full.screen()?, "input {input:?}");
+    }
+
+    for (grid, scroll) in [
+        (
+            GridSize {
+                columns: 13,
+                rows: 4,
+            },
+            -3,
+        ),
+        (
+            GridSize {
+                columns: 13,
+                rows: 9,
+            },
+            0,
+        ),
+        (
+            GridSize {
+                columns: 43,
+                rows: 2,
+            },
+            3,
+        ),
+    ] {
+        for terminal in [&mut incremental, &mut full] {
+            terminal.resize(grid)?;
+            terminal.scroll(scroll);
+        }
+
+        full.state = screen::render_state()?;
+        assert_eq!(incremental.screen()?, full.screen()?);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_new_attachment_matches_the_live_terminal_across_snapshot_boundaries() -> Result<()> {
+    for alternate in [false, true] {
+        let mut live = Emulator::try_new()?;
+        live.resize(GridSize {
+            columns: 32,
+            rows: 5,
+        })?;
+        live.feed(b"\x1b]2;Build\x07\x1b[?2004h");
+
+        for line in 0..160 {
+            live.feed(format!("\x1b[32m{line:03}\x1b[0m 界 e\u{301}\r\n").as_bytes());
+        }
+
+        if alternate {
+            live.feed(b"\x1b[?1049h\x1b[?25l\x1b[3;4H\x1b[7mAlternate screen\x1b[0m");
+        }
+
+        let host = live.term.get();
+        let mut attached = attach(host)?;
+        assert_eq!(attached.screen()?, live.screen()?);
+        assert_eq!(attached.pane_name(), live.pane_name());
+        assert_eq!(attached.paste("next command")?, live.paste("next command")?);
+
+        let continuation = "\x1b[?1049l\x1b[?25h\r\nResize 🦀\x1b[6n";
+        let live_replies = live.feed(continuation.as_bytes());
+        let replies: Vec<_> = continuation
+            .bytes()
+            .flat_map(|byte| attached.feed(&[byte]))
+            .collect();
+        assert_eq!(replies, live_replies);
+
+        for terminal in [&mut attached, &mut live] {
+            terminal.resize(GridSize {
+                columns: 24,
+                rows: 6,
+            })?;
+            terminal.scroll(-80);
+            assert!(terminal.scroll_pixels(3., 14.));
+        }
+
+        assert_eq!(attached.scroll_position()?, live.scroll_position()?);
+        assert_eq!(attached.screen()?, live.screen()?);
+        assert_eq!(attached.scroll_offset(), 3.);
+        assert_eq!(live.scroll_offset(), 3.);
+    }
 
     Ok(())
 }
