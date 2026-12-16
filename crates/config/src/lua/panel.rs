@@ -273,3 +273,119 @@ impl Rows {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Content, Target};
+    use crate::Config;
+    use crate::lua::Result;
+
+    fn panel(width: &str, progress: &str) -> Result<Config> {
+        Config::parse(&format!(
+            r"local row = {{ type = 'progress', text = 'Build', value = {progress} }}
+              local function render() return {{ row }} end
+              return {{ panels = {{ Build = {{ width = {width}, render = render }} }} }}"
+        ))
+    }
+
+    #[test]
+    fn tables_in_trees_keep_their_targets_and_depth() -> Result<()> {
+        let config = Config::parse(
+            r#"return { panels = { Files = { render = function(ctx)
+                return { { type = "tree", text = ctx.host, id = "root", children = {
+                    { type = "table", columns = { "File" }, rows = {
+                        { cells = {"a"}, action = "window.new" },
+                        { cells = {"b"}, focus = "other" },
+                    } },
+                } } }
+            end } } }"#,
+        )?;
+
+        let rows = config.render_panel("Files", "local", [])?;
+        assert!(rows.iter().map(|row| row.depth).eq([0, 1, 1, 1]));
+        assert!(matches!(&rows[0].content, Content::Tree(label) if label == "local"));
+        assert!(matches!(&rows[1].content, Content::Columns(names) if names == &["File"]));
+        assert_eq!(rows[2].target, Some(Target::Action("window.new".into())));
+        assert_eq!(rows[3].target, Some(Target::Focus("other".into())));
+
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_rows_reject_the_entire_panel() -> Result<()> {
+        for invalid in [
+            "{type='button', text='run', action='missing'}",
+            "{type='table', columns={'a'}, rows={{cells={}}}}",
+            "{type='table', columns={'a'}, rows={{cells={'b'}, extra=1}}}",
+            "{type='button', text='run', action='window.new', focus='pane'}",
+            "{type='text', text='a', extra=1}",
+        ] {
+            let config = Config::parse(&format!(
+                "return {{ panels = {{ Files = {{ render = function() return {{ {invalid} }} end }} }} }}"
+            ))?;
+            assert!(
+                config.render_panel("Files", "local", []).is_err(),
+                "accepted {invalid}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn tree_ids_and_limits_apply_across_the_panel() -> Result<()> {
+        let render = |body: &str| -> Result<_> {
+            let config = Config::parse(&format!(
+                "return {{ panels = {{ Files = {{ render = function() {body} end }} }} }}"
+            ))?;
+            config.render_panel("Files", "local", [])
+        };
+
+        let rows = |count| {
+            format!(
+                "local rows = {{}} for i = 1, {count} do rows[i] = {{type='text',text='ok'}} end return rows"
+            )
+        };
+        assert_eq!(render(&rows(256))?.len(), 256);
+        render(&rows(257)).expect_err("a panel can contain up to 256 rows");
+
+        let tree = |levels, id| {
+            format!(
+                r"local rows = {{{{ type='text', text='leaf' }}}}
+            for i = 1, {levels} do
+                rows = {{{{ type='tree', text='node', id={id}, children=rows }}}}
+            end
+            return rows"
+            )
+        };
+        assert_eq!(render(&tree(6, "'node' .. i"))?.len(), 7);
+        render(&tree(7, "'node' .. i")).expect_err("trees can nest six levels deep");
+        render(&tree(2, "'duplicate'")).expect_err("each tree needs a unique ID");
+
+        Ok(())
+    }
+
+    #[test]
+    fn panel_numbers_keep_their_bounds_at_load_and_render() -> Result<()> {
+        for (width, expected, progress) in [("nil", 320, 50), ("200", 200, 0), ("600", 600, 100)] {
+            let config = panel(width, &progress.to_string())?;
+            assert_eq!(config.panel_width("Build"), Some(expected));
+            let rows = config.render_panel("Build", "local", [])?;
+            assert!(matches!(rows[0].content, Content::Progress(_, n) if n == progress));
+        }
+
+        for width in ["199", "601", "200.5", "4294967496"] {
+            assert!(panel(width, "0").is_err(), "{width}");
+        }
+
+        for value in ["nil", "-1", "101", "2.5", "256", "'50'"] {
+            let config = panel("320", value)?;
+            assert!(
+                config.render_panel("Build", "local", []).is_err(),
+                "{value}"
+            );
+        }
+
+        Ok(())
+    }
+}
