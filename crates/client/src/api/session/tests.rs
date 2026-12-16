@@ -1,5 +1,7 @@
 //! Keep the first command, a service refusal and the final reply distinguishable.
 
+mod launch;
+
 use super::{CHECKED_COMMAND, CommandSession};
 use crate::Error;
 use crate::api::tests::{EPOCH, OTHER, host, process};
