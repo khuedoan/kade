@@ -1,6 +1,8 @@
 //! Desktop and terminal appearance.
 
 mod contrast;
+#[cfg(feature = "lua")]
+mod load;
 
 pub use contrast::{faint, program_header, readable, readable_accent};
 use std::collections::BTreeMap;
