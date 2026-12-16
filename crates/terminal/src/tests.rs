@@ -1,3 +1,4 @@
+mod cursor;
 mod palette;
 mod reference;
 
