@@ -1,3 +1,4 @@
+mod palette;
 mod reference;
 
 use crate::input::{encode_commit, encode_key};
@@ -1019,5 +1020,73 @@ fn wheel_uses_the_application_requested_protocol() -> Result<()> {
         modifiers: 0,
     };
     assert_eq!(engine.admit(mouse)?, Some(b"\x1b[<65;1;1M".to_vec()));
+    Ok(())
+}
+
+#[test]
+fn a_snapshot_uses_the_attaching_clients_selection_and_colors() -> Result<()> {
+    let mut host = Emulator::try_new()?;
+    host.feed(b"text");
+
+    let colors = theme::TerminalColors {
+        light: true,
+        cursor: 0xab_cd_ef,
+        background: 0xff_ff_ff,
+        foreground: 0x10_10_10,
+        ..theme::TerminalColors::default()
+    };
+    let mut client = Emulator::with_colors(colors.clone())?;
+
+    client.apply_snapshot(SnapshotMarker::Screen, first_screen(host.term.get())?)?;
+    let screen = client.screen()?;
+    assert_eq!(screen.background, colors.background);
+    assert_eq!(screen.cursor_color, 0xab_cd_ef);
+    assert_eq!(screen.spans().next().unwrap().fg, colors.foreground);
+
+    client.start_selection(0, 0, false)?;
+    client.extend_selection(2, 0)?;
+    let screen = client.screen()?;
+    let selected = screen.spans().next().unwrap();
+    assert_eq!(
+        (selected.fg, selected.bg),
+        (colors.selection_foreground, colors.selection_background)
+    );
+
+    Ok(())
+}
+
+#[test]
+fn palette_reload_recolors_existing_content_and_survives_replay() -> Result<()> {
+    let output = b"\x1b[31mred\x1b[38;5;200mindexed\x1b[38;2;1;2;3mrgb";
+    let mut terminal = Emulator::try_new()?;
+    terminal.feed(output);
+    terminal.screen()?;
+
+    let mut colors = theme::TerminalColors::default();
+    colors.palette.insert(1, 0x55_aa_33);
+    colors.palette.insert(200, 0x88_77_66);
+    terminal.set_colors(&colors)?;
+
+    for replay in [false, true] {
+        if replay {
+            terminal.apply(TerminalEvent::Reset)?;
+            terminal.apply(TerminalEvent::Replay(output.to_vec()))?;
+        }
+
+        let screen = terminal.screen()?;
+        let spans: Vec<_> = screen
+            .spans()
+            .map(|span| (span.text.as_str(), span.fg))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("red", 0x55_aa_33),
+                ("indexed", 0x88_77_66),
+                ("rgb", 0x01_02_03)
+            ]
+        );
+    }
+
     Ok(())
 }
