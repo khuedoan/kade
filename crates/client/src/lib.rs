@@ -1,5 +1,6 @@
 //! Connect to a host, track its state and send requests.
 
+pub mod api;
 pub mod block;
 mod error;
 mod link;
