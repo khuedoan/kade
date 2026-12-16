@@ -286,3 +286,133 @@ fn grid_text_keeps_blank_lines_and_whole_graphemes_at_the_right_edge() -> Result
     assert_eq!(terminal.screen()?.grid_text(), "\n 界    x\u{301}\n\nend");
     Ok(())
 }
+
+#[test]
+fn replay_updates_the_title_without_answering_queries_twice() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    let query = b"\x1b]2;old title\x07\x1b[5n";
+    let Update::Paint(output) = terminal.apply(TerminalEvent::Replay(query.to_vec()))? else {
+        panic!("expected a replay update");
+    };
+    assert_eq!(output, b"");
+    assert_eq!(terminal.terminal_title(), Some("old title"));
+    assert_eq!(terminal.feed(b"\x1b[5n"), b"\x1b[0n");
+    Ok(())
+}
+
+#[test]
+fn terminfo_query_reports_the_process_entry() -> Result<()> {
+    let mut engine = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+    engine.set_terminfo_name("xterm-kade")?;
+    let replies = engine
+        .feed(b"\x1bP+q544e\x1b\\")
+        .filter_map(|event| match event {
+            EngineEvent::Reply(bytes) => Some(bytes),
+            _ => None,
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        replies.to_ascii_lowercase(),
+        b"\x1bp1+r544e=787465726d2d6b616465\x1b\\"
+    );
+    assert!(engine.set_terminfo_name(&"t".repeat(129)).is_err());
+    Ok(())
+}
+
+#[test]
+fn only_live_program_writes_can_copy_text() -> Result<()> {
+    let mut engine = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+    let mut copy = |bytes: &[u8]| {
+        engine.feed(bytes).find_map(|event| match event {
+            EngineEvent::ClipboardWrite(text) => Some(text),
+            _ => None,
+        })
+    };
+
+    assert_eq!(copy(b"\x1b]52;c;a2"), None);
+    assert_eq!(copy(b"FkZQ==\x07").as_deref(), Some("kade"));
+    assert_eq!(copy(b"\x1b]52;c;?\x07"), None);
+    assert_eq!(copy(b"\x1b]52;c;/w==\x07"), None);
+    assert_eq!(copy(b"\x1b]52;c;\x07"), None);
+    assert_eq!(copy(b"\x1b]52;p;a2FkZQ==\x07"), None);
+
+    let mut view = Emulator::try_new()?;
+    let bytes = b"\x1b]52;c;a2FkZQ==\x07".to_vec();
+    for event in [
+        TerminalEvent::Replay(bytes.clone()),
+        TerminalEvent::Output(bytes),
+    ] {
+        assert!(matches!(view.apply(event)?, Update::Paint(_)));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_host_reports_terminal_notices() -> Result<()> {
+    let mut engine = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+    let mut notice = |bytes: &[u8]| {
+        engine.feed(bytes).find_map(|event| match event {
+            EngineEvent::Notice(notice) => Some(notice),
+            _ => None,
+        })
+    };
+    assert_eq!(notice(b"\x1b]9;Bui"), None);
+    assert_eq!(
+        notice(b"ld complete\x07"),
+        Some(TerminalNotice {
+            title: None,
+            body: Some("Build complete".into())
+        })
+    );
+
+    let osc777 = b"\x1b]777;notify;Build;Finished\x1b\\";
+    assert_eq!(
+        notice(osc777),
+        Some(TerminalNotice {
+            title: Some("Build".into()),
+            body: Some("Finished".into())
+        })
+    );
+    assert_eq!(notice(b"\x1b]9;4;1;60\x07"), None);
+
+    let mut view = Emulator::try_new()?;
+    for event in [
+        TerminalEvent::Output(osc777.to_vec()),
+        TerminalEvent::Replay(osc777.to_vec()),
+    ] {
+        assert!(matches!(view.apply(event)?, Update::Paint(reply) if reply.is_empty()));
+    }
+    Ok(())
+}
+
+#[test]
+fn pane_title_follows_program_then_terminal_title() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    assert_eq!(terminal.pane_name(), None);
+
+    terminal.feed(b"\x1b]2;Edit");
+    assert_eq!(terminal.pane_name(), None);
+    terminal.feed(b"or\x1b\\");
+    assert_eq!(terminal.pane_name(), Some("Editor"));
+
+    let program = Decoder::default().receive(
+        b'm',
+        br#"{"app":"Claude Code","title":"Review the changes","state":"working"}"#.to_vec(),
+    )?;
+    terminal.apply(program.expect("program report"))?;
+    terminal.feed(b"\x1b]0;Shell\x07");
+    assert_eq!(terminal.pane_name(), Some("Claude Code"));
+
+    terminal.apply(TerminalEvent::Program(ProgramStatus::default()))?;
+    assert_eq!(terminal.pane_name(), Some("Shell"));
+
+    let mut attached = Emulator::try_new()?;
+    attached.apply_snapshot(SnapshotMarker::Screen, first_screen(terminal.term.get())?)?;
+    assert_eq!(attached.pane_name(), Some("Shell"));
+
+    terminal.apply(TerminalEvent::Reset)?;
+    assert_eq!(terminal.pane_name(), None);
+
+    Ok(())
+}
