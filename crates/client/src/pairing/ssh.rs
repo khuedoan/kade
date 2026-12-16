@@ -221,3 +221,62 @@ fn reply(mut input: impl BufRead) -> Result<address::Target> {
     }
     Ok(target)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bootstrap_cannot_request_another_pairing() {
+        use iroh::{EndpointAddr, SecretKey};
+
+        let addr = EndpointAddr::new(SecretKey::generate().public());
+        let invite = address::bootstrap(&addr, Some(&[0; 32])).unwrap();
+        assert!(matches!(reply(invite.as_bytes()), Err(Error::Output)));
+    }
+
+    #[test]
+    fn bootstrap_returns_one_public_address() {
+        let key = "5866666666666666666666666666666666666666666666666666666666666666";
+        for ending in ["", "\n", "\r\n"] {
+            let host = reply(format!("{key}{ending}").as_bytes()).unwrap();
+            assert_eq!(host.addr.id.to_string(), key);
+            assert!(host.token.is_none());
+        }
+        assert!(matches!(
+            reply(format!("{key}\nsecond line").as_bytes()),
+            Err(Error::Output)
+        ));
+    }
+
+    #[test]
+    fn ssh_destinations_keep_alias_case_and_reject_commands() {
+        for host in [
+            "BuildBox",
+            "demo@atlas",
+            "ssh://me@atlas:2222",
+            "ssh://[::1]:22",
+        ] {
+            assert!(destination(host).is_ok(), "{host}");
+        }
+        for host in [
+            "",
+            "-V",
+            "5866666666666666666666666666666666666666666666666666666666666666",
+            "sam@kadepair1.example",
+            "-oProxyCommand=x",
+            "a@-b",
+            "u@@host",
+            "ssh://:22",
+            "ssh://x:0",
+            "ssh://x:65536",
+            "a;b",
+            "x y",
+            "x\ny",
+            "ssh://user:password@host",
+            "x/path",
+        ] {
+            assert!(destination(host).is_err(), "{host}");
+        }
+    }
+}
