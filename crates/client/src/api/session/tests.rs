@@ -208,3 +208,181 @@ fn a_blocked_request_and_its_late_failure_leave_new_discovery_alone() -> Result<
     )?;
     Ok(())
 }
+
+#[test]
+fn a_large_send_keeps_the_chunked_wire_format_on_an_independent_stream() -> Result<()> {
+    let session = CommandSession::default();
+    let info = host(EPOCH);
+    discover(&session, &info)?;
+    let text = "x".repeat(frame::FRAME_LIMIT + 1);
+    let command = ApiRequest::Block(BlockRequest::Event {
+        process: process(),
+        event: BlockEvent::Text(text.clone()),
+    });
+
+    let (_, writes, _) = session.request(
+        |first| {
+            assert_eq!(first, discovery());
+            Ok((
+                Cursor::new(frame(PROBE, &serde_json::to_vec(&info)?)),
+                Vec::new(),
+            ))
+        },
+        &command,
+        Some(EPOCH),
+        ProtocolPolicy::Exact,
+    )?;
+
+    let mut wire = writes.as_slice();
+    let (op, first) = frame::read_frame(&mut wire)?;
+    assert_eq!(op, COMMAND);
+    let ApiRequest::Block(BlockRequest::Event {
+        event: BlockEvent::Text(decoded),
+        ..
+    }) = read_command(&mut wire, first)?
+    else {
+        panic!("expected send");
+    };
+    assert_eq!(decoded, text);
+    assert_eq!(wire, b"");
+    Ok(())
+}
+
+#[test]
+fn discovery_failures_do_not_send_a_command_or_retry() -> Result<()> {
+    let wrong_run = frame(PROBE, &serde_json::to_vec(&host(OTHER))?);
+    let mut incompatible = host(EPOCH);
+    incompatible.protocol += 1;
+
+    for reply in [
+        Vec::new(),
+        frame(PROBE, b"{"),
+        frame(b'e', &ErrorCode::Rejected.encode("Permission denied")),
+        frame(
+            b'e',
+            &ErrorCode::Rejected.encode("Unknown terminal operation"),
+        ),
+        wrong_run,
+        frame(PROBE, &serde_json::to_vec(&incompatible)?),
+    ] {
+        let mut opens = 0;
+        let mut sent = Vec::new();
+        let mut writer = Some(&mut sent);
+        CommandSession::default()
+            .request(
+                |first| {
+                    opens += 1;
+                    assert_eq!(first, discovery());
+                    Ok((reply.as_slice(), writer.take().expect("second stream")))
+                },
+                &rename(),
+                Some(EPOCH),
+                ProtocolPolicy::Exact,
+            )
+            .expect_err("invalid discovery permitted a write");
+        assert_eq!(opens, 1);
+        assert_eq!(sent, b"");
+    }
+    Ok(())
+}
+
+fn ordinary(command: &ApiRequest, reply: &[u8]) -> Result<Response, Error> {
+    let mut wire = frame(PROBE, &serde_json::to_vec(&host(EPOCH))?);
+    wire.extend_from_slice(reply);
+    let mut sent = Vec::new();
+    let mut stream = Some((wire.as_slice(), &mut sent));
+    let response = CommandSession::default()
+        .request(
+            |first| {
+                assert_eq!(first, discovery());
+                Ok(stream.take().expect("repeated command"))
+            },
+            command,
+            None,
+            ProtocolPolicy::Exact,
+        )
+        .and_then(|(mut reader, _, _)| api::response(&mut reader, command));
+    assert_eq!(sent, frame(COMMAND, &serde_json::to_vec(command)?));
+    response
+}
+
+#[test]
+fn one_service_request_keeps_json_records_raw_output_and_status() -> Result<()> {
+    let command = ApiRequest::Terminal(TerminalRequest::Run {
+        request_id: RequestId(NonZeroU128::MIN),
+        session: None,
+        argv: Some(vec!["build".into()].try_into().expect("build command")),
+        cwd: Some("/src".into()),
+        wait: true,
+        options: LaunchOptions::default(),
+    });
+    let mut reply = frame(b'm', br#"{"name":"build-3"}"#);
+    reply.extend(frame(b'h', b""));
+    reply.extend(frame(b'o', &[0, 255]));
+    reply.extend(frame(b'o', b"ok"));
+    ordinary(&command, &reply).expect_err("accepted partial output");
+    reply.extend(frame(b'x', &(-7_i32).to_be_bytes()));
+    assert_eq!(
+        serde_json::to_string(&ordinary(&command, &reply)?)?,
+        r#"{"records":[{"name":"build-3"}],"output":[0,255,111,107],"code":-7}"#
+    );
+    Ok(())
+}
+
+#[test]
+fn discovery_context_does_not_hide_a_command_failure() {
+    let command = ApiRequest::Server(ServerRequest::Wait {
+        target: WaitTarget::Terminal {
+            terminal: process(),
+        },
+        timeout_ms: Some(42),
+    });
+    for (code, message) in [
+        (ErrorCode::WaitTimeout, "Deadline reached"),
+        (ErrorCode::Rejected, "Denied"),
+    ] {
+        let error = ordinary(&command, &frame(b'e', &code.encode(message))).unwrap_err();
+        assert_eq!(error.to_string(), message);
+    }
+
+    let error = CommandSession::default()
+        .request(
+            |_| Ok((Cursor::new(frame(PROBE, b"{")), Vec::new())),
+            &command,
+            None,
+            ProtocolPolicy::Exact,
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Cannot verify the workspace protocol");
+}
+
+#[test]
+fn only_a_coded_wait_timeout_can_end_a_wait() -> Result<()> {
+    let wait = ApiRequest::Server(ServerRequest::Wait {
+        target: WaitTarget::Terminal {
+            terminal: process(),
+        },
+        timeout_ms: Some(42),
+    });
+    let timeout = frame(b'e', &ErrorCode::WaitTimeout.encode("Deadline reached"));
+    let Reply::TimedOut(reason) = read_reply(&mut timeout.as_slice(), &wait)? else {
+        panic!("Expected a timed out wait");
+    };
+    assert_eq!(reason.to_string(), "Deadline reached");
+    let denied = frame(b'e', &ErrorCode::Rejected.encode("Wait timed out"));
+    assert!(matches!(
+        read_reply(&mut denied.as_slice(), &wait),
+        Err(Error::Rejected(error)) if error.code == ErrorCode::Rejected
+    ));
+    read_reply(
+        &mut timeout.as_slice(),
+        &ApiRequest::Terminal(TerminalRequest::List),
+    )
+    .unwrap_err();
+    let exit = frame(b'x', &124i32.to_be_bytes());
+    assert_eq!(
+        read_reply(&mut exit.as_slice(), &wait)?,
+        Reply::Finished(Some(124))
+    );
+    Ok(())
+}
