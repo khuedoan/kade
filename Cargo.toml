@@ -6,6 +6,7 @@ members = [
     "crates/protocol",
     "crates/release",
     "crates/session",
+    "crates/terminal",
     "crates/transport",
 ]
 exclude = [
@@ -84,6 +85,7 @@ kade-preview = { path = "crates/preview" }
 kade-protocol = { path = "crates/protocol" }
 kade-release = { path = "crates/release" }
 kade-session = { path = "crates/session" }
+kade-terminal = { path = "crates/terminal" }
 kade-transport = { path = "crates/transport" }
 libc = "0.2"
 mlua = "0.12"
