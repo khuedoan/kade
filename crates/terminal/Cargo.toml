@@ -11,6 +11,10 @@ workspace = true
 name = "scroll"
 harness = false
 
+[[bench]]
+name = "palette"
+harness = false
+
 [dependencies]
 thiserror.workspace = true
 ghostty-vt.workspace = true
