@@ -1,0 +1,85 @@
+	true
+web	true
+cli	true
+docs	true
+other	false
+web web	false
+cli web	false
+docs web	false
+other web	false
+web cli	true
+cli cli	false
+docs cli	false
+other cli	false
+web docs	true
+cli docs	true
+docs docs	false
+other docs	false
+web other	false
+cli other	false
+docs other	false
+other other	false
+web web web	false
+cli web web	false
+docs web web	false
+other web web	false
+web cli web	false
+cli cli web	false
+docs cli web	false
+other cli web	false
+web docs web	false
+cli docs web	false
+docs docs web	false
+other docs web	false
+web other web	false
+cli other web	false
+docs other web	false
+other other web	false
+web web cli	false
+cli web cli	false
+docs web cli	false
+other web cli	false
+web cli cli	false
+cli cli cli	false
+docs cli cli	false
+other cli cli	false
+web docs cli	false
+cli docs cli	false
+docs docs cli	false
+other docs cli	false
+web other cli	false
+cli other cli	false
+docs other cli	false
+other other cli	false
+web web docs	false
+cli web docs	false
+docs web docs	false
+other web docs	false
+web cli docs	true
+cli cli docs	false
+docs cli docs	false
+other cli docs	false
+web docs docs	false
+cli docs docs	false
+docs docs docs	false
+other docs docs	false
+web other docs	false
+cli other docs	false
+docs other docs	false
+other other docs	false
+web web other	false
+cli web other	false
+docs web other	false
+other web other	false
+web cli other	false
+cli cli other	false
+docs cli other	false
+other cli other	false
+web docs other	false
+cli docs other	false
+docs docs other	false
+other docs other	false
+web other other	false
+cli other other	false
+docs other other	false
+other other other	false
