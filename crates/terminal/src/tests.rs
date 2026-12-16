@@ -209,3 +209,80 @@ fn media_keys_follow_kitty_keyboard_modes() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn lean_scroll_traces() -> Result<()> {
+    let traces = include_str!("../tests/fixtures/scroll.tsv");
+    assert_eq!(traces.lines().count(), 24);
+
+    for line in traces.lines() {
+        let mut fields = line.split('\t');
+        let rows: u16 = fields.next().unwrap().parse()?;
+        let last: u64 = fields.next().unwrap().parse()?;
+        let steps = fields.next().unwrap();
+
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize { columns: 16, rows })?;
+        let lines = usize::from(rows) + usize::try_from(last)? - 1;
+        terminal.feed(&b"line\r\n".repeat(lines));
+        assert_eq!(terminal.scroll_position()?, (last, last));
+
+        let mut offset = last;
+        for step in steps.chars() {
+            let next: u64 = fields.next().unwrap().parse()?;
+            let changed = match step {
+                't' => terminal.scroll_to_edge(ScrollbackEdge::Top),
+                'b' => terminal.scroll_to_edge(ScrollbackEdge::Bottom),
+                'U' => terminal.scroll_by(ScrollbackAmount::PageFraction(-0.5)),
+                'D' => terminal.scroll_by(ScrollbackAmount::PageFraction(0.5)),
+                'u' => terminal.scroll_by(ScrollbackAmount::Lines(-1)),
+                'd' => terminal.scroll_by(ScrollbackAmount::Lines(1)),
+                '-' => terminal.scroll_by(ScrollbackAmount::Lines(-2)),
+                '+' => terminal.scroll_by(ScrollbackAmount::Lines(100)),
+                _ => panic!("Unknown command {step}"),
+            };
+
+            assert_eq!(changed, next != offset, "{line}, step {step}");
+            assert_eq!(
+                terminal.scroll_position()?,
+                (next, last),
+                "{line}, step {step}"
+            );
+
+            let start = u32::try_from(next)?;
+            let end: u32 = fields.next().unwrap().parse()?;
+            assert_eq!(terminal.visible_rows()?, start..start + u32::from(rows));
+            assert_eq!(terminal.scroll_pixels(7., 14.), next < last);
+            assert_eq!(terminal.visible_rows()?, start..end, "{line}, step {step}");
+            assert_eq!(terminal.align_scroll(), next < last);
+            offset = next;
+        }
+
+        for _ in 0..6 {
+            let target: u64 = fields.next().unwrap().parse()?;
+            let top: u64 = fields.next().unwrap().parse()?;
+            let cursor = terminal.reveal_copy_row(target, offset);
+            assert!(cursor < rows, "{line}, target {target}");
+            assert_eq!(top + u64::from(cursor), target, "{line}");
+            assert_eq!(terminal.scroll_position()?, (top, last), "{line}");
+            offset = top;
+        }
+
+        assert!(fields.next().is_none());
+    }
+
+    Ok(())
+}
+
+#[test]
+fn grid_text_keeps_blank_lines_and_whole_graphemes_at_the_right_edge() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    terminal.resize(GridSize {
+        columns: 8,
+        rows: 5,
+    })?;
+    terminal.feed("\x1b[2;2H界\x1b[2;8Hx\u{301}\x1b[4;1Hend".as_bytes());
+
+    assert_eq!(terminal.screen()?.grid_text(), "\n 界    x\u{301}\n\nend");
+    Ok(())
+}
