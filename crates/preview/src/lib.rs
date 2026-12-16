@@ -2,6 +2,7 @@
 
 mod animation;
 mod bitmap;
+pub mod navigation;
 mod svg;
 pub mod text;
 
