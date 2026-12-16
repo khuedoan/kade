@@ -360,3 +360,106 @@ where
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::Config;
+    use crate::lua::Result;
+    use kade_protocol::api::window::SplitPolicy;
+
+    #[test]
+    fn close_confirmation_accepts_the_three_desktop_modes() -> Result<()> {
+        use super::CloseConfirmation::{Always, Automatic, Never};
+
+        assert_eq!(Config::default().workspace.close_confirmation, Automatic);
+        for (name, mode) in [
+            ("never", Never),
+            ("automatic", Automatic),
+            ("always", Always),
+        ] {
+            let source = format!("return {{workspace={{close_confirmation={name:?}}}}}");
+            assert_eq!(Config::parse(&source)?.workspace.close_confirmation, mode);
+        }
+        assert!(Config::parse("return {workspace={close_confirmation=true}}").is_err());
+        assert!(Config::parse("return {workspace={close_confirmation='sometimes'}}").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn splits_balance_by_default_and_preserve_dividers_when_disabled() -> Result<()> {
+        for (settings, policy) in [
+            ("", SplitPolicy::AutoBalance),
+            ("auto_balance_splits = true", SplitPolicy::AutoBalance),
+            ("auto_balance_splits = false", SplitPolicy::AnchorOnly),
+        ] {
+            let config = Config::parse(&format!("return {{ workspace = {{ {settings} }} }}"))?;
+            assert_eq!(config.workspace.split_policy(), policy, "{settings}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_notifications_have_no_indicator_or_animation() -> Result<()> {
+        let parse = |field, name| {
+            Config::parse(&format!(
+                "return {{ workspace = {{ {field} = {{ {name} = true }} }} }}"
+            ))
+        };
+
+        for field in ["activity_indicators", "activity_animations"] {
+            parse(field, "done")?;
+            assert!(parse(field, "notification").is_err(), "{field}");
+        }
+
+        for field in ["notification_states", "notification_sounds"] {
+            parse(field, "notification")?;
+            assert!(parse(field, "idle").is_err(), "{field}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn lua_accepts_all_option_key_choices() -> Result<()> {
+        use crate::key::option::OptionKeyBehavior;
+
+        let parse = |value: &str| {
+            Config::parse(&format!(
+                "return {{ terminal = {{ option_key = {value} }} }}"
+            ))
+        };
+        assert_eq!(
+            Config::default().terminal.option_key,
+            OptionKeyBehavior::Automatic
+        );
+        for (choice, expected) in [
+            ("'automatic'", OptionKeyBehavior::Automatic),
+            ("'alt'", OptionKeyBehavior::Alt),
+            ("'text'", OptionKeyBehavior::Text),
+            ("'left_alt'", OptionKeyBehavior::LeftAlt),
+            ("'right_alt'", OptionKeyBehavior::RightAlt),
+        ] {
+            assert_eq!(parse(choice)?.terminal.option_key, expected, "{choice}");
+        }
+        assert!(parse("'other'").is_err());
+        assert!(parse("true").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn lua_rejects_out_of_range_font_sizes() -> Result<()> {
+        let parse =
+            |size| Config::parse(&format!("return {{ terminal = {{ font_size = {size} }} }}"));
+
+        for points in [8, 40] {
+            assert_eq!(parse(points)?.terminal.font_size, Some(points));
+        }
+
+        for points in [7, 41, 264] {
+            assert!(parse(points).is_err(), "accepted {points} points");
+        }
+
+        Ok(())
+    }
+}
