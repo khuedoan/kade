@@ -2,6 +2,7 @@
 members = [
     "crates/config",
     "crates/paths",
+    "crates/preview",
     "crates/protocol",
     "crates/session",
     "crates/transport",
@@ -78,6 +79,7 @@ iroh = { version = "1.6", default-features = false }
 iroh-relay = "1.6"
 kade-config = { path = "crates/config", default-features = false }
 kade-paths = { path = "crates/paths" }
+kade-preview = { path = "crates/preview" }
 kade-protocol = { path = "crates/protocol" }
 kade-session = { path = "crates/session" }
 kade-transport = { path = "crates/transport" }

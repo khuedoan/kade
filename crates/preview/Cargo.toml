@@ -1,0 +1,27 @@
+[package]
+name = "kade-preview"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+image = { workspace = true, features = [
+    "bmp",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "tiff",
+    "webp",
+] }
+kade-protocol.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+resvg = { version = "0.49", default-features = false, features = ["text"] }
+syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
+
+[dev-dependencies]
+anyhow.workspace = true
