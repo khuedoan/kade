@@ -143,3 +143,136 @@ impl Emulator {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GridSize;
+    use anyhow::Result;
+
+    #[test]
+    fn blank_space_outside_the_grid_cannot_open_an_edge_link() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        emulator.resize(GridSize {
+            columns: 4,
+            rows: 2,
+        })?;
+        emulator.feed(b"\x1b[2;4H\x1b]8;;https://example.org/\x07x\x1b]8;;\x07");
+
+        assert!(emulator.link_at(3, 1).is_some());
+        assert_eq!(emulator.link_at(4, 1), None);
+        assert_eq!(emulator.link_at(3, 2), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn link_click_recognizes_a_plain_web_address_without_enabling_plain_file_paths() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        emulator.resize(GridSize {
+            columns: 80,
+            rows: 3,
+        })?;
+        emulator.feed(b"Listening on http://localhost:3000/log?x=2, file:///tmp/test");
+
+        assert_eq!(
+            emulator.link_at(18, 0),
+            Some(TerminalLink::Web("http://localhost:3000/log?x=2".into()))
+        );
+        assert_eq!(emulator.link_at(12, 0), None);
+        assert_eq!(emulator.link_at(50, 0), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn only_web_links_can_open_in_the_browser() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+
+        for uri in ["https://example.org/doc#part", "http://localhost:8080/"] {
+            emulator.feed(format!("\r\x1b]8;;{uri}\x07web\x1b]8;;\x07").as_bytes());
+            assert_eq!(emulator.link_at(0, 0), Some(TerminalLink::Web(uri.into())));
+            emulator.start_selection(0, 0, true)?;
+            assert_eq!(emulator.selected_file_path()?, None);
+            emulator.clear_selection()?;
+        }
+
+        for uri in [
+            "javascript:alert(1)",
+            "data:text/html,hello",
+            "file://host/a",
+            "https:///x",
+            "https://a@b",
+            "http://a\nb",
+        ] {
+            assert_eq!(TerminalLink::from_uri(uri), None, "{uri}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_wrapped_url_has_the_same_target_on_each_row() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 15,
+            rows: 4,
+        })?;
+        terminal.feed(b"(https://example.invalid/x),\r\ncontinued");
+
+        let url = "https://example.invalid/x";
+        assert_eq!(terminal.link_at(14, 0), Some(TerminalLink::Web(url.into())));
+        assert_eq!(terminal.link_at(0, 1), Some(TerminalLink::Web(url.into())));
+        assert_eq!(terminal.link_at(0, 0), None);
+        assert_eq!(terminal.link_at(11, 1), None);
+        assert_eq!(terminal.link_at(0, 2), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn wide_wrap_padding_is_not_a_link_cell() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 20,
+            rows: 3,
+        })?;
+        terminal.feed(" https://a.invalid/界".as_bytes());
+        let url = "https://a.invalid/界";
+        assert_eq!(terminal.link_at(1, 0), Some(TerminalLink::Web(url.into())));
+        assert_eq!(terminal.link_at(0, 1), Some(TerminalLink::Web(url.into())));
+        assert_eq!(terminal.link_at(19, 0), None);
+        Ok(())
+    }
+
+    #[test]
+    fn selecting_an_osc_link_offers_its_decoded_host_local_path() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        emulator.feed(b"\x1b]8;;file:///tmp/build%20report.txt\x1b\\artifact\x1b]8;;\x1b\\ x");
+
+        emulator.start_selection(0, 0, true)?;
+        assert_eq!(emulator.copy_selection()?.as_deref(), Some("artifact"));
+        assert_eq!(
+            emulator.selected_file_path()?.as_deref(),
+            Some("/tmp/build report.txt"),
+        );
+
+        assert!(emulator.extend_selection(9, 0)?);
+        assert!(emulator.selected_file_path()?.is_none());
+
+        for url in [
+            "file://other-host/tmp/report",
+            "https://example.org/file",
+            "file:///tmp/a%00b",
+        ] {
+            assert!(path_from_file_uri(url).is_none(), "{url}");
+        }
+
+        assert_eq!(
+            path_from_file_uri("file://localhost/tmp/report%23one").as_deref(),
+            Some("/tmp/report#one"),
+        );
+
+        Ok(())
+    }
+}
