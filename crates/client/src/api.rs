@@ -217,3 +217,6 @@ fn response(reader: &mut dyn Read, command: &ApiRequest) -> Result<Response> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
