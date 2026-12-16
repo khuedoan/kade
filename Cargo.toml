@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/client",
     "crates/config",
     "crates/paths",
     "crates/preview",
@@ -79,6 +80,7 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 image = { version = "0.25", default-features = false }
 iroh = { version = "1.6", default-features = false }
 iroh-relay = "1.6"
+kade-client = { path = "crates/client" }
 kade-config = { path = "crates/config", default-features = false }
 kade-paths = { path = "crates/paths" }
 kade-preview = { path = "crates/preview" }

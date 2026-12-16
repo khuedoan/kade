@@ -1,0 +1,29 @@
+[package]
+name = "kade-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+simulation = []
+
+[dependencies]
+async-channel.workspace = true
+icu_normalizer.workspace = true
+tracing.workspace = true
+kade-paths.workspace = true
+kade-protocol.workspace = true
+kade-transport = { workspace = true, features = ["iroh"] }
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4", "v5"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[dev-dependencies]
+anyhow.workspace = true
+iroh = { workspace = true, features = ["tls-ring"] }
