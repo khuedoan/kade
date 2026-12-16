@@ -239,3 +239,6 @@ impl PaneLabel {
         self.pending.take().is_some()
     }
 }
+
+#[cfg(test)]
+mod tests;
