@@ -343,6 +343,165 @@ impl Screen {
     }
 }
 
+/// The result of polling the terminal for a visible update.
+pub enum FrameUpdate {
+    /// A new screen is available.
+    Ready(Arc<Screen>),
+    /// Keep the last screen until this deadline or an end marker.
+    Deferred(Instant),
+    /// No terminal cells or viewport state changed.
+    Unchanged,
+}
+
+impl Emulator {
+    /// Deadline of the first pending synchronized update.
+    #[must_use]
+    pub const fn render_deadline(&self) -> Option<Instant> {
+        self.hold_until
+    }
+
+    pub(crate) fn observe_hold(&mut self, now: Instant) -> Result<()> {
+        if self.hold_until.is_none() && self.synchronized_output()? {
+            self.hold_until = Some(now + Duration::from_secs(1));
+        }
+        Ok(())
+    }
+
+    /// Poll mode 2026 once per frame. Consecutive writes share one deadline.
+    ///
+    /// # Errors
+    /// Returns an error if the emulator cannot read the mode or render the screen.
+    pub fn frame(&mut self, now: Instant) -> Result<FrameUpdate> {
+        if self.synchronized_output()? {
+            let deadline = *self
+                .hold_until
+                .get_or_insert_with(|| now + Duration::from_secs(1));
+            if now < deadline {
+                return Ok(FrameUpdate::Deferred(deadline));
+            }
+            self.expire_render_hold()?;
+        }
+        self.hold_until = None;
+        if self.needs_render() {
+            Ok(FrameUpdate::Ready(self.screen()?))
+        } else {
+            Ok(FrameUpdate::Unchanged)
+        }
+    }
+
+    const fn needs_render(&self) -> bool {
+        self.dirty || self.redraw || self.viewport_shift != 0
+    }
+}
+
+impl Emulator {
+    /// Return a shared frame. Refresh changed rows and reuse rows that only moved during a
+    /// scroll.
+    ///
+    /// # Errors
+    /// Fails if the renderer cannot read terminal state, image placements or cell contents.
+    pub fn screen(&mut self) -> Result<Arc<Screen>> {
+        if !self.needs_render() {
+            return Ok(Arc::clone(&self.screen));
+        }
+
+        self.screen = Arc::new(self.render_screen()?);
+        self.viewport_shift = 0;
+        self.dirty = false;
+        self.redraw = false;
+
+        Ok(Arc::clone(&self.screen))
+    }
+
+    fn render_screen(&mut self) -> Result<Screen> {
+        let terminal = self.term.get();
+        let state = self.state.update(terminal)?;
+        let colors = state.colors()?;
+        let foreground = rgb(colors.foreground);
+        let background = rgb(colors.background);
+        let height = usize::from(state.rows()?);
+
+        let scrolling = self.viewport_shift != 0 && !self.dirty && !self.redraw;
+        let below = state.overscan()?.below != 0;
+        if !below {
+            self.scroll_offset = 0.;
+        }
+
+        if scrolling
+            || self.redraw
+            || self.screen.rows.len() != height
+            || self.screen.below.is_some() != below
+            || self.screen.foreground != foreground
+            || self.screen.background != background
+        {
+            state.set_dirty(Dirty::Full)?;
+        }
+        let full = state.dirty()? == Dirty::Full;
+
+        let mut cursor = state.cursor()?;
+        let shape = self.cursor_defaults.resolve(terminal, &mut cursor)?;
+        let (cursor, below_cursor) = ViewportCursor::locate(cursor, shape, terminal, below)?;
+
+        let mut images = Vec::new();
+        let mut placements = self.images.update(&state)?;
+        while let Some(image) = placements.next() {
+            images.push(ImagePlacement::new(image?));
+        }
+        images.sort_by_key(|image| (image.layer, image.z));
+
+        let mut screen = Screen {
+            images,
+            editor_columns: (terminal.active_screen()? == ActiveScreen::Alternate)
+                .then_some(self.dimensions.columns),
+            pending_fills: Vec::new(),
+            cell_pixels: self.cell,
+            rows: if full {
+                Arc::new(Vec::with_capacity(height))
+            } else {
+                Arc::clone(&self.screen.rows)
+            },
+            below: if full {
+                None
+            } else {
+                self.screen.below.clone()
+            },
+            foreground,
+            background,
+            cursor_color: colors.cursor.map_or(self.colors.cursor, rgb),
+            cursor,
+            below_cursor,
+        };
+
+        let mut rows = self.rows.update(&state)?;
+        let mut reader = RowReader {
+            cells: &mut self.cells,
+            text: String::new(),
+            columns: self.dimensions.columns,
+            colors: &colors,
+            theme: &self.colors,
+            palette: self.text_palette.as_deref_mut(),
+        };
+
+        while let Some((y, row)) = rows.next_dirty() {
+            if scrolling && let Some(previous) = self.screen.shifted_row(y, self.viewport_shift) {
+                screen.set_row(y, height, Arc::clone(previous));
+                continue;
+            }
+
+            let previous = screen.shifted_row(y, 0).map(AsRef::as_ref);
+            let row = reader.read(row, previous)?;
+
+            if previous != Some(&row) {
+                screen.set_row(y, height, Arc::new(row));
+            }
+        }
+
+        screen.extend_backgrounds(&self.screen);
+        state.clean()?;
+        Ok(screen)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Paint {
     fg: u32,
