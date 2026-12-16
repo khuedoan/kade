@@ -183,3 +183,6 @@ pub(crate) fn acquire(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
