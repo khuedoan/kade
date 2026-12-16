@@ -231,3 +231,6 @@ impl Emulator {
         self.dimensions
     }
 }
+
+#[cfg(test)]
+mod tests;
