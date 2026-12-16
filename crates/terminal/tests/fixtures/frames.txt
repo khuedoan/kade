@@ -1,0 +1,206 @@
+reset
+0 begin 1000
+0 begin 1000
+0 write 1000
+0 write 1000
+1000 write release
+1001 begin 2001
+1002 end release
+reset
+0 begin 1000
+0 begin 1000
+0 end release
+0 write release
+1000 write release
+1001 begin 2001
+1002 end release
+reset
+0 begin 1000
+0 begin 1000
+1 write 1000
+1 write 1000
+1001 write release
+1002 begin 2002
+1003 end release
+reset
+0 begin 1000
+0 begin 1000
+1 end release
+1 write release
+1001 write release
+1002 begin 2002
+1003 end release
+reset
+0 begin 1000
+499 begin 1000
+999 write 1000
+999 write 1000
+1999 write release
+2000 begin 3000
+2001 end release
+reset
+0 begin 1000
+499 begin 1000
+999 end release
+999 write release
+1999 write release
+2000 begin 3000
+2001 end release
+reset
+0 begin 1000
+500 begin 1000
+1000 write release
+1000 write release
+2000 write release
+2001 begin 3001
+2002 end release
+reset
+0 begin 1000
+500 begin 1000
+1000 end release
+1000 write release
+2000 write release
+2001 begin 3001
+2002 end release
+reset
+0 begin 1000
+500 begin 1000
+1001 write release
+1001 write release
+2001 write release
+2002 begin 3002
+2003 end release
+reset
+0 begin 1000
+500 begin 1000
+1001 end release
+1001 write release
+2001 write release
+2002 begin 3002
+2003 end release
+reset
+0 begin 1000
+2500 begin release
+5000 write release
+5000 write release
+6000 write release
+6001 begin 7001
+6002 end release
+reset
+0 begin 1000
+2500 begin release
+5000 end release
+5000 write release
+6000 write release
+6001 begin 7001
+6002 end release
+reset
+1234 begin 2234
+1234 begin 2234
+1234 write 2234
+1234 write 2234
+2234 write release
+2235 begin 3235
+2236 end release
+reset
+1234 begin 2234
+1234 begin 2234
+1234 end release
+1234 write release
+2234 write release
+2235 begin 3235
+2236 end release
+reset
+1234 begin 2234
+1234 begin 2234
+1235 write 2234
+1235 write 2234
+2235 write release
+2236 begin 3236
+2237 end release
+reset
+1234 begin 2234
+1234 begin 2234
+1235 end release
+1235 write release
+2235 write release
+2236 begin 3236
+2237 end release
+reset
+1234 begin 2234
+1733 begin 2234
+2233 write 2234
+2233 write 2234
+3233 write release
+3234 begin 4234
+3235 end release
+reset
+1234 begin 2234
+1733 begin 2234
+2233 end release
+2233 write release
+3233 write release
+3234 begin 4234
+3235 end release
+reset
+1234 begin 2234
+1734 begin 2234
+2234 write release
+2234 write release
+3234 write release
+3235 begin 4235
+3236 end release
+reset
+1234 begin 2234
+1734 begin 2234
+2234 end release
+2234 write release
+3234 write release
+3235 begin 4235
+3236 end release
+reset
+1234 begin 2234
+1734 begin 2234
+2235 write release
+2235 write release
+3235 write release
+3236 begin 4236
+3237 end release
+reset
+1234 begin 2234
+1734 begin 2234
+2235 end release
+2235 write release
+3235 write release
+3236 begin 4236
+3237 end release
+reset
+1234 begin 2234
+3734 begin release
+6234 write release
+6234 write release
+7234 write release
+7235 begin 8235
+7236 end release
+reset
+1234 begin 2234
+3734 begin release
+6234 end release
+6234 write release
+7234 write release
+7235 begin 8235
+7236 end release
+reset
+0 begin 1000
+900 restart 1900
+1000 write 1900
+1900 write release
+reset
+0 begin 1000
+0 eof release
+reset
+0 begin 1000
+999 eof release
+reset
+0 begin 1000
+1000 eof release

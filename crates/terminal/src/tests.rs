@@ -1090,3 +1090,86 @@ fn palette_reload_recolors_existing_content_and_survives_replay() -> Result<()> 
 
     Ok(())
 }
+
+#[test]
+fn synchronized_output_matches_lean() {
+    use crate::FrameUpdate;
+    use std::time::{Duration, Instant};
+    let traces = include_str!("../tests/fixtures/frames.txt");
+    let traces = traces
+        .strip_prefix("reset\n")
+        .expect("initial frame scenario");
+    let mut observations = 0;
+    for trace in traces.split("reset\n") {
+        let mut terminal = Emulator::try_new().unwrap();
+        let start = Instant::now();
+        for line in trace.lines() {
+            let mut fields = line.split_ascii_whitespace();
+            let millis = fields.next().unwrap().parse().unwrap();
+            let command = fields.next().unwrap();
+            match command {
+                "begin" => {
+                    terminal.feed(b"\x1b[?2026h");
+                }
+                "end" => {
+                    terminal.feed(b"\x1b[?2026l");
+                }
+                "restart" => {
+                    terminal.feed(b"\x1b[?2026l\x1b[?2026h");
+                }
+                "write" => {}
+                "eof" => {
+                    terminal.apply(TerminalEvent::Released).unwrap();
+                    assert!(!terminal.synchronized_output().unwrap());
+                }
+                other => panic!("unexpected operation {other}"),
+            }
+            if command != "eof" {
+                terminal.feed(b"x");
+            }
+            let now = start + Duration::from_millis(millis);
+            let expected = match fields.next().unwrap() {
+                "release" => None,
+                due => Some(Duration::from_millis(due.parse().unwrap())),
+            };
+            let actual = match terminal.frame(now).unwrap() {
+                FrameUpdate::Ready(_) => None,
+                FrameUpdate::Deferred(deadline) => Some(deadline.duration_since(start)),
+                FrameUpdate::Unchanged => panic!("lost output at {line} in {trace}"),
+            };
+            assert_eq!(actual, expected, "deadline mismatch at {line} in\n{trace}");
+            observations += 1;
+        }
+    }
+    assert_eq!(observations, 178);
+}
+
+#[test]
+fn terminal_progress_uses_ghostty_events_in_order() -> Result<()> {
+    use kade_protocol::api::activity::TerminalProgress::{Failed, Indeterminate, Paused, Running};
+    let mut engine = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+    let reports: Vec<_> =
+        b"\x1b]9;4;1;42\x07\x1b]9;4;4;55\x07\x1b]9;4;2;60\x07\x1b]9;4;3\x07\x1b]9;4;0\x07"
+            .chunks(3)
+            .flat_map(|fragment| {
+                engine
+                    .feed(fragment)
+                    .filter_map(|event| match event {
+                        EngineEvent::Progress(value) => Some(value),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+    assert_eq!(
+        reports,
+        [
+            Some(Running(42)),
+            Some(Paused(Some(55))),
+            Some(Failed(Some(60))),
+            Some(Indeterminate),
+            None
+        ]
+    );
+    Ok(())
+}
