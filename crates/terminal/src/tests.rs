@@ -891,6 +891,101 @@ fn pixel_mouse_reports_follow_a_restored_grid() -> Result<()> {
 }
 
 #[test]
+fn a_full_width_editor_colors_its_frame_but_a_status_line_does_not() -> Result<()> {
+    let mut term = Emulator::try_new()?;
+    term.resize(GridSize {
+        columns: 40,
+        rows: 12,
+    })?;
+    let default = term.screen()?.background;
+
+    term.feed(b"\x1b[?1049h\x1b[48;2;20;21;27m\x1b[2K");
+    assert_eq!(term.screen()?.margin_background(), default);
+
+    term.feed(b"\x1b[2J\x1b[12;1H\x1b[48;2;42;43;44m\x1b[2K");
+    let editor = term.screen()?;
+    assert_eq!(editor.margin_background(), 0x14_15_1b);
+    assert_eq!(editor.background, default);
+
+    term.start_selection(0, 0, false)?;
+    term.extend_selection(39, 10)?;
+    let selected = term.screen()?;
+    assert_ne!(selected.spans().next().unwrap().bg, 0x14_15_1b);
+    assert_eq!(selected.margin_background(), 0x14_15_1b);
+
+    term.clear_selection()?;
+    term.feed(b"\x1b[0m\x1b[?1049l");
+    assert_eq!(term.screen()?.margin_background(), default);
+
+    Ok(())
+}
+
+#[test]
+fn only_full_width_application_fills_reach_the_edge() -> Result<()> {
+    let mut term = Emulator::try_new()?;
+    term.resize(GridSize {
+        columns: 10,
+        rows: 6,
+    })?;
+
+    term.feed(
+        concat!(
+            "\x1b[48;2;20;21;27m\x1b[2K\x1b[1mTitle\x1b[9G界",
+            "\x1b[2;10H ",
+            "\x1b[3;1H\x1b[2K\x1b[3;5H\x1b[0m ",
+            "\x1b[4;1H\x1b[48;2;20;21;27m\x1b[2K\x1b[4;5H\x1b[45m ",
+            "\x1b[5;1H\x1b[0;7;38;2;42;43;44m0123456789\x1b[0m",
+        )
+        .as_bytes(),
+    );
+
+    let fills = |term: &mut Emulator| -> Result<Vec<_>> {
+        Ok(term.screen()?.solid_backgrounds(false).collect())
+    };
+    let expected = [(0, 0x14_15_1b), (4, 0x2a_2b_2c)];
+    assert_eq!(fills(&mut term)?, expected);
+
+    term.start_selection(0, 0, false)?;
+    term.extend_selection(9, 5)?;
+    assert_eq!(fills(&mut term)?, expected);
+    assert_eq!(term.screen()?.fill_end(0, 0x14_15_1b), None);
+
+    term.clear_selection()?;
+    term.feed(b"\x1b[2J");
+    assert_eq!(fills(&mut term)?, []);
+
+    Ok(())
+}
+
+#[test]
+fn a_solid_row_below_the_grid_paints_only_during_partial_scroll() -> Result<()> {
+    let mut term = Emulator::try_new()?;
+    term.resize(GridSize {
+        columns: 10,
+        rows: 3,
+    })?;
+    term.feed(b"A\r\nB\r\nC\r\n\x1b[48;2;20;21;27m\x1b[2K");
+
+    term.scroll(-1);
+    let screen = term.screen()?;
+    assert_eq!(screen.solid_backgrounds(false).next(), None);
+    assert_eq!(screen.solid_backgrounds(true).next(), Some((3, 0x14_15_1b)));
+    Ok(())
+}
+
+#[test]
+fn an_application_can_use_the_selection_color_for_its_background() -> Result<()> {
+    let mut term = Emulator::with_colors(theme::TerminalColors {
+        selection_background: 0x14_15_1b,
+        ..Default::default()
+    })?;
+
+    term.feed(b"\x1b[48;2;20;21;27m\x1b[2J");
+    assert_eq!(term.screen()?.margin_background(), 0x14_15_1b);
+    Ok(())
+}
+
+#[test]
 fn click_tracking_does_not_request_motion() -> Result<()> {
     let mut view = Emulator::try_new()?;
     for (mode, hover, drag) in [

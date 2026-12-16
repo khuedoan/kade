@@ -111,3 +111,147 @@ impl Screen {
             .map(|(y, row)| (y, row.edge_background))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::RowExtension;
+    use crate::tests::restore;
+    use crate::{Emulator, GridSize};
+
+    #[test]
+    fn an_unchanged_status_line_covers_new_columns_until_the_editor_repaints() {
+        let mut term = Emulator::try_new().unwrap();
+        term.resize(GridSize {
+            columns: 66,
+            rows: 6,
+        })
+        .unwrap();
+        term.feed(b"\x1b[?1049h\x1b[5;1H\x1b[48;2;161;206;196m\x1b[2K atlas.rs\x1b[0m");
+        let initial = term.screen().unwrap();
+        assert_eq!(initial.pending_fills, []);
+
+        for cols in [67, 68, 68, 74, 70] {
+            term.resize(GridSize {
+                columns: cols,
+                rows: 6,
+            })
+            .unwrap();
+
+            term.feed(b"\x1b[?2026h\x1b[?25l\x1b[?2026l");
+            let last = term.screen().unwrap();
+            assert_eq!(
+                last.pending_fills,
+                [RowExtension {
+                    row: 4,
+                    from: 66,
+                    color: 0xa1_ce_c4
+                }]
+            );
+            assert_eq!(last.spans().map(|s| s.cells).sum::<u16>(), 66);
+            assert_eq!(
+                term.dimensions(),
+                GridSize {
+                    columns: cols,
+                    rows: 6
+                }
+            );
+        }
+
+        term.feed(b"\x1b[5;1H\x1b[48;2;161;206;196m\x1b[2K changed\x1b[0m");
+        let current = term.screen().unwrap();
+        assert_eq!(current.pending_fills, []);
+        assert_eq!(
+            current.solid_backgrounds(false).next(),
+            Some((4, 0xa1_ce_c4))
+        );
+
+        term.resize(GridSize {
+            columns: 75,
+            rows: 6,
+        })
+        .unwrap();
+        term.feed(b"\x1b[5;1H\x1b[2K\x1b[48;2;161;206;196m short\x1b[0m");
+        let partial = term.screen().unwrap();
+        assert_eq!(partial.pending_fills, []);
+        assert_eq!(partial.solid_backgrounds(false).next(), None);
+    }
+
+    #[test]
+    fn a_late_status_update_can_reach_an_intermediate_width_but_never_cover_the_cursor() {
+        let mut term = Emulator::try_new().unwrap();
+        term.resize(GridSize {
+            columns: 10,
+            rows: 5,
+        })
+        .unwrap();
+        term.feed(b"\x1b[?1049h\x1b[48;2;10;20;30m\x1b[2K\x1b[0m");
+        term.screen().unwrap();
+
+        term.resize(GridSize {
+            columns: 13,
+            rows: 5,
+        })
+        .unwrap();
+        term.feed(b"\x1b[48;2;10;20;30m12345678901\x1b[0m\x1b[2;1H");
+        let update = term.screen().unwrap();
+        assert_eq!(
+            update.pending_fills,
+            [RowExtension {
+                row: 0,
+                from: 11,
+                color: 0x0a_14_1e
+            }]
+        );
+
+        term.feed(b"\x1b[1;12H\x1b[?25h");
+        let cursor = term.screen().unwrap();
+        assert_eq!(cursor.pending_fills, []);
+    }
+
+    #[test]
+    fn primary_screen_rows_never_inherit_an_editor_fill() {
+        let mut term = Emulator::try_new().unwrap();
+        term.resize(GridSize {
+            columns: 40,
+            rows: 5,
+        })
+        .unwrap();
+        term.feed(b"\x1b[48;2;161;206;196m\x1b[2K\x1b[0m");
+        term.screen().unwrap();
+
+        term.resize(GridSize {
+            columns: 50,
+            rows: 5,
+        })
+        .unwrap();
+        let current = term.screen().unwrap();
+        assert_eq!(current.pending_fills, []);
+
+        term.feed(b"\x1b[?1049h\x1b[48;2;161;206;196m\x1b[40X\x1b[0m");
+        let alternate = term.screen().unwrap();
+        assert_eq!(alternate.pending_fills, []);
+    }
+
+    #[test]
+    fn a_replacement_snapshot_cannot_inherit_extensions_from_the_previous_grid() {
+        let mut term = Emulator::try_new().unwrap();
+        term.resize(GridSize {
+            columns: 10,
+            rows: 5,
+        })
+        .unwrap();
+        term.feed(b"\x1b[?1049h\x1b[48;2;10;20;30m\x1b[2K\x1b[0m");
+        term.screen().unwrap();
+
+        let mut other = Emulator::try_new().unwrap();
+        other
+            .resize(GridSize {
+                columns: 15,
+                rows: 5,
+            })
+            .unwrap();
+        other.feed(b"\x1b[?1049h\x1b[48;2;10;20;30m\x1b[10X\x1b[0m\x1b[2;1H");
+        restore(&mut term, other.term.get()).unwrap();
+        assert_eq!(term.screen().unwrap().pending_fills, []);
+    }
+}
