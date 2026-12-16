@@ -831,3 +831,98 @@ fn next_prompt_from_final_multiline_prompt_returns_to_live_output() -> Result<()
 
     Ok(())
 }
+
+fn wheel(view: &mut Emulator, position: (f32, f32)) -> Result<Vec<u8>> {
+    use crate::input::encode_mouse;
+    Ok(encode_mouse(
+        view.term.get(),
+        terminal::MouseAction::Wheel(1),
+        position,
+        0,
+    )?)
+}
+
+#[test]
+fn pixel_mouse_reports_follow_a_restored_grid() -> Result<()> {
+    let mut host = Emulator::try_new()?;
+    let cell = CellSize::new(8, 16).unwrap();
+    host.resize_with_cells(
+        GridSize {
+            columns: 32,
+            rows: 8,
+        },
+        cell,
+    )?;
+    host.feed(b"\x1b[?1000h\x1b[?1016h");
+
+    let mut client = Emulator::try_new()?;
+    client.apply_snapshot(SnapshotMarker::Screen, first_screen(host.term.get())?)?;
+    assert_eq!(client.screen()?.cell_pixels, cell);
+    assert_eq!(wheel(&mut client, (2., 2.))?, b"\x1b[<65;16;32M");
+
+    client.apply(TerminalEvent::Resized(
+        GridSize {
+            columns: 40,
+            rows: 10,
+        }
+        .try_into()
+        .map(|grid: Geometry| grid.with_cells(8, 16).unwrap())
+        .unwrap(),
+    ))?;
+    assert_eq!(client.screen()?.cell_pixels, cell);
+    assert_eq!(
+        wheel(&mut client, (f32::MAX, f32::MAX))?,
+        b"\x1b[<65;319;159M"
+    );
+    wheel(&mut client, (f32::NAN, 1.))
+        .expect_err("nonfinite coordinates cannot reach the mouse encoder");
+
+    client.apply(TerminalEvent::Reset)?;
+    assert_eq!(client.screen()?.cell_pixels, cell);
+    assert_eq!(
+        client.dimensions(),
+        GridSize {
+            columns: 40,
+            rows: 10
+        }
+    );
+
+    Ok(())
+}
+
+#[test]
+fn click_tracking_does_not_request_motion() -> Result<()> {
+    let mut view = Emulator::try_new()?;
+    for (mode, hover, drag) in [
+        (1000, false, false),
+        (1002, false, true),
+        (1003, true, true),
+    ] {
+        view.feed(format!("\x1b[?{mode}h").as_bytes());
+        assert_eq!(view.tracks_motion(false)?, hover);
+        assert_eq!(view.tracks_motion(true)?, drag);
+        view.feed(format!("\x1b[?{mode}l").as_bytes());
+        assert!(!view.tracks_motion(true)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn wheel_uses_the_application_requested_protocol() -> Result<()> {
+    use terminal::{Intent, MouseAction};
+
+    let mut engine = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+    let arrows = || Intent::ScrollArrows(-2);
+    assert_eq!(engine.admit(arrows())?, Some(Vec::new()));
+    drop(engine.feed(b"\x1b[?1049h\x1b[?1007h\x1b[?1h"));
+    assert_eq!(engine.admit(arrows())?, Some(b"\x1bOA\x1bOA".to_vec()));
+    drop(engine.feed(b"\x1b[?1000h\x1b[?1006h"));
+    assert_eq!(engine.admit(arrows())?, Some(Vec::new()));
+    let mouse = Intent::Mouse {
+        action: MouseAction::Wheel(1),
+        position: (0.5, 0.25),
+        modifiers: 0,
+    };
+    assert_eq!(engine.admit(mouse)?, Some(b"\x1b[<65;1;1M".to_vec()));
+    Ok(())
+}
