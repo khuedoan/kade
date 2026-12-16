@@ -532,3 +532,187 @@ fn a_new_attachment_matches_the_live_terminal_across_snapshot_boundaries() -> Re
 
     Ok(())
 }
+
+#[test]
+fn complex_graphemes_keep_their_terminal_columns() -> Result<()> {
+    let mut terminal = Emulator::try_new()?;
+    terminal.resize(GridSize {
+        columns: 20,
+        rows: 4,
+    })?;
+    terminal.feed("AB界CDe\u{301}FG".as_bytes());
+
+    let screen = terminal.screen()?;
+    let spans: Vec<_> = screen
+        .spans()
+        .map(|span| {
+            (
+                span.x,
+                span.cells,
+                span.text.as_str(),
+                span.force_cell_width,
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        spans,
+        [
+            (0, 2, "AB", true),
+            (2, 2, "界", false),
+            (4, 2, "CD", true),
+            (6, 1, "e\u{301}", false),
+            (7, 2, "FG", true),
+        ],
+    );
+
+    Ok(())
+}
+
+#[test]
+fn text_runs_preserve_erased_backgrounds_and_selected_gaps() -> Result<()> {
+    let colors = theme::TerminalColors {
+        auto_contrast: false,
+        ..Default::default()
+    };
+    let mut terminal = Emulator::with_colors(colors.clone())?;
+    terminal.resize(GridSize {
+        columns: 24,
+        rows: 4,
+    })?;
+
+    terminal.feed(
+        concat!(
+            "\x1b[38;2;30;150;230mab",
+            "\x1b[0;41m\x1b[2X\x1b[2C",
+            "\x1b[48;2;16;32;48m\x1b[2X\x1b[2C",
+            "\x1b[0;38;2;30;150;230me\u{301}界",
+            "\x1b[0m\x1b[3Cdone",
+        )
+        .as_bytes(),
+    );
+
+    let screen = terminal.screen()?;
+    assert_eq!(screen.grid_text(), "ab    e\u{301}界   done");
+
+    let background = |frame: &screen::Screen, column| {
+        frame
+            .spans()
+            .find(|span| (span.x..span.x + span.cells).contains(&column))
+            .map(|span| span.bg)
+    };
+
+    for span in screen.spans().filter(|span| matches!(span.x, 0 | 6 | 7)) {
+        assert_eq!(span.fg, 0x1e_96_e6);
+    }
+
+    assert_eq!(background(&screen, 2), Some(DARK_ANSI[1]));
+    assert_eq!(background(&screen, 4), Some(0x10_20_30));
+    assert_eq!(background(&screen, 10), None);
+
+    terminal.start_selection(3, 0, false)?;
+    terminal.extend_selection(12, 0)?;
+    let selected = terminal.screen()?;
+    assert_eq!(background(&selected, 2), Some(DARK_ANSI[1]));
+    for x in 3..=12 {
+        assert_eq!(background(&selected, x), Some(colors.selection_background));
+    }
+    assert_eq!(background(&selected, 13), Some(colors.background));
+
+    terminal.clear_selection()?;
+    assert_eq!(terminal.screen()?, screen);
+
+    Ok(())
+}
+
+#[test]
+fn selection_does_not_change_other_cells_in_a_faint_inverse_run() -> Result<()> {
+    let colors = theme::TerminalColors {
+        auto_contrast: false,
+        ..Default::default()
+    };
+    let mut terminal = Emulator::with_colors(colors.clone())?;
+    terminal.feed(b"\x1b[2;7;38;2;30;50;80;48;2;180;200;220mabcdef");
+
+    let original = terminal.screen()?;
+    let run = original.spans().next().unwrap();
+    assert_eq!(run.text, "abcdef");
+    assert_eq!(run.bg, 0x1e_32_50);
+    assert_eq!(run.fg, theme::faint(0xb4_c8_dc, run.bg));
+
+    terminal.start_selection(2, 0, false)?;
+    terminal.extend_selection(3, 0)?;
+    let selected = terminal.screen()?;
+    let paint: Vec<_> = selected
+        .spans()
+        .map(|s| (s.text.as_str(), s.fg, s.bg))
+        .collect();
+
+    assert_eq!(
+        paint,
+        [
+            ("ab", run.fg, run.bg),
+            (
+                "cd",
+                colors.selection_foreground,
+                colors.selection_background
+            ),
+            ("ef", run.fg, run.bg),
+        ]
+    );
+
+    terminal.clear_selection()?;
+    assert_eq!(terminal.screen()?, original);
+
+    Ok(())
+}
+
+#[test]
+fn underline_color_does_not_split_plain_strikethrough_text() -> Result<()> {
+    let mut term = Emulator::try_new()?;
+    term.feed(b"\x1b[9;58:5:1ma\x1b[58:5:2mb");
+    let frame = term.screen()?;
+    let mut spans = frame.spans();
+    let run = spans.next().unwrap();
+    assert_eq!(run.text, "ab");
+    assert!(run.decoration.unwrap().strikethrough);
+    assert!(spans.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn text_decorations_keep_distinct_runs_and_colors_across_replay() -> Result<()> {
+    let mut term = Emulator::try_new()?;
+    term.feed(
+        b"a\x1b[4m b \x1b[4:2;58:2::18:52:86mc\x1b[4:3;58:5:4md\x1b[0;9me\x1b[0;53mf\x1b[0mg",
+    );
+
+    let screen = term.screen()?;
+    let runs: Vec<_> = screen
+        .spans()
+        .map(|s| (s.text.as_str(), s.decoration))
+        .collect();
+
+    assert_eq!(runs.len(), 7);
+    assert_eq!(runs[0], ("a", None));
+    assert_eq!(runs[1].0, " b ");
+    for (index, style, color) in [
+        (1, UnderlineStyle::Single, None),
+        (2, UnderlineStyle::Double, Some(0x12_34_56)),
+        (3, UnderlineStyle::Curly, Some(DARK_ANSI[4])),
+    ] {
+        assert_eq!(
+            runs[index].1.unwrap().underline,
+            Some(Underline { style, color })
+        );
+    }
+    assert!(runs[4].1.unwrap().strikethrough);
+    assert!(runs[5].1.unwrap().overline);
+    assert_eq!(runs[6], ("g", None));
+
+    let mut attached = Emulator::try_new()?;
+    attached.apply_snapshot(SnapshotMarker::Screen, first_screen(term.term.get())?)?;
+    assert!(screen.spans().eq(attached.screen()?.spans()));
+
+    Ok(())
+}
