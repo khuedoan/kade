@@ -290,3 +290,79 @@ impl Emulator {
         )))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn word_motions_traverse_wide_cells_soft_wraps_and_history() -> Result<()> {
+        use WordMotion::{Backward, End, Forward};
+
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 12,
+            rows: 3,
+        })?;
+        terminal.feed("a猫b word-two\r\nnext\r\nlast\r\n".as_bytes());
+
+        terminal.scroll_to_edge(crate::ScrollbackEdge::Top);
+        assert_eq!(terminal.move_by_word(0, 0, End, false)?, Some((3, 0)));
+        assert_eq!(terminal.move_by_word(2, 0, Backward, false)?, Some((0, 0)));
+        assert_eq!(terminal.move_by_word(5, 0, Forward, false)?, Some((9, 0)));
+        assert_eq!(terminal.move_by_word(5, 0, Forward, true)?, Some((0, 2)));
+        assert_eq!(terminal.move_by_word(0, 2, Backward, true)?, Some((5, 0)));
+
+        terminal.scroll_to_edge(crate::ScrollbackEdge::Bottom);
+        assert_eq!(terminal.move_by_word(0, 0, Backward, true)?, Some((5, 0)));
+        assert_eq!(terminal.scroll_position()?.0, 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn character_find_counts_matches_without_crossing_rows_or_wide_cells() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 14,
+            rows: 4,
+        })?;
+        terminal.feed("a猫:x:y\r\nz:z\r\n".as_bytes());
+
+        let find = CharacterMotion {
+            backwards: false,
+            till: false,
+        };
+        let till = CharacterMotion { till: true, ..find };
+        let reverse = CharacterMotion {
+            backwards: true,
+            ..find
+        };
+
+        assert_eq!(
+            terminal.find_character((0, 0), ':', till, 1, false)?,
+            Some(1)
+        );
+        assert_eq!(
+            terminal.find_character((1, 0), ':', till, 1, true)?,
+            Some(4)
+        );
+
+        assert_eq!(
+            terminal.find_character((0, 0), ':', find, 2, false)?,
+            Some(5)
+        );
+        assert_eq!(
+            terminal.find_character((6, 0), ':', reverse, 2, true)?,
+            Some(3)
+        );
+
+        assert_eq!(
+            terminal.find_character((2, 0), '猫', reverse, 1, false)?,
+            None
+        );
+        assert_eq!(terminal.find_character((5, 0), 'z', find, 1, false)?, None);
+
+        Ok(())
+    }
+}

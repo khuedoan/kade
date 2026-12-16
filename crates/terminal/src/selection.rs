@@ -302,3 +302,133 @@ impl Emulator {
         Ok(matches!(pending, FullSelection::Copy))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GridSize;
+
+    #[test]
+    fn whole_lines_keep_indentation_in_both_directions() -> Result<()> {
+        let mut terminal = Emulator::try_new()?;
+        terminal.resize(GridSize {
+            columns: 12,
+            rows: 4,
+        })?;
+        terminal.feed(b"  if x:\r\n    save(1, 2)\r\n  done");
+
+        for (start, end) in [(0, 2), (2, 0)] {
+            terminal.start_selection(3, start, false)?;
+            terminal.extend_selection_as(1, end, SelectionShape::Line)?;
+            assert_eq!(
+                terminal.copy_selection()?.as_deref(),
+                Some("  if x:\n    save(1, 2)")
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn select_all_includes_rows_outside_the_viewport() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        emulator.resize(GridSize {
+            columns: 20,
+            rows: 2,
+        })?;
+        emulator.feed(b"oldest\r\nmiddle\r\nnewest");
+        assert!(!emulator.screen()?.grid_text().contains("oldest"));
+
+        emulator.select_all()?;
+        assert_eq!(
+            emulator.copy_selection()?.as_deref(),
+            Some("oldest\nmiddle\nnewest")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn select_and_copy_complex_terminal_text() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        emulator.feed("a 🐱 e\u{301} z".as_bytes());
+
+        emulator.start_selection(2, 0, false)?;
+        emulator.extend_selection(5, 0)?;
+        assert_eq!(emulator.copy_selection()?.as_deref(), Some("🐱 e\u{301}"));
+        let selection = emulator.colors.selection_background;
+        assert!(emulator.screen()?.spans().any(|span| span.bg == selection));
+
+        emulator.clear_selection()?;
+        assert_eq!(emulator.copy_selection()?, None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_action_requires_one_selected_absolute_file_path() -> Result<()> {
+        for (text, path) in [
+            ("/tmp/build's report.txt", Some("/tmp/build's report.txt")),
+            ("~/report.txt", None),
+            ("/tmp/", None),
+            ("/tmp/..", None),
+            ("/tmp/one\r\n/tmp/two", None),
+        ] {
+            let mut emulator = Emulator::try_new()?;
+            emulator.feed(text.as_bytes());
+            emulator.select_all()?;
+            assert_eq!(emulator.selected_file_path()?.as_deref(), path, "{text:?}");
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_selected_file_path_keeps_explicit_trailing_space() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        let path = "/tmp/report.txt ";
+        emulator.feed(path.as_bytes());
+
+        emulator.start_selection(0, 0, false)?;
+        emulator.extend_selection(15, 0)?;
+        assert_eq!(emulator.selected_file_path()?.as_deref(), Some(path));
+        Ok(())
+    }
+
+    #[test]
+    fn selecting_a_word_inside_an_absolute_path_keeps_the_path() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        emulator.feed(b"Saved to /tmp/build/report.txt");
+
+        for column in [9, 10, 13, 20, 28] {
+            emulator.start_selection(column, 0, true)?;
+            assert_eq!(
+                emulator.selected_file_path()?.as_deref(),
+                Some("/tmp/build/report.txt"),
+            );
+        }
+
+        emulator.start_selection(1, 0, true)?;
+        assert_eq!(emulator.copy_selection()?.as_deref(), Some("Saved"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn stationary_selection_events_keep_the_whole_word() -> Result<()> {
+        let mut emulator = Emulator::try_new()?;
+        emulator.feed(b"/tmp/build/report.txt");
+
+        emulator.start_selection(0, 0, true)?;
+        assert!(!emulator.extend_selection(0, 0)?);
+        assert_eq!(
+            emulator.selected_file_path()?.as_deref(),
+            Some("/tmp/build/report.txt"),
+        );
+
+        assert!(emulator.extend_selection(3, 0)?);
+        assert_eq!(emulator.copy_selection()?.as_deref(), Some("/tmp"));
+
+        Ok(())
+    }
+}
