@@ -342,3 +342,260 @@ impl Screen {
         text
     }
 }
+
+#[derive(Clone, Copy)]
+struct Paint {
+    fg: u32,
+    bg: u32,
+    cursor_fallback: u32,
+    bold: bool,
+    italic: bool,
+    invisible: bool,
+    decoration: Option<Decoration>,
+}
+
+impl Paint {
+    const fn select(&mut self, colors: &theme::TerminalColors) {
+        self.fg = colors.selection_foreground;
+        self.bg = colors.selection_background;
+        self.cursor_fallback = self.fg;
+    }
+}
+
+// Style IDs are local to a page. Keep two styles for alternating highlights
+// and discard them at the end of the row.
+#[derive(Default)]
+struct RowStyles<'palette> {
+    palette: Option<&'palette mut TextPalette>,
+    recent: [Option<(style::Id, Paint)>; 2],
+    next: usize,
+}
+
+impl RowStyles<'_> {
+    fn paint(
+        &mut self,
+        id: Option<style::Id>,
+        cell: &CellIteration<'_>,
+        colors: &Colors,
+    ) -> Result<Paint> {
+        if let Some((_, paint)) = self
+            .recent
+            .iter()
+            .flatten()
+            .find(|(key, _)| Some(*key) == id)
+        {
+            return Ok(*paint);
+        }
+
+        let style = cell.style()?;
+        let mut fg =
+            resolve(style.fg_color, &colors.palette).unwrap_or_else(|| rgb(colors.foreground));
+        let mut bg = rgb(cell.bg_color()?.unwrap_or(colors.background));
+        if style.inverse {
+            mem::swap(&mut fg, &mut bg);
+        }
+
+        let mut cursor_fallback = fg;
+        if let Some(palette) = &mut self.palette {
+            let source = if style.inverse {
+                style.bg_color
+            } else {
+                style.fg_color
+            };
+            if !matches!(source, StyleColor::None) && !style.invisible {
+                fg = palette.match_text(fg, bg);
+            }
+        }
+
+        if style.faint {
+            fg = theme::faint(fg, bg);
+            cursor_fallback = theme::faint(cursor_fallback, bg);
+        }
+        let paint = Paint {
+            fg,
+            bg,
+            cursor_fallback,
+            bold: style.bold,
+            italic: style.italic,
+            invisible: style.invisible,
+            decoration: Decoration::from_style(style, &colors.palette),
+        };
+        if let Some(key) = id {
+            self.recent[self.next] = Some((key, paint));
+            self.next = 1 - self.next;
+        }
+
+        Ok(paint)
+    }
+}
+
+struct RowFill {
+    columns: u16,
+    background: u32,
+    covered: u16,
+    first: u32,
+    edge: u32,
+}
+
+impl RowFill {
+    const fn new(columns: u16, background: u32) -> Self {
+        Self {
+            columns,
+            background,
+            covered: 0,
+            first: background,
+            edge: background,
+        }
+    }
+
+    const fn record(&mut self, at: u16, width: u16, color: u32) {
+        if at == 0 {
+            self.first = color;
+        }
+
+        if at == self.covered && color != self.background && self.first == color {
+            self.covered += width;
+        }
+
+        if at + width == self.columns {
+            self.edge = color;
+        }
+    }
+}
+
+struct RowReader<'screen> {
+    cells: &'screen mut CellIterator,
+    text: String,
+    columns: u16,
+    colors: &'screen Colors,
+    theme: &'screen theme::TerminalColors,
+    palette: Option<&'screen mut TextPalette>,
+}
+
+impl RowReader<'_> {
+    fn read(&mut self, row: &RowIteration<'_>, previous: Option<&Row>) -> Result<Row> {
+        let mut spans = Vec::with_capacity(previous.map_or(0, |row| row.spans.len()));
+        let background = rgb(self.colors.background);
+        let mut fill = RowFill::new(self.columns, background);
+        let mut pending: Option<Span<SmolStrBuilder>> = None;
+
+        let selection = row.selection()?.map(|range| range.start_x..=range.end_x);
+        let mut cells = self.cells.update(row)?;
+        let text = &mut self.text;
+        let mut styles = RowStyles {
+            palette: self.palette.as_deref_mut(),
+            ..RowStyles::default()
+        };
+        let mut x = 0;
+
+        while let Some(cell) = cells.next() {
+            let at = x;
+            x += 1;
+            let raw = cell.raw_cell()?;
+            let wide = raw.wide()?;
+            if matches!(wide, CellWide::SpacerTail | CellWide::SpacerHead) {
+                continue;
+            }
+
+            let selected = selection.as_ref().is_some_and(|range| range.contains(&at));
+            text.clear();
+            let id = match raw.content_tag()? {
+                CellContentTag::Codepoint => {
+                    match raw.codepoint()? {
+                        0 if !selected && !raw.has_styling()? => continue,
+                        0 => {}
+                        code => {
+                            text.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+                        }
+                    }
+                    Some(raw.style_id()?)
+                }
+                CellContentTag::CodepointGrapheme => {
+                    cell.graphemes_utf8(text)?;
+                    Some(raw.style_id()?)
+                }
+                // Erases store the background directly, outside the style.
+                CellContentTag::BgColorPalette | CellContentTag::BgColorRgb => None,
+            };
+
+            let mut paint = styles.paint(id, cell, self.colors)?;
+            let width = if wide == CellWide::Wide { 2 } else { 1 };
+            fill.record(at, width, paint.bg);
+            if selected {
+                paint.select(self.theme);
+            }
+            if paint.invisible || text.starts_with('\u{10eeee}') {
+                text.clear();
+            }
+
+            if text.is_empty() {
+                if paint.bg == background && paint.decoration.is_none() {
+                    continue;
+                }
+
+                text.push(' ');
+            }
+
+            let force_cell_width = width == 1 && text.chars().nth(1).is_none();
+            if force_cell_width
+                && let Some(last) = pending.as_mut()
+                && last.force_cell_width
+                && last.x + last.cells == at
+                && last.decoration == paint.decoration
+                && last.cursor_fallback == paint.cursor_fallback
+                && (last.fg, last.bg, last.bold, last.italic)
+                    == (paint.fg, paint.bg, paint.bold, paint.italic)
+            {
+                last.cells += 1;
+                last.text.push_str(text);
+                continue;
+            }
+
+            let mut span_text = SmolStrBuilder::new();
+            span_text.push_str(text);
+            if let Some(previous) = pending.replace(Span {
+                x: at,
+                cells: width,
+                text: span_text,
+                fg: paint.fg,
+                cursor_fallback: paint.cursor_fallback,
+                bg: paint.bg,
+                bold: paint.bold,
+                italic: paint.italic,
+                decoration: paint.decoration,
+                force_cell_width,
+            }) {
+                spans.push(previous.finish());
+            }
+        }
+
+        if let Some(last) = pending {
+            spans.push(last.finish());
+        }
+
+        if self.theme.auto_contrast {
+            for span in &mut spans {
+                span.apply_contrast();
+            }
+        }
+
+        Ok(Row {
+            spans: spans.into_boxed_slice(),
+            edge_background: fill.edge,
+            solid_background: fill.covered == self.columns,
+            selected: selection.is_some(),
+        })
+    }
+}
+
+fn resolve(color: StyleColor, palette: &[RgbColor; 256]) -> Option<u32> {
+    match color {
+        StyleColor::None => None,
+        StyleColor::Palette(i) => Some(rgb(palette[usize::from(i.0)])),
+        StyleColor::Rgb(color) => Some(rgb(color)),
+    }
+}
+
+const fn rgb(color: RgbColor) -> u32 {
+    u32::from_be_bytes([0, color.r, color.g, color.b])
+}
