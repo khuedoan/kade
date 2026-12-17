@@ -751,3 +751,84 @@ async fn short_or_oversized_desktop_uploads_never_reach_the_host() -> Result<()>
     assert_eq!(upload_entries(workspace.path())?.len(), 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn lean_transfer_cancellation() -> Result<()> {
+    let remote = tempfile::tempdir()?;
+    let publisher = Publisher::start(publisher::Services::new(remote.path().into())).await?;
+    let traces = include_str!("../../../tests/fixtures/transfer-cancellation.tsv");
+    publisher
+        .client(move |client| {
+            for row in traces.lines() {
+                let [size, cut, outcome] = row.split('\t').collect::<Vec<_>>()[..] else {
+                    panic!("Bad cancellation trace {row}");
+                };
+                let data = vec![23; size.parse()?];
+                let expected: bool = outcome.parse()?;
+                let copy = |transfer: Transfer<'_>| -> Result<Option<PathBuf>> {
+                    let (stop, canceled) = oneshot::channel();
+                    let mut stop = Some(stop);
+                    let mut cancel = || {
+                        if let Some(send) = stop.take() {
+                            send.send(()).unwrap_or(());
+                        }
+                    };
+                    if cut == "start" {
+                        cancel();
+                    }
+                    let result = transfer.copy(
+                        |event| {
+                            let CopyEvent::Progress { done, total, .. } = event else {
+                                return;
+                            };
+                            if cut == "first" || (cut == "last" && done == total) {
+                                cancel();
+                            }
+                        },
+                        || {
+                            Ok(async {
+                                canceled.await.unwrap_or(());
+                            })
+                        },
+                    );
+                    if cut == "after" {
+                        cancel();
+                    }
+                    match result {
+                        Ok(mut paths) if expected => Ok(paths.pop()),
+                        Err(FileError::Canceled(_)) if !expected => Ok(None),
+                        result => panic!("Unexpected outcome for {row}: {result:?}"),
+                    }
+                };
+                if let Some(path) = copy(Transfer::Bytes(&[("payload", &data)], &client))? {
+                    assert_eq!(fs::read(path)?, data);
+                }
+                let local = tempfile::tempdir()?;
+                let source = local.path().join("source");
+                fs::write(&source, &data)?;
+                let destination = local.path().join("download");
+                let path = copy(Transfer::Download(
+                    &client,
+                    LocalTargets::new(&[(source.to_str().unwrap(), &destination)]),
+                    CopyOptions::new(false),
+                ))?;
+                assert_eq!(
+                    fs::read_dir(local.path())?.count(),
+                    1 + usize::from(expected)
+                );
+                if let Some(path) = path {
+                    assert_eq!(path, destination);
+                    assert_eq!(fs::read(path)?, data);
+                }
+            }
+            Ok(())
+        })
+        .await??;
+    publisher.close().await?;
+    let complete = traces
+        .lines()
+        .filter(|line| line.ends_with("\ttrue"))
+        .count();
+    assert_eq!(upload_entries(remote.path())?.len(), complete);
+    Ok(())
+}
