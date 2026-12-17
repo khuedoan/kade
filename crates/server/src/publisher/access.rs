@@ -403,3 +403,6 @@ fn update_paired(
         Ok(change(&mut allowed).then_some(allowed))
     })
 }
+
+#[cfg(test)]
+mod tests;
