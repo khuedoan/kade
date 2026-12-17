@@ -178,3 +178,144 @@ async fn lean_transfer_lengths() -> Result<()> {
     serving.await??;
     result?
 }
+
+#[tokio::test]
+async fn download_refuses_oversized_batch_before_payload() -> Result<()> {
+    use anyhow::Context as _;
+
+    let publisher = listen(SecretKey::generate(), RelayMode::Disabled, None).await?;
+    let target = publisher.addr();
+    let server = publisher.clone();
+    let serving = tokio::spawn(async move {
+        let connection = server
+            .accept()
+            .await
+            .context("Expected a peer connection")?
+            .await?;
+        for (path, size) in [
+            (&b"\x40\x06/first"[..], 1),
+            (&b"\x40\x07/second"[..], TransferLimit::File.bytes()),
+        ] {
+            let (mut send, mut recv) = connection.accept_bi().await?;
+            let mut service = [0];
+            recv.read_exact(&mut service).await?;
+            assert_eq!(service, [DOWNLOAD_CHECK_SERVICE]);
+            send.write_all(&[0]).await?;
+            assert_eq!(recv.read_to_end(path.len()).await?, path);
+            send.write_all(&[0]).await?;
+            send.write_all(&size.to_be_bytes()).await?;
+            send.finish()?;
+        }
+        assert!(
+            connection.accept_bi().await.is_err(),
+            "An oversized batch opened a payload stream"
+        );
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let result = task::spawn_blocking(move || -> Result<()> {
+        let pool = ClientPool::with_device(Arc::new(Device::try_new(SecretKey::generate())?));
+        let client = pool.client(&address::ticket(&target)?)?;
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        let mut started = Vec::new();
+        let error = Transfer::Download(
+            &client,
+            LocalTargets::new(&[("/first", &first), ("/second", &second)]),
+            CopyOptions::new(false),
+        )
+        .copy(
+            |event| match event {
+                CopyEvent::Started(index) => started.push(index),
+                _ => panic!("An oversized batch transferred payload or published an entry"),
+            },
+            || Ok(future::pending()),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            FileError::Transfer(TransferError::BatchBytes)
+        ));
+        assert_eq!(started, [1]);
+        assert_eq!(fs::read_dir(directory.path())?.count(), 0);
+        Ok(())
+    })
+    .await;
+
+    publisher.close().await;
+    serving.await??;
+    result?
+}
+
+#[tokio::test]
+async fn canceling_a_later_source_check_stops_before_payload() -> Result<()> {
+    use anyhow::Context as _;
+
+    let publisher = listen(SecretKey::generate(), RelayMode::Disabled, None).await?;
+    let target = publisher.addr();
+    let server = publisher.clone();
+    let (stop, canceled) = oneshot::channel();
+    let (stopped, confirmed) = oneshot::channel();
+    let serving = tokio::spawn(async move {
+        let connection = server
+            .accept()
+            .await
+            .context("Expected a peer connection")?
+            .await?;
+
+        let request = async |path: &[u8]| {
+            let (mut send, mut recv) = connection.accept_bi().await?;
+            let mut service = [0];
+            recv.read_exact(&mut service).await?;
+            assert_eq!(service, [DOWNLOAD_CHECK_SERVICE]);
+            send.write_all(&[0]).await?;
+            assert_eq!(recv.read_to_end(path.len()).await?, path);
+            Ok::<_, anyhow::Error>(send)
+        };
+
+        let mut first = request(b"\x40\x06/first").await?;
+        first.write_all(&[0; 9]).await?;
+        first.finish()?;
+
+        let second = request(b"\x40\x07/second").await?;
+        stop.send(()).expect("Client waits for the second source");
+        assert!(second.stopped().await?.is_some());
+        stopped.send(()).expect("Client waits for the stop");
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let result = task::spawn_blocking(move || -> Result<()> {
+        let pool = ClientPool::with_device(Arc::new(Device::try_new(SecretKey::generate())?));
+        let client = pool.client(&address::ticket(&target)?)?;
+        let directory = tempfile::tempdir()?;
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        let mut started = Vec::new();
+        let error = Transfer::Download(
+            &client,
+            LocalTargets::new(&[("/first", &first), ("/second", &second)]),
+            CopyOptions::new(false),
+        )
+        .copy(
+            |event| {
+                let CopyEvent::Started(index) = event else {
+                    panic!("The canceled copy sent payload or published an entry");
+                };
+                started.push(index);
+            },
+            || Ok(async { canceled.await.expect("Cancellation request") }),
+        )
+        .unwrap_err();
+        assert!(matches!(error, FileError::Canceled("Download")), "{error}");
+        assert_eq!(started, [1]);
+        assert_eq!(fs::read_dir(directory.path())?.count(), 0);
+        confirmed.blocking_recv()?;
+        Ok(())
+    });
+
+    let result = time::timeout(Duration::from_secs(5), result).await;
+    publisher.close().await;
+    result???;
+    serving.await?
+}
