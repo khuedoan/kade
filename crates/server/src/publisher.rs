@@ -12,6 +12,8 @@ mod public_identity;
 mod reverse;
 mod shared;
 mod store;
+#[cfg(test)]
+mod tests;
 mod workspace;
 
 use access::Access;
