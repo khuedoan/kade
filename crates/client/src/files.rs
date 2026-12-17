@@ -10,6 +10,8 @@ mod native;
 pub use native::{
     CopyEvent, CopyOptions, FileCopyMode, LocalTargets, RemoteTarget, Transfer, TreeCopyMode,
 };
+#[cfg(test)]
+mod tests;
 
 use crate::connection::{Client, PeerId};
 mod error;
