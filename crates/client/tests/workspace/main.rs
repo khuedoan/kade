@@ -1,5 +1,7 @@
 //! A client without a window uses the same admission and confirmation rules.
 
+mod catalog;
+
 use kade_client::host::HostSnapshot;
 use kade_client::session::structure::{
     LaunchDirectory, LaunchTarget, Rejection, Reply, Resolution, StructureRequest, Submission,
