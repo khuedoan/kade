@@ -84,3 +84,64 @@ pub fn directory_detail<'a>(title: &str, directory: Option<&'a str>) -> Option<&
             .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(' '))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{directory_detail, distinguish_titles};
+
+    #[test]
+    fn duplicate_titles_skip_literal_numbers_without_reordering_rows() {
+        let titles = ["Build", "1 · Build", "Build", "3 · Build", "Other"];
+        let visible = distinguish_titles(titles.map(|name| (name, None)));
+        assert_eq!(
+            visible,
+            ["2 · Build", "1 · Build", "4 · Build", "3 · Build", "Other"]
+        );
+    }
+
+    #[test]
+    fn equivalent_unicode_titles_keep_their_original_spelling() {
+        let composed = "Café";
+        let decomposed = "Cafe\u{301}";
+        let literal = "1 · Café";
+        let visible = distinguish_titles([composed, decomposed, literal].map(|name| (name, None)));
+        assert_eq!(visible[0], "2 · Café");
+        assert_eq!(visible[1], "3 · Cafe\u{301}");
+        assert_eq!(visible[2], literal);
+    }
+
+    #[test]
+    fn qualified_activity_titles_leave_literal_titles_available() {
+        let visible = distinguish_titles([
+            ("Deploy", Some("West")),
+            ("West · Deploy", Some("Literal")),
+            ("Deploy", Some("West")),
+            ("1 · West · Deploy", None),
+            ("Deploy", Some("East")),
+        ]);
+        assert_eq!(
+            visible,
+            [
+                "2 · West · Deploy",
+                "West · Deploy",
+                "3 · West · Deploy",
+                "1 · West · Deploy",
+                "3 · East · Deploy"
+            ],
+        );
+    }
+
+    #[test]
+    fn shell_titles_show_the_working_directory_once() {
+        let path = Some("~/Projects/atlas");
+
+        assert_eq!(
+            directory_detail("user@server: ~/Projects/atlas", path),
+            None
+        );
+        assert_eq!(directory_detail("~/Projects/atlas", path), None);
+
+        assert_eq!(directory_detail("nvim", path), path);
+        assert_eq!(directory_detail("app/tmp", Some("/tmp")), Some("/tmp"));
+    }
+}
