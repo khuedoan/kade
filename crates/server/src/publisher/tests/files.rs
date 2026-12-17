@@ -613,3 +613,141 @@ async fn copy_reads_the_admitted_prefix_of_a_growing_log_and_rejects_a_short_rea
     publisher.close().await?;
     result?
 }
+
+fn copy_live_log(source: &Path, transfer: Transfer<'_>) -> Result<()> {
+    let data = vec![19; 8 * 1024 * 1024];
+    fs::write(source, &data)?;
+    executable(source)?;
+    let mut edited = false;
+    let paths = transfer.copy(
+        |event| {
+            if let CopyEvent::Progress { done, total, .. } = event
+                && !edited
+                && done > 0
+                && done < total
+            {
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(source)
+                    .unwrap()
+                    .write_all(b"next entry")
+                    .unwrap();
+                edited = true;
+            }
+        },
+        || Ok(future::pending()),
+    )?;
+    assert!(edited);
+    let [saved]: [PathBuf; 1] = paths.try_into().unwrap();
+    assert_eq!(fs::metadata(&saved)?.len(), data.len() as u64);
+    assert_eq!(fs::read(&saved)?, data);
+    check_private_data(&saved)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_file_upload_reads_only_the_measured_log() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let publisher = Publisher::start(publisher::Services::new(root.path().into())).await?;
+    let result = publisher
+        .client(move |client| {
+            let local = tempfile::tempdir()?;
+            let source = local.path().join("live.log");
+            let items = [(source.as_path(), RemoteTarget::Private(&client))];
+            copy_live_log(&source, Transfer::Upload(&items, CopyOptions::new(false)))
+        })
+        .await;
+    publisher.close().await?;
+    result?
+}
+
+#[tokio::test]
+async fn desktop_file_download_reads_only_the_measured_log() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let publisher = Publisher::start(publisher::Services::new(root.path().into())).await?;
+    let result = publisher
+        .client(move |client| {
+            let local = tempfile::tempdir()?;
+            let source = root.path().join("live.log");
+            let dest = local.path().join("saved");
+            let items = [(source.to_str().unwrap(), dest.as_path())];
+            copy_live_log(
+                &source,
+                Transfer::Download(&client, LocalTargets::new(&items), CopyOptions::new(false)),
+            )
+        })
+        .await;
+    publisher.close().await?;
+    result?
+}
+
+#[tokio::test]
+async fn desktop_file_relay_reads_only_the_measured_log() -> Result<()> {
+    let origin = tempfile::tempdir()?;
+    let destination = tempfile::tempdir()?;
+    let first = Publisher::start(publisher::Services::new(origin.path().into())).await?;
+    let second = Publisher::start(publisher::Services::new(destination.path().into())).await?;
+    let address = second.host.addr();
+    let key = second.key.clone();
+    let result = first
+        .client(move |client| {
+            let peer = super::client_with_key(&address, key)?;
+            let source = origin.path().join("live.log");
+            let items = [(source.to_str().unwrap(), RemoteTarget::Private(&peer))];
+            copy_live_log(
+                &source,
+                Transfer::Relay(&client, &items, CopyOptions::new(false)),
+            )
+        })
+        .await;
+    first.close().await?;
+    second.close().await?;
+    result?
+}
+
+#[tokio::test]
+async fn short_or_oversized_desktop_uploads_never_reach_the_host() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let local = tempfile::tempdir()?;
+    let publisher = Publisher::start(publisher::Services::new(workspace.path().into())).await?;
+
+    let result = publisher
+        .client(move |client| {
+            let source = local.path().join("changing");
+            let edit = fs::File::create(&source)?;
+            let batch = [(source.as_path(), RemoteTarget::Private(&client))];
+            let size = 256 * 1024;
+            edit.set_len(size)?;
+            let mut changed = false;
+            let error = Transfer::Upload(&batch, CopyOptions::new(false))
+                .copy(
+                    |event| {
+                        if !changed && matches!(event, CopyEvent::Progress { .. }) {
+                            edit.set_len(size - 1).unwrap();
+                            changed = true;
+                        }
+                    },
+                    || Ok(future::pending()),
+                )
+                .unwrap_err();
+            assert!(changed);
+            assert!(
+                matches!(error, FileError::Transport(TransportError::SourceChanged)),
+                "{error}"
+            );
+            edit.set_len(TransferLimit::File.bytes() + 1)?;
+            let error = Transfer::Upload(&batch, CopyOptions::new(false))
+                .copy(|_| {}, || Ok(future::pending()))
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                FileError::Transfer(TransferError::Size(TransferLimit::File))
+            ));
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+    publisher.close().await?;
+    result??;
+    assert_eq!(upload_entries(workspace.path())?.len(), 0);
+    Ok(())
+}
