@@ -515,3 +515,101 @@ async fn relay_a_directory_to_an_independent_host_and_download_it_without_overwr
     b.close().await?;
     result?
 }
+
+#[tokio::test]
+async fn large_sparse_files_start_streaming_and_cancel_in_both_directions() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    kade_paths::private_directory(&workspace)?;
+    let source = root.path().join("release.tar");
+    let size = 600 * 1024 * 1024;
+    fs::File::create(&source)?.set_len(size)?;
+    let local = root.path().join("download");
+    let publisher = Publisher::start(publisher::Services::new(workspace.clone())).await?;
+    let result = publisher
+        .client(move |client| {
+            let upload = [(source.as_path(), RemoteTarget::Private(&client))];
+            let download = [(source.to_str().unwrap(), local.as_path())];
+            let options = CopyOptions::new(false);
+
+            for (transfer, operation) in [
+                (Transfer::Upload(&upload, options), "Upload"),
+                (
+                    Transfer::Download(&client, LocalTargets::new(&download), options),
+                    "Download",
+                ),
+            ] {
+                let (stop, canceled) = oneshot::channel();
+                let mut stop = Some(stop);
+                let error = transfer
+                    .copy(
+                        |event| {
+                            if let CopyEvent::Progress { done, total, .. } = event
+                                && let Some(stop) = stop.take()
+                            {
+                                assert_eq!(total, size);
+                                assert!(done > 0 && done < total);
+                                stop.send(()).unwrap();
+                            }
+                        },
+                        || Ok(async { canceled.await.unwrap() }),
+                    )
+                    .unwrap_err();
+                assert!(matches!(error, FileError::Canceled(kind) if kind == operation));
+                assert!(stop.is_none());
+                assert!(!local.exists());
+            }
+            Ok(())
+        })
+        .await;
+    publisher.close().await?;
+    result??;
+    assert_eq!(upload_entries(&workspace)?.len(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn copy_reads_the_admitted_prefix_of_a_growing_log_and_rejects_a_short_read() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    fs::set_permissions(workspace.path(), fs::Permissions::from_mode(0o700))?;
+    let local = tempfile::tempdir()?;
+    let publisher = Publisher::start(publisher::Services::new(workspace.path().into())).await?;
+    let result = publisher
+        .client(move |client| {
+            let source = local.path().join("output.log");
+            let data = vec![5; 256 * 1024];
+            let copy = |length| {
+                let mut changed = false;
+                let target = RemoteTarget::PrivateCopy(&client, CopyKey([1; 32]));
+                let result =
+                    Transfer::Upload(&[(source.as_path(), target)], CopyOptions::new(false)).copy(
+                        |event| {
+                            if !changed && matches!(event, CopyEvent::Progress { .. }) {
+                                fs::File::options()
+                                    .write(true)
+                                    .open(&source)
+                                    .unwrap()
+                                    .set_len(length)
+                                    .unwrap();
+                                changed = true;
+                            }
+                        },
+                        || Ok(future::pending()),
+                    );
+                assert!(changed, "{result:?}");
+                result
+            };
+            fs::write(&source, &data)?;
+            assert!(matches!(
+                copy(data.len() as u64 - 1),
+                Err(FileError::Transport(TransportError::SourceChanged))
+            ));
+            fs::write(&source, &data)?;
+            let paths = copy(data.len() as u64 + 1)?;
+            assert_eq!(fs::read(&paths[0])?, data);
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+    publisher.close().await?;
+    result?
+}
