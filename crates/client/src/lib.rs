@@ -12,6 +12,7 @@ mod pane;
 pub mod session;
 mod stream;
 pub mod terminal;
+pub mod update;
 pub mod workspace;
 
 pub use error::{Error, Result};
