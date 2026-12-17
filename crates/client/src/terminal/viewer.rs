@@ -342,3 +342,6 @@ impl<F: Fn(Event) -> bool> Reader<'_, F> {
         Err(error.into())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -97,3 +97,87 @@ impl TerminalView {
         input
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_progress_survives_a_full_keyboard_queue() {
+        use crate::terminal::viewer::{self, INPUT_CAPACITY};
+        use std::mem;
+
+        let (mut input, driver) = viewer::channel(crate::test_pane(1));
+        for _ in 0..INPUT_CAPACITY {
+            input.try_send(Input::UserBytes(vec![b'a'])).unwrap();
+        }
+        input.apply(1, Event::Resumed, |_| Ok::<_, ()>(())).unwrap();
+        for _ in 0..2 * REPORT_INTERVAL {
+            input
+                .apply(1, Event::Released, |_| Ok::<_, ()>(()))
+                .unwrap();
+        }
+        let viewport = mem::take(&mut driver.pane.pending.lock().unwrap().viewport);
+        let mut delivered = Vec::new();
+        driver
+            .inputs
+            .messages
+            .try_recv()
+            .unwrap()
+            .deliver(1, viewport, |message| {
+                delivered.push(message);
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            matches!(delivered.as_slice(), [Input::Progress(count), Input::UserBytes(_)] if *count == 2 * REPORT_INTERVAL)
+        );
+    }
+
+    #[test]
+    fn failed_render_cannot_open_input_or_advance_the_screen() {
+        use crate::terminal::viewer;
+        let (mut input, driver) = viewer::channel(crate::test_pane(1));
+        let failed = input.apply(
+            1,
+            Event::Snapshot(SnapshotMarker::ReplayReady, vec![]),
+            |_| Err::<(), _>("decode"),
+        );
+        assert!(matches!(failed, Err(ApplyError::Render("decode"))));
+        assert_eq!(input.view.applied, None);
+        assert!(driver.inputs.ready.try_recv().is_err());
+        assert!(driver.inputs.messages.try_recv().is_err());
+
+        input.apply(1, Event::Resumed, |_| Ok::<_, ()>(())).unwrap();
+        assert_eq!(driver.inputs.ready.try_recv(), Ok(()));
+        let failed = input.apply(1, Event::Output(vec![42]), |_| Err::<(), _>("lost"));
+        assert!(failed.is_err());
+        assert_eq!(input.view.applied, Some(0));
+    }
+
+    #[test]
+    fn report_only_live_updates_from_this_screen() {
+        let mut view = TerminalView::default();
+        assert_eq!(view.applied(&Event::Replay(vec![1])), None);
+        for start in [
+            Event::Snapshot(SnapshotMarker::Screen, vec![]),
+            Event::Resumed,
+            Event::Snapshot(SnapshotMarker::ReplayReady, vec![]),
+        ] {
+            assert_eq!(view.applied(&start), Some(Report::Ready));
+            assert_eq!(
+                view.applied(&Event::Snapshot(SnapshotMarker::History, vec![])),
+                None
+            );
+            for _ in 1..REPORT_INTERVAL {
+                assert_eq!(view.applied(&Event::Output(vec![1])), None);
+            }
+            assert_eq!(
+                view.applied(&Event::Released),
+                Some(Report::Advance(REPORT_INTERVAL))
+            );
+            assert_eq!(view.applied(&Event::Reset), None);
+            assert_eq!(view.applied(&Event::Released), None);
+        }
+    }
+}
