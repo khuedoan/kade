@@ -165,3 +165,184 @@ pub(in crate::publisher) fn recover(workspace: &Path, grants: &WriteGrants, iden
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{StageOrigin, Staging, WriteGrants, recover, unix};
+    use crate::publisher::files::named::WriteGrant;
+    use anyhow::Result;
+    use kade_transport::iroh::SecretKey;
+    use std::fs;
+    use std::io::Write as _;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_canceled_upload_retires_its_record_after_the_last_stage() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let workspace = root.join("workspace");
+        kade_paths::private_directory(&workspace)?;
+        let target = root.join("target");
+        fs::create_dir(&target)?;
+        let grants = WriteGrants::open([WriteGrant::Directory(target.clone())])?;
+        let grant = grants.select(&target)?;
+        let key = SecretKey::generate();
+        let batch = Staging::begin(
+            &workspace,
+            grant.parent(&target)?,
+            Some(grant.folder(&target)),
+            key.clone(),
+        )?;
+        let batch = Arc::new(batch);
+        let names = batch.allocate().await?;
+        let payloads = batch.payloads(2).await?;
+        let first = payloads.item(0).await?;
+        let extracting = payloads.item(1).await?;
+        first.payload()?.write_all(b"complete")?;
+        extracting.payload()?.write_all(b"partial")?;
+        let path = target.join(extracting.name());
+        let record = fs::read_dir(&workspace)?.next().unwrap()?.path();
+
+        drop(names);
+        drop(first);
+        drop(payloads);
+        recover(&workspace, &grants, &key);
+        assert!(record.is_file());
+        assert!(path.is_dir());
+
+        drop(extracting);
+        assert!(!path.try_exists()?);
+        assert!(!record.try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn restart_keeps_the_record_until_the_original_stage_can_be_removed() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let workspace = root.join("workspace");
+        kade_paths::private_directory(&workspace)?;
+        let target = root.join("grant/build/output");
+        fs::create_dir_all(&target)?;
+        let grants = WriteGrants::open([WriteGrant::Tree(root.join("grant"))])?;
+        let grant = grants.select(&target)?;
+        let key = SecretKey::generate();
+        let batch = Staging::begin(
+            &workspace,
+            grant.parent(&target)?,
+            Some(grant.folder(&target)),
+            key.clone(),
+        )?;
+        let stage = batch.create()?;
+        let path = target.join(stage.name());
+        stage.payload()?.write_all(b"partial")?;
+        drop(batch);
+        let record = fs::read_dir(&workspace)?.next().unwrap()?.path();
+        let expired = WriteGrants::default();
+        recover(&workspace, &expired, &key);
+        assert!(record.is_file());
+        assert_eq!(fs::read(path.join("payload"))?, b"partial");
+
+        let moved = root.join("moved");
+        fs::rename(&path, &moved)?;
+        drop(stage);
+        fs::rename(&moved, &path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        recover(&workspace, &expired, &key);
+        assert!(record.is_file());
+        assert!(path.is_dir());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+
+        let marker = path.join(".kade-copy-owner");
+        fs::rename(&marker, &moved)?;
+        for size in [64, 0, 63, 65] {
+            fs::write(&marker, vec![0; size])?;
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600))?;
+            recover(&workspace, &expired, &key);
+            assert!(record.is_file(), "lost record with {size}-byte marker");
+            assert_eq!(fs::read(path.join("payload"))?, b"partial");
+        }
+        fs::remove_file(&marker)?;
+        symlink(&moved, &marker)?;
+        recover(&workspace, &expired, &key);
+        assert!(record.is_file());
+        assert!(marker.is_symlink());
+        fs::rename(&moved, &marker)?;
+
+        fs::rename(&record, &moved)?;
+        fs::copy(&moved, &record)?;
+        recover(&workspace, &grants, &key);
+        assert!(record.is_file());
+        assert!(path.is_dir());
+        fs::rename(&moved, &record)?;
+        let unrelated = target.join(".kade-copy-0123456789abcdef");
+        fs::write(&unrelated, b"keep")?;
+        recover(&workspace, &expired, &key);
+        assert_eq!(fs::read(unrelated)?, b"keep");
+        assert!(!path.exists());
+        assert!(!record.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_requires_an_idle_stage_with_the_original_owner_and_folder() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let target = root.join("target");
+        let unrelated = root.join("unrelated");
+        fs::create_dir(&target)?;
+        fs::create_dir(&unrelated)?;
+        let directory = Arc::new(unix::open_workspace(&target)?);
+        let other = unix::open_workspace(&unrelated)?;
+        let owner = SecretKey::generate();
+        let origin = StageOrigin(&owner);
+        let stage = Staging::begin(&root, Arc::clone(&directory), None, owner.clone())?.create()?;
+        let name = stage.name().to_owned();
+        let path = target.join(&name);
+        stage.payload()?.write_all(b"pending upload")?;
+        let locked = path.join("locked");
+        fs::create_dir(&locked)?;
+        fs::write(locked.join("entry"), b"tree member")?;
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o000))?;
+        let explicit = target.join("existing");
+        fs::write(&explicit, b"keep bytes")?;
+        fs::set_permissions(&explicit, fs::Permissions::from_mode(0o640))?;
+        symlink(&explicit, path.join("outside"))?;
+
+        origin.recover(&directory);
+        assert_eq!(fs::read(path.join("payload"))?, b"pending upload");
+
+        let moved = unrelated.join(&name);
+        fs::rename(&path, &moved)?;
+        drop(stage);
+        origin.recover(&other);
+        assert!(moved.is_dir());
+
+        fs::create_dir(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700))?;
+        fs::copy(
+            moved.join(".kade-copy-owner"),
+            path.join(".kade-copy-owner"),
+        )?;
+        fs::write(path.join("user-file"), b"keep this too")?;
+        origin.recover(&directory);
+        assert_eq!(fs::read(path.join("user-file"))?, b"keep this too");
+
+        fs::rename(&path, unrelated.join("user-directory"))?;
+        symlink(&moved, &path)?;
+        origin.recover(&directory);
+        assert!(path.symlink_metadata()?.is_symlink());
+        assert!(moved.is_dir());
+
+        fs::remove_file(&path)?;
+        fs::rename(moved, &path)?;
+        StageOrigin(&SecretKey::generate()).recover(&directory);
+        assert!(path.is_dir());
+        origin.recover(&directory);
+        assert!(!path.exists());
+        assert_eq!(fs::read(&explicit)?, b"keep bytes");
+        assert_eq!(explicit.metadata()?.permissions().mode() & 0o777, 0o640);
+        Ok(())
+    }
+}
