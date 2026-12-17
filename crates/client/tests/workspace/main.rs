@@ -5,6 +5,7 @@ mod close;
 mod control;
 mod focus;
 mod services;
+mod undo;
 
 use kade_client::host::HostSnapshot;
 use kade_client::session::structure::{
