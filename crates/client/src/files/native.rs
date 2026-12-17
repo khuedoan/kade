@@ -233,6 +233,236 @@ pub enum CopyEvent<'a> {
     Saved(&'a Path),
 }
 
+impl Transfer<'_> {
+    /// Stage and check the whole batch before publication.
+    ///
+    /// # Errors
+    /// Rejects unsafe paths, conflicting destinations, cancellation and failed transfers.
+    pub fn copy<C: Future<Output = ()>>(
+        self,
+        observe: impl FnMut(CopyEvent<'_>),
+        cancel: impl FnOnce() -> io::Result<C>,
+    ) -> Result<Vec<PathBuf>> {
+        let count = match self {
+            Self::Upload(items, _) => items.len(),
+            Self::Relay(_, items, _) => items.len(),
+            Self::Download(_, items, _) | Self::Block(_, _, items, _) => items.items.len(),
+            Self::Bytes(items, _) => items.len(),
+        };
+        if !(1..=super::MAX_BATCH_ITEMS).contains(&count) {
+            return Err(Error::BatchSize);
+        }
+
+        let mut batch = Vec::with_capacity(count);
+        let options = match self {
+            Self::Upload(items, options) => {
+                batch.extend(items.iter().map(|&(path, to)| Item::Upload(path, to)));
+                options
+            }
+            Self::Relay(client, items, options) => {
+                batch.extend(
+                    items
+                        .iter()
+                        .map(|&(from, to)| Item::Relay(MachineFile::literal(client, from), to)),
+                );
+                options
+            }
+            Self::Download(client, targets, options) => {
+                batch.extend(targets.items.iter().map(|&(from, path)| {
+                    Item::Download(
+                        Source::Machine(MachineFile::literal(client, from)),
+                        path,
+                        targets.access,
+                    )
+                }));
+                options
+            }
+            Self::Block(host, block, targets, mode) => {
+                batch.extend(targets.items.iter().map(|&(from, path)| {
+                    Item::Download(Source::Block(host, block, from), path, targets.access)
+                }));
+                CopyOptions::Files(mode, CopyPermissions::Private)
+            }
+            Self::Bytes(items, client) => {
+                batch.extend(
+                    items
+                        .iter()
+                        .map(|&(name, bytes)| Item::Bytes(name, bytes, client)),
+                );
+                CopyOptions::Files(FileCopyMode::New, CopyPermissions::Private)
+            }
+        };
+        Item::copy(&batch, options, observe, cancel)
+    }
+}
+
+impl Item<'_> {
+    fn copy<C: Future<Output = ()>>(
+        batch: &[Self],
+        options: CopyOptions,
+        mut observe: impl FnMut(CopyEvent<'_>),
+        cancel: impl FnOnce() -> io::Result<C>,
+    ) -> Result<Vec<PathBuf>> {
+        let items = batch.len();
+        for (index, entry) in batch.iter().enumerate() {
+            if let Err(error) = entry.check(options) {
+                observe(CopyEvent::Started(index));
+                return Err(error);
+            }
+        }
+
+        let client = batch.iter().find_map(|entry| match entry {
+            Self::Upload(_, to) | Self::Relay(_, to) => Some(to.client()),
+            Self::Bytes(_, _, to) => Some(*to),
+            Self::Download(Source::Machine(from), ..) => Some(from.client),
+            Self::Download(Source::Block(host, ..), ..) => host.remote_client().map(AsRef::as_ref),
+        });
+        let local;
+        let runtime = if let Some(client) = client {
+            client.device().runtime()
+        } else {
+            local = Builder::new_current_thread().enable_all().build()?;
+            &local
+        };
+        let canceled = {
+            let _guard = runtime.enter();
+            cancel()?
+        };
+        let mut events = Events {
+            items,
+            observe: &mut observe,
+        };
+        let paths = if let Self::Download(_, first, access) = batch[0] {
+            let batch = Downloads::try_new(first, access, batch)?;
+            runtime.block_on(batch.copy(options, &mut events, canceled))?
+        } else {
+            let batch = upload::Batch::try_new(batch, options.mode())?;
+            runtime.block_on(batch.copy(
+                options.recursive(),
+                options.attributes(),
+                &mut events,
+                canceled,
+            ))?
+        };
+        for path in &paths {
+            observe(CopyEvent::Saved(path));
+        }
+        Ok(paths)
+    }
+
+    fn check(self, options: CopyOptions) -> Result<()> {
+        if options.attributes() != CopyAttributes::default()
+            && matches!(
+                self,
+                Self::Bytes(..)
+                    | Self::Upload(_, RemoteTarget::Private(_))
+                    | Self::Relay(_, RemoteTarget::Private(_))
+                    | Self::Download(Source::Block(..), ..)
+            )
+        {
+            return Err(if options.attributes().links == CopyLinks::AllowExternal {
+                Error::ExternalLinks
+            } else {
+                Error::PreserveMode
+            });
+        }
+        match self {
+            Self::Upload(_, RemoteTarget::Named { path, .. })
+            | Self::Relay(_, RemoteTarget::Named { path, .. }) => {
+                CopyPath::parse(path)?;
+            }
+            Self::Download(..)
+            | Self::Upload(_, RemoteTarget::PrivateCopy(..))
+            | Self::Relay(_, RemoteTarget::PrivateCopy(..)) => (),
+            _ if options.mode() == WriteMode::ReplaceFile => return Err(Error::Replace),
+            _ => (),
+        }
+
+        match self {
+            Self::Upload(path, _) => {
+                entry_name(path)?;
+            }
+            Self::Bytes(name, bytes, _) => {
+                CopyName::parse(name)?;
+                TransferLimit::Clipboard.validate(bytes.len() as u64)?;
+            }
+            Self::Download(origin, ..) => match origin {
+                Source::Block(_, _, source) => {
+                    relative_path(source).ok_or(Error::BlockPath)?;
+                }
+                Source::Machine(from) => {
+                    CopyPath::parse(from.path.trim_end_matches('/'))?;
+                }
+            },
+            Self::Relay(from, _) => {
+                CopyPath::parse(from.path.trim_end_matches('/'))?;
+                CopyName::from_source_path(from.path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<'a> RemoteTarget<'a> {
+    const fn client(self) -> &'a Client {
+        match self {
+            Self::Private(client) | Self::PrivateCopy(client, _) | Self::Named { client, .. } => {
+                client
+            }
+        }
+    }
+}
+
+struct Events<'a, F> {
+    items: usize,
+    observe: &'a mut F,
+}
+
+impl<F: FnMut(CopyEvent<'_>)> Events<'_, F> {
+    fn start(&mut self, index: usize) {
+        (self.observe)(CopyEvent::Started(index));
+    }
+
+    fn progress(&mut self, index: usize) -> impl FnMut(u64, u64) + '_ {
+        move |done, total| {
+            (self.observe)(CopyEvent::Progress {
+                index,
+                items: self.items,
+                done,
+                total,
+            });
+        }
+    }
+}
+
+#[expect(
+    clippy::future_not_send,
+    reason = "The synchronous copy caller owns the progress and cancel callbacks"
+)]
+async fn check_batch<T, C, F>(
+    items: &[T],
+    operation: &'static str,
+    events: &mut Events<'_, impl FnMut(CopyEvent<'_>)>,
+    mut canceled: Pin<&mut C>,
+    mut check: impl FnMut(&T) -> F,
+) -> Result<CopyBudget>
+where
+    C: Future<Output = ()>,
+    F: Future<Output = Result<u64>>,
+{
+    let mut budget = CopyBudget::default();
+    for (index, item) in items.iter().enumerate() {
+        let checked = super::stage(operation, canceled.as_mut(), check(item))
+            .await
+            .and_then(|size| budget.reserve(size).map_err(Error::from));
+        if let Err(error) = checked {
+            events.start(index);
+            return Err(error);
+        }
+    }
+    Ok(budget)
+}
+
 struct DownloadItem<'a> {
     source: Source<'a>,
     path: PathBuf,
