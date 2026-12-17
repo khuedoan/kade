@@ -223,3 +223,115 @@ impl Client {
         Ok(self.blocking_stream(send, recv, deadline))
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn silent_attachment_expires_without_closing_the_host() -> anyhow::Result<()> {
+    use super::ClientPool;
+    use crate::terminal::Opening;
+    use anyhow::{Context as _, Result};
+    use iroh::{RelayMode, SecretKey};
+    use kade_protocol::terminal::{Address, BOUND, TERMINAL_SERVICE};
+    use kade_transport::iroh::{Device, address, listen};
+    use std::io;
+    use tokio::task;
+
+    let host = listen(SecretKey::generate(), RelayMode::Disabled, None).await?;
+    let target = address::ticket(&host.addr())?;
+    let viewer = task::spawn_blocking(move || -> Result<()> {
+        let pool = ClientPool::with_device(Arc::new(Device::try_new(SecretKey::generate())?));
+        let client = pool.client(&target)?;
+        client.device().runtime().block_on(client.connection())?;
+        let attach = |name| {
+            client.open_attachment(
+                &Opening::watch(Address::Lookup, name)?,
+                Duration::from_secs(1),
+            )
+        };
+        let Err(error) = attach("stalled") else {
+            panic!("accepted a terminal without its first record")
+        };
+        assert!(
+            matches!(&error, Error::Io(cause) if cause.kind()==io::ErrorKind::TimedOut),
+            "{error:#}"
+        );
+        let attached = attach("ready")?;
+        assert_eq!(attached.pending.process, Address::decode(&[2; 48])?);
+        Ok(())
+    });
+    time::timeout(Duration::from_secs(10), async {
+        let conn = host.accept().await.context("publisher closed")?.await?;
+        let reply = async |id| {
+            let (mut send, mut recv) = conn.accept_bi().await?;
+            let mut service = [0; 2];
+            recv.read_exact(&mut service).await?;
+            assert_eq!(service, [TERMINAL_SERVICE, BOUND]);
+            let mut reply = vec![0];
+            frame::write_frame(&mut reply, BOUND, &[id; 48])?;
+            if id == 2 {
+                frame::write_frame(&mut reply, b'g', &[])?;
+            }
+            send.write_all(&reply).await?;
+            Ok::<_, anyhow::Error>((send, recv))
+        };
+        let _stalled = reply(1).await?;
+        let _ready = reply(2).await?;
+        viewer.await?
+    })
+    .await??;
+    host.close().await;
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn terminal_halves_keep_the_route_alive_after_the_client_closes() -> anyhow::Result<()> {
+    use super::ClientPool;
+    use anyhow::{Context as _, Result, ensure};
+    use iroh::{RelayMode, SecretKey};
+    use kade_protocol::terminal::TERMINAL_SERVICE;
+    use kade_transport::iroh::{Device, address, listen};
+    use tokio::task;
+
+    let host = listen(SecretKey::generate(), RelayMode::Disabled, None).await?;
+    let target = address::ticket(&host.addr())?;
+    let viewer = task::spawn_blocking(move || -> Result<()> {
+        let device = Arc::new(Device::try_new(SecretKey::generate())?);
+        let alive = Arc::downgrade(&device);
+        let client = ClientPool::with_device(device).client(&target)?;
+        let Stream {
+            mut read,
+            mut write,
+        } = client.open_terminal(Some(Duration::from_secs(3)))?;
+        drop(client);
+        ensure!(alive.strong_count() > 0, "stream lost its device");
+        write.write_all(b"hello")?;
+        write.flush()?;
+        drop(write);
+        ensure!(alive.strong_count() > 0, "reader lost its device");
+        let mut reply = [0; 2];
+        read.read_exact(&mut reply)?;
+        assert_eq!(&reply, b"ok");
+        drop(read);
+        assert!(alive.upgrade().is_none());
+        Ok(())
+    });
+    let serve = async {
+        let connection = host.accept().await.context("publisher closed")?.await?;
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        let mut service = [0];
+        recv.read_exact(&mut service).await?;
+        assert_eq!(service, [TERMINAL_SERVICE]);
+        send.write_all(&[0]).await?;
+        assert_eq!(recv.read_to_end(5).await?, b"hello");
+        send.write_all(b"ok").await?;
+        send.finish()?;
+        Ok::<_, anyhow::Error>(connection)
+    };
+    time::timeout(Duration::from_secs(10), async {
+        tokio::try_join!(serve, async { viewer.await? })
+    })
+    .await??;
+    host.close().await;
+    Ok(())
+}
