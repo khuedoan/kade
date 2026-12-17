@@ -4,6 +4,7 @@ mod catalog;
 mod close;
 mod control;
 mod demand;
+mod dispatch;
 mod focus;
 mod services;
 mod undo;
