@@ -134,3 +134,82 @@ impl Replica<'_> {
             .transpose()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Address, Opening, frame};
+    use crate::{Error, Result};
+    use kade_protocol::ErrorCode;
+    use std::io;
+
+    #[test]
+    fn lookup_and_bound_watch_preserve_a_host_rejection() -> Result<()> {
+        let process = Address::decode(&[1; 48])?;
+        let mut replies = Vec::new();
+        ErrorCode::UnknownTerminal.write(&mut replies, "")?;
+        for address in [Address::Lookup, Address::Bound(process)] {
+            let error = Opening::watch(address, "main")?
+                .confirm(&mut replies.as_slice())
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::Rejected(err) if err.code == ErrorCode::UnknownTerminal)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_bytes_include_the_bound_request() -> Result<()> {
+        use super::BOUND;
+        let process = Address::decode(&[1; 48])?;
+        let opening = Opening::watch(Address::Lookup, "main")?;
+        let mut first = opening.first();
+        let (kind, request) = frame::read_frame(&mut first)?;
+        assert_eq!(first, b"");
+        assert_eq!(kind, BOUND);
+        assert_eq!(request, b"F\0main");
+        let mut reply = Vec::new();
+        frame::write_frame(&mut reply, BOUND, &Address::encode(process))?;
+        frame::write_frame(&mut reply, b'g', &[])?;
+        assert_eq!(opening.confirm(&mut reply.as_slice())?.process, process);
+        Ok(())
+    }
+
+    #[test]
+    fn attachment_deadline_covers_both_replies_then_clears() -> Result<()> {
+        use super::BOUND;
+        use kade_transport::local::UnixStream;
+        use std::time::Duration;
+        let process = Address::decode(&[1; 48])?;
+        for replies in 0..=2 {
+            let (socket, mut host) = UnixStream::pair()?;
+            let probe = socket.try_clone()?;
+            if replies >= 1 {
+                frame::write_frame(&mut host, BOUND, &Address::encode(process))?;
+            }
+            if replies == 2 {
+                frame::write_frame(&mut host, b'g', &[])?;
+            }
+            let result =
+                Opening::watch(Address::Lookup, "main")?.unix(socket, Duration::from_millis(100));
+            if replies == 2 {
+                let attached = result?;
+                assert_eq!(attached.pending.process, process);
+                assert_eq!(probe.read_timeout()?, None);
+                assert_eq!(probe.write_timeout()?, None);
+            } else {
+                let Err(error) = result else {
+                    panic!("accepted an incomplete attachment")
+                };
+                assert!(
+                    matches!(
+                        &error,
+                        Error::Io(cause) if matches!(cause.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+                    ),
+                    "{error:#}"
+                );
+            }
+        }
+        Ok(())
+    }
+}
