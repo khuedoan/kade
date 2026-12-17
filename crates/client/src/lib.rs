@@ -2,14 +2,24 @@
 
 pub mod api;
 pub mod block;
+pub mod connection;
 mod error;
+pub mod host;
 mod link;
 pub mod pairing;
 mod pane;
+pub mod session;
 mod stream;
+pub mod terminal;
+pub mod workspace;
 
 pub use error::{Error, Result};
 pub use kade_protocol::connection::{Connection, Endpoint, Lease};
 pub use link::Link;
 pub use pane::{PaneBinding, PaneId, PaneIds};
 pub use stream::Stream;
+
+#[cfg(test)]
+pub(crate) fn test_pane(number: usize) -> PaneId {
+    PaneIds::new().nth(number - 1).unwrap()
+}

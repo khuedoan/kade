@@ -1,4 +1,5 @@
 use crate::pairing::ssh;
+use crate::session::structure;
 use kade_protocol::api::error::WorkspaceError;
 use kade_protocol::api::validation::CatalogError;
 use kade_protocol::shared::InvalidHost;
@@ -48,6 +49,9 @@ pub enum Error {
     /// The process was replaced or could not shut down after confirmation.
     #[error("The local server changed after the update check")]
     UpdateChanged,
+    /// The workspace rejected an edit before sending it.
+    #[error(transparent)]
+    Layout(#[from] structure::Rejection),
     /// A terminal binding or record is invalid.
     #[error(transparent)]
     Terminal(#[from] TerminalError),
