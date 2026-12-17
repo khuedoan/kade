@@ -6,6 +6,7 @@ mod control;
 mod demand;
 mod dispatch;
 mod focus;
+mod movement;
 mod services;
 mod undo;
 
