@@ -209,3 +209,114 @@ async fn a_batch_supports_preview_and_download_without_overwrite() -> Result<()>
     publisher.close().await?;
     result?
 }
+
+fn copy_live_project(source: &Path, copy: Transfer<'_>) -> Result<PathBuf> {
+    let log = source.join("build.log");
+    let initial = b"compiling\n".repeat(512 * 1024);
+    fs::create_dir_all(source.join(".bin"))?;
+    fs::write(&log, &initial)?;
+    executable(&log)?;
+    let link = source.join(".bin/log");
+    unix::symlink("../../outside", &link)?;
+    copy.copy(|_| {}, || Ok(future::pending())).unwrap_err();
+    fs::remove_file(&link)?;
+    unix::symlink("../build.log", &link)?;
+    let _socket = UnixListener::bind(source.join("agent.sock"))?;
+    let mut edited = false;
+    let paths = copy.copy(
+        |event| {
+            if let CopyEvent::Progress { done, total, .. } = event
+                && !edited
+                && done > 0
+                && done < total
+            {
+                let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+                file.write_all(b"finished\n").unwrap();
+                fs::write(source.join("late"), b"new").unwrap();
+                edited = true;
+            }
+        },
+        || Ok(future::pending()),
+    )?;
+    assert!(edited);
+    let [saved]: [PathBuf; 1] = paths.try_into().unwrap();
+    assert_eq!(
+        fs::read_link(saved.join(".bin/log"))?,
+        Path::new("../build.log")
+    );
+    assert_eq!(fs::read(saved.join(".bin/log"))?, initial);
+    check_private_script(&saved.join("build.log"))?;
+    assert!(!saved.join("agent.sock").try_exists()?);
+    assert!(!saved.join("late").try_exists()?);
+    Ok(saved)
+}
+
+#[tokio::test]
+async fn desktop_folder_upload_keeps_internal_links_and_the_measured_log() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let host = Publisher::start(publisher::Services::new(root.path().into())).await?;
+    let result = host
+        .client(move |client| {
+            let local = tempfile::tempdir()?;
+            let source = local.path().join("src");
+            let items = [(source.as_path(), RemoteTarget::Private(&client))];
+            let upload = Transfer::Upload(&items, CopyOptions::new(true));
+            let saved = copy_live_project(&source, upload)?;
+            let second = upload.copy(|_| {}, || Ok(future::pending()))?;
+            assert_ne!(saved, second[0]);
+            assert_eq!(fs::read(second[0].join("late"))?, b"new");
+            Ok(())
+        })
+        .await;
+    host.close().await?;
+    result??;
+    assert_eq!(upload_entries(root.path())?.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_folder_download_keeps_internal_links_and_the_measured_log() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let host = Publisher::start(publisher::Services::new(root.path().into())).await?;
+    let result = host
+        .client(move |client| {
+            let local = tempfile::tempdir()?;
+            let source = root.path().join("src");
+            let target = local.path().join("saved");
+            let items = [(source.to_str().unwrap(), target.as_path())];
+            let download =
+                Transfer::Download(&client, LocalTargets::new(&items), CopyOptions::new(true));
+            assert_eq!(copy_live_project(&source, download)?, target);
+            download.copy(|_| {}, || Ok(future::pending())).unwrap_err();
+            assert!(!target.join("late").try_exists()?);
+            Ok(())
+        })
+        .await;
+    host.close().await?;
+    result?
+}
+
+#[tokio::test]
+async fn desktop_folder_relay_keeps_internal_links_and_the_measured_log() -> Result<()> {
+    let origin = tempfile::tempdir()?;
+    let destination = tempfile::tempdir()?;
+    let first = Publisher::start(publisher::Services::new(origin.path().into())).await?;
+    let second = Publisher::start(publisher::Services::new(destination.path().into())).await?;
+    let address = second.host.addr();
+    let key = second.key.clone();
+    let result = first
+        .client(move |client| {
+            let peer = super::client_with_key(&address, key)?;
+            let source = origin.path().join("src");
+            let items = [(source.to_str().unwrap(), RemoteTarget::Private(&peer))];
+            let relay = Transfer::Relay(&client, &items, CopyOptions::new(true));
+            copy_live_project(&source, relay)?;
+            Ok(())
+        })
+        .await;
+    first.close().await?;
+    second.close().await?;
+    result??;
+    assert_eq!(upload_entries(destination.path())?.len(), 1);
+    Ok(())
+}
