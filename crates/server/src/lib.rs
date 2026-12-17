@@ -1,5 +1,7 @@
 //! Run a shared workspace and its persistent terminal processes.
 
+mod admission;
+pub mod publisher;
 pub mod terminfo;
 
 /// What to create when no workspace was saved.
