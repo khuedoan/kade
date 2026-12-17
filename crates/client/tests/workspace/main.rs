@@ -2,6 +2,7 @@
 
 mod catalog;
 mod focus;
+mod services;
 
 use kade_client::host::HostSnapshot;
 use kade_client::session::structure::{
