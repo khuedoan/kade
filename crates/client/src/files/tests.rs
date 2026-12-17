@@ -319,3 +319,170 @@ async fn canceling_a_later_source_check_stops_before_payload() -> Result<()> {
     result???;
     serving.await?
 }
+
+#[tokio::test]
+async fn upload_keeps_a_reply_after_the_publisher_stops_reading() -> Result<()> {
+    const SERVICE_ACCEPTED: [u8; 1] = [0];
+    const ITEM_ACCEPTED: [u8; 1] = [0];
+    use anyhow::Context as _;
+
+    let publisher = listen(SecretKey::generate(), RelayMode::Disabled, None).await?;
+    let target = publisher.addr();
+    let server = publisher.clone();
+    let (delivered, confirmed) = oneshot::channel();
+    let serving = tokio::spawn(async move {
+        let connection = server
+            .accept()
+            .await
+            .context("Expected a publisher peer")?
+            .await?;
+        let partial = UploadFailure::encode(1, "project/report", "Permission denied")?;
+
+        for reply in [
+            &b"\x01The publisher has no --write-dir grant for this destination"[..],
+            &b"\x01Cannot access the host file. File too large"[..],
+            &partial,
+        ] {
+            let (mut send, mut recv) = connection.accept_bi().await?;
+            let mut service = [0];
+            recv.read_exact(&mut service).await?;
+            assert_eq!(service, [UPLOAD_SERVICE]);
+            send.write_all(&SERVICE_ACCEPTED).await?;
+            let mut prefix = [0; PRIVATE_UPLOAD_PREFIX];
+            recv.read_exact(&mut prefix).await?;
+            send.write_all(&ITEM_ACCEPTED).await?;
+            recv.read_exact(&mut [0]).await?;
+            recv.stop(0u32.into())?;
+
+            // Keep the response half open so STOP_SENDING can reach the client before the reply.
+            time::sleep(Duration::from_millis(100)).await;
+            send.write_all(reply).await?;
+            send.finish()?;
+            assert!(
+                time::timeout(Duration::from_secs(2), send.stopped())
+                    .await??
+                    .is_none()
+            );
+        }
+        delivered.send(()).expect("Client is waiting for delivery");
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let result = task::spawn_blocking(move || -> Result<()> {
+        let pool = ClientPool::with_device(Arc::new(Device::try_new(SecretKey::generate())?));
+        let client = pool.client(&address::ticket(&target)?)?;
+        let payload = vec![0; 16 * 1024 * 1024];
+        let copy = || {
+            Transfer::Bytes(&[("file", &payload)], &client)
+                .copy(|_| {}, || Ok(future::pending()))
+                .unwrap_err()
+        };
+
+        for expected in [
+            "The publisher has no --write-dir grant for this destination",
+            "Cannot access the host file. File too large",
+        ] {
+            let error = copy();
+            assert!(
+                matches!(&error, FileError::Rejected(reason) if reason == expected),
+                "{error}"
+            );
+        }
+        let error = copy();
+        let FileError::UploadCommit(failure) = error else {
+            panic!("Expected a publication failure, got {error}");
+        };
+        assert_eq!(failure.published(), 1);
+        assert_eq!(failure.entry(), "project/report");
+        assert_eq!(failure.reason(), "Permission denied");
+        confirmed.blocking_recv()?;
+        Ok(())
+    });
+
+    let result = time::timeout(Duration::from_secs(5), result).await;
+    publisher.close().await;
+    result???;
+    serving.await?
+}
+
+#[tokio::test]
+async fn canceling_while_waiting_for_the_upload_receipt_reports_uncertainty() -> Result<()> {
+    use anyhow::Context as _;
+
+    let publisher = listen(SecretKey::generate(), RelayMode::Disabled, None).await?;
+    let target = publisher.addr();
+    let server = publisher.clone();
+    let (stop, canceled) = oneshot::channel();
+    let (stopped, confirmed) = oneshot::channel();
+    let serving = tokio::spawn(async move {
+        let connection = server
+            .accept()
+            .await
+            .context("Expected a publisher peer")?
+            .await?;
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        let mut service = [0];
+        recv.read_exact(&mut service).await?;
+        assert_eq!(service, [UPLOAD_SERVICE]);
+        send.write_all(&[0]).await?;
+        let mut prefix = [0; PRIVATE_UPLOAD_PREFIX];
+        recv.read_exact(&mut prefix).await?;
+        send.write_all(&[0]).await?;
+        let mut data = [0; 4];
+        recv.read_exact(&mut data).await?;
+        assert_eq!(&data, b"data");
+        send.write_all(&[0]).await?;
+        drop(recv.read_to_end(0).await?);
+
+        stop.send(()).expect("Upload is waiting for its receipt");
+        assert!(
+            time::timeout(Duration::from_secs(2), send.stopped())
+                .await??
+                .is_some()
+        );
+        stopped
+            .send(())
+            .expect("Client is waiting for the publisher");
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let result = task::spawn_blocking(move || -> Result<()> {
+        let pool = ClientPool::with_device(Arc::new(Device::try_new(SecretKey::generate())?));
+        let client = pool.client(&address::ticket(&target)?)?;
+        let error = Transfer::Bytes(&[("file", b"data")], &client)
+            .copy(
+                |_| {},
+                || Ok(async { canceled.await.expect("Cancellation request") }),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, FileError::UploadUnconfirmed(source)
+                if matches!(**source, FileError::Canceled("Upload"))),
+            "{error:?}"
+        );
+        confirmed.blocking_recv()?;
+        Ok(())
+    });
+
+    let result = time::timeout(Duration::from_secs(5), result).await;
+    publisher.close().await;
+    result???;
+    serving.await?
+}
+
+#[tokio::test]
+async fn last_progress_can_cancel_in_the_same_poll_as_delivery() {
+    let (stop, canceled) = oneshot::channel();
+    let staged = super::stage(
+        "Download",
+        async {
+            canceled.await.unwrap();
+        },
+        async {
+            stop.send(()).unwrap();
+            Ok(())
+        },
+    )
+    .await;
+    assert!(matches!(staged, Err(FileError::Canceled("Download"))));
+}
