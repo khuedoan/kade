@@ -1,0 +1,48 @@
+[package]
+name = "kade-server"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+async-io = "2"
+cap-std = "4"
+futures-lite = "2"
+strum = { workspace = true, features = ["derive"] }
+kade-config = { workspace = true, features = ["lua"] }
+libc.workspace = true
+rusqlite = { workspace = true, features = ["bundled"] }
+signal-hook.workspace = true
+tracing.workspace = true
+kade-transport = { workspace = true, features = ["iroh"] }
+getrandom = { version = "0.4", features = ["std"] }
+subtle = "2"
+tempfile.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+thiserror.workspace = true
+data-encoding.workspace = true
+flume = { version = "0.12", default-features = false, features = ["async", "select"] }
+kade-protocol.workspace = true
+kade-session.workspace = true
+kade-paths.workspace = true
+kade-terminal.workspace = true
+portable-pty.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+unicode-general-category = "1"
+uuid = { workspace = true, features = ["v4"] }
+flate2.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "system", "termios"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+anyhow.workspace = true
+kade-client.workspace = true
+kade-config.workspace = true
+proptest = { version = "1", default-features = false, features = ["std"] }
+iroh = { workspace = true, features = ["tls-ring"] }
+iroh-relay = { workspace = true, features = ["server"] }

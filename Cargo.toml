@@ -6,6 +6,7 @@ members = [
     "crates/preview",
     "crates/protocol",
     "crates/release",
+    "crates/server",
     "crates/session",
     "crates/terminal",
     "crates/transport",
@@ -86,6 +87,7 @@ kade-paths = { path = "crates/paths" }
 kade-preview = { path = "crates/preview" }
 kade-protocol = { path = "crates/protocol" }
 kade-release = { path = "crates/release" }
+kade-server = { path = "crates/server" }
 kade-session = { path = "crates/session" }
 kade-terminal = { path = "crates/terminal" }
 kade-transport = { path = "crates/transport" }
