@@ -1,5 +1,6 @@
 mod admission;
 mod forward;
+mod relays;
 mod sharing;
 mod snapshot;
 mod workspace;
