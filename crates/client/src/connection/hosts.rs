@@ -320,3 +320,223 @@ fn lock_sync(dir: &Path) -> Result<File> {
     kade_paths::private_directory(dir)?;
     Ok(kade_paths::wait_for_lock(&dir.join(".sync-lock"))?)
 }
+
+impl Client {
+    fn saved_address(&self) -> Result<String> {
+        Ok(address::ticket(self.route.address())?)
+    }
+
+    pub(super) fn remember(&self, registration: Registration) -> Result<String> {
+        let (address, label) = match registration {
+            Registration::Saved(name) => return Ok(name),
+            Registration::Ssh(label) => (
+                address::ticket_with_hints(self.route.address(), &self.hints)?,
+                label,
+            ),
+            Registration::Address => (self.saved_address()?, None),
+        };
+        let dir = kade_paths::hosts()?;
+        kade_paths::private_directory(&dir)?;
+        let _lock = kade_paths::wait_for_lock(&dir.join(".lock"))?;
+        let hosts = if label.is_some() {
+            let home = read_home(&dir)?;
+            visible(&dir, home.as_deref())?
+        } else {
+            local_hosts(&dir)?
+        };
+        let id = self.target_id();
+        let existing = hosts
+            .iter()
+            .find(|host| !host.key.is_shared() && host.key.id() == id);
+        if let Some(host) = existing
+            && host.address() == address
+            && label
+                .as_ref()
+                .is_none_or(|label| host.explicit_label && host.label == label.0)
+        {
+            return Ok(host.label.clone());
+        }
+
+        let explicit_label = label.is_some() || existing.is_some_and(|host| host.explicit_label);
+        let label = if let Some(label) = label {
+            check_label(&hosts, label.as_str(), id)?;
+            label.0
+        } else {
+            existing.map_or_else(
+                || next_host_name(hosts.iter().map(|host| host.label.as_str())),
+                |host| host.label.clone(),
+            )
+        };
+        let mut host = SavedHost::try_new(address, label)?;
+        host.explicit_label = explicit_label;
+        write_record(&dir, &host)?;
+        Ok(host.label)
+    }
+
+    fn directory(&self) -> Result<Vec<HostEntry>> {
+        match self.shared(&Request::Hosts)? {
+            Response::Hosts(entries) => Ok(entries),
+            _ => Err(Error::UnexpectedReply),
+        }
+    }
+
+    /// Select this home only after its directory has been saved.
+    ///
+    /// # Errors
+    /// Fails if the directory cannot be read from this host or saved locally.
+    pub fn choose_home(&self) -> Result<()> {
+        let home = self.saved_address()?;
+        let dir = kade_paths::hosts()?;
+        let _sync = lock_sync(&dir)?;
+        let entries = self.directory()?;
+        let _lock = kade_paths::wait_for_lock(&dir.join(".lock"))?;
+        let mut saved = Directory::read(&dir, &home)?;
+        saved.confirm(entries, &[]);
+        saved.save(&dir, &home)?;
+        save_file(&dir, "home", home.as_bytes())
+    }
+}
+
+/// The local edit is durable in both cases.
+pub enum Share {
+    /// The home host confirmed the change.
+    Synced,
+    /// The next refresh will retry this change.
+    Pending(Error),
+}
+
+impl ClientPool {
+    /// Save a new host in the selected home, or on this device.
+    ///
+    /// # Errors
+    /// Reject an existing identity, a conflicting label, or a failed local write.
+    pub fn add_host(&self, host: SavedHost, local: bool) -> Result<Share> {
+        let dir = kade_paths::hosts()?;
+        kade_paths::private_directory(&dir)?;
+        let home = {
+            let _lock = kade_paths::wait_for_lock(&dir.join(".lock"))?;
+            let home = read_home(&dir)?;
+            let hosts = visible(&dir, home.as_deref())?;
+            if hosts.iter().any(|existing| existing.key.id == host.key.id) {
+                return Err(
+                    io::Error::new(ErrorKind::AlreadyExists, "This host is already saved").into(),
+                );
+            }
+            check_label(&hosts, &host.label, host.key.id())?;
+            let Some(home) = home.filter(|_| !local) else {
+                write_record(&dir, &host)?;
+                return Ok(Share::Synced);
+            };
+            let mut saved = Directory::current(&dir, &home)?;
+            saved.queue(HostEdit::Save(host.into_entry()));
+            saved.save(&dir, &home)?;
+            home
+        };
+        Ok(self.sync_edit(&dir, &home))
+    }
+
+    /// Edit a host in its original directory. A new route must identify the same host.
+    ///
+    /// # Errors
+    /// Reject a missing entry, a different identity, a conflicting label, or a failed write.
+    pub fn edit_host(
+        &self,
+        key: &HostKey,
+        label: Option<&str>,
+        address: Option<&str>,
+    ) -> Result<Share> {
+        let dir = kade_paths::hosts()?;
+        let home = {
+            let _lock = kade_paths::wait_for_lock(&dir.join(".lock"))?;
+            let home = read_home(&dir)?;
+            let hosts = visible(&dir, home.as_deref())?;
+            let existing = hosts.iter().find(|host| host.key == *key).ok_or_else(|| {
+                io::Error::new(ErrorKind::NotFound, "Saved host changed or was removed")
+            })?;
+            let mut host = SavedHost::try_new(
+                address.unwrap_or_else(|| existing.address()).to_owned(),
+                label.unwrap_or(&existing.label).to_owned(),
+            )?;
+            if host.key.id != key.id {
+                return Err(InvalidHost::Id.into());
+            }
+            if label.is_some() && host.label != existing.label {
+                check_label(&hosts, &host.label, key.id())?;
+            }
+
+            let Some(home) = &key.home else {
+                host.explicit_label = label.is_some() || existing.explicit_label;
+                write_record(&dir, &host)?;
+                return Ok(Share::Synced);
+            };
+            let mut saved = Directory::current(&dir, home)?;
+            saved.queue(HostEdit::Save(host.into_entry()));
+            saved.save(&dir, home)?;
+            home
+        };
+        Ok(self.sync_edit(&dir, home))
+    }
+
+    /// Remove a host from its original directory and send a shared edit when available.
+    ///
+    /// # Errors
+    /// Fails if the home changed or the edit cannot be saved.
+    pub fn remove_host(&self, key: &HostKey) -> Result<Share> {
+        forget(key)?;
+        Ok(match &key.home {
+            Some(home) => self.sync_edit(&kade_paths::hosts()?, home),
+            None => Share::Synced,
+        })
+    }
+
+    fn sync_edit(&self, dir: &Path, home: &str) -> Share {
+        match self.sync(dir, home) {
+            Ok(()) => Share::Synced,
+            Err(error) => Share::Pending(error),
+        }
+    }
+
+    /// Share a machine with the selected home host. Device grants stay local.
+    ///
+    /// # Errors
+    /// Fails if there is no home host or the local edit cannot be saved.
+    pub fn share_host(&self, client: &Client, label: String) -> Result<Share> {
+        let dir = kade_paths::hosts()?;
+        let home = read_home(&dir)?.ok_or(Error::NoHome)?;
+        let host = SavedHost::try_new(client.saved_address()?, label)?;
+        {
+            let _lock = kade_paths::wait_for_lock(&dir.join(".lock"))?;
+            let mut saved = Directory::current(&dir, &home)?;
+            let path = dir.join(host.key.filename());
+            saved.queue(HostEdit::Save(host.into_entry()));
+            saved.save(&dir, &home)?;
+            kade_paths::remove_state_file(&path)?;
+        }
+        Ok(self.sync_edit(&dir, &home))
+    }
+
+    /// Deliver pending edits, then list the confirmed directory and any newer edits.
+    ///
+    /// # Errors
+    /// Fails if the home host is unavailable or its directory cannot be saved.
+    pub fn refresh_hosts(&self) -> Result<Vec<SavedHost>> {
+        let dir = kade_paths::hosts()?;
+        if let Some(home) = read_home(&dir)? {
+            self.sync(&dir, &home)?;
+        }
+        list()
+    }
+
+    fn sync(&self, dir: &Path, home: &str) -> Result<()> {
+        let _lock = lock_sync(dir)?;
+        let edits = Directory::current(dir, home)?.edits;
+        let client = self.client(home)?;
+        if !edits.is_empty() {
+            client.shared(&Request::EditHosts {
+                edits: edits.clone(),
+            })?;
+        }
+        let entries = client.directory()?;
+        Directory::update(dir, home, |saved| saved.confirm(entries, &edits))
+    }
+}
