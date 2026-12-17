@@ -7,6 +7,7 @@ pub mod control;
 mod error;
 pub mod handoff;
 pub mod host;
+pub mod hub;
 mod link;
 pub mod pairing;
 mod pane;
