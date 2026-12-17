@@ -221,3 +221,76 @@ async fn requests(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use iroh::{RelayMode, SecretKey};
+    use kade_transport::iroh::listen;
+    use std::fs;
+
+    #[test]
+    fn publisher_can_reply_and_close_before_the_requester_half_closes() -> Result<()> {
+        use std::io::Read as _;
+
+        for reply in [br#""saved""#.as_slice(), b"", br#""sav"#] {
+            let (mut client, mut publisher) = transport::UnixStream::pair()?;
+            client.write_all(&[1; 32])?;
+            publisher.read_exact(&mut [0; 32])?;
+            publisher.write_all(reply)?;
+            drop(publisher);
+
+            let result = read_reply(client, |stream| {
+                Ok(serde_json::from_reader::<_, String>(stream)?)
+            });
+            if reply == br#""saved""# {
+                assert_eq!(result?, "saved");
+            } else {
+                assert!(matches!(result, Err(Error::Json(_))));
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn repeated_logins_save_one_revocable_grant() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("devices");
+        let endpoint = listen(SecretKey::generate(), RelayMode::Disabled, None).await?;
+        let id = endpoint.id();
+        let endpoint = Listener::from_endpoint(endpoint, HANDSHAKE_LIMIT);
+        let device = SecretKey::generate().public();
+        let access = Arc::new(Mutex::new(Access::open(HashSet::new(), path.clone())?));
+        let path_to_socket = root.path().join(SOCKET);
+        let listener = OwnerListener::bind(&path_to_socket)?;
+        let login = async {
+            for _ in 0..2 {
+                let mut client = local::connect(&path_to_socket).await?;
+                client.write_all(device.as_bytes()).await?;
+                let mut ticket = String::new();
+                client.read_to_string(&mut ticket).await?;
+                assert_eq!(address::public_id(&ticket)?, id.to_string());
+            }
+            let mut client = local::connect(&path_to_socket).await?;
+            client.write_all(INVITE).await?;
+            client.shutdown().await?;
+            let mut invitation = String::new();
+            client.read_to_string(&mut invitation).await?;
+            let host = address::connection(&invitation)?;
+            assert_eq!(host.addr.id, id);
+            assert!(host.token.is_some());
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            result = requests(listener, &endpoint, &access) => result?,
+            result = login => result?,
+        }
+        let mut reopened = Access::open(HashSet::new(), path.clone())?;
+        assert!(reopened.allows(&device));
+        fs::remove_file(path)?;
+        assert!(reopened.refresh());
+        assert!(!reopened.allows(&device));
+        Ok(())
+    }
+}
