@@ -153,3 +153,79 @@ impl Write for TimedSocket {
         self.socket.flush()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{BootId, Duration, Error, Host, REQUEST_LOG_LIMIT};
+    use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
+    use kade_protocol::api::error::WorkspaceError;
+    use kade_protocol::api::framing::{COMMAND, PROBE};
+    use kade_protocol::frame;
+    use serde_json::json;
+    use std::io::Read as _;
+    use std::num::NonZeroU128;
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+
+    #[test]
+    fn request_log_rejects_incomplete_oversized_and_other_run_replies() -> anyhow::Result<()> {
+        let first = BootId(NonZeroU128::MIN);
+        let second = BootId(NonZeroU128::MAX);
+        let dir = tempfile::tempdir()?;
+        let socket = dir.path().join("tty.sock");
+        let listener = UnixListener::bind(&socket)?;
+        let host = Host::socket(socket)?;
+
+        thread::scope(|scope| -> anyhow::Result<()> {
+            let serve = scope.spawn(|| -> anyhow::Result<()> {
+                for (epoch, row_count) in [(first, 1), (first, REQUEST_LOG_LIMIT + 1), (second, 0)]
+                {
+                    let (mut stream, _) = listener.accept()?;
+                    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                    assert_eq!(
+                        frame::read_frame(&mut stream)?.0,
+                        PROBE,
+                        "Start with discovery"
+                    );
+                    let info = json!({
+                        "protocol": WORKSPACE_PROTOCOL, "epoch": epoch,
+                        "host_build": {"version": "test"}
+                    });
+                    frame::write_frame(&mut stream, PROBE, &serde_json::to_vec(&info)?)?;
+                    if row_count == 0 {
+                        assert_eq!(
+                            stream.read(&mut [0])?,
+                            0,
+                            "Command reached another host run"
+                        );
+                        continue;
+                    }
+
+                    assert_eq!(
+                        frame::read_frame(&mut stream)?.0,
+                        COMMAND,
+                        "Send the log request"
+                    );
+                    let row = br#"{"operation":"server.status","unix_seconds":2,"success":true}"#;
+                    for _ in 0..row_count {
+                        frame::write_frame(&mut stream, b'm', row)?;
+                    }
+                }
+                Ok(())
+            });
+
+            let partial = host.request_log(first);
+            let large = host.request_log(first);
+            let other = host.request_log(first);
+            serve.join().expect("fixture thread")?;
+
+            assert!(matches!(partial, Err(Error::Io(_))), "{partial:?}");
+            assert!(matches!(large, Err(Error::ResponseLimit)), "{large:?}");
+            assert!(
+                matches!(other, Err(Error::Workspace(WorkspaceError::Restarted))),
+                "{other:?}"
+            );
+            Ok(())
+        })
+    }
+}
