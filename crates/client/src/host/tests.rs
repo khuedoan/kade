@@ -210,3 +210,171 @@ fn a_notification_is_bound_to_one_connection_and_process() {
     let _new_connection = connect(&mut host);
     assert!(deliver(&mut host, &notice).is_none());
 }
+
+#[test]
+fn activity_and_catalog_can_arrive_in_either_order_when_a_name_is_reused() {
+    let mut host = ServerEngine::default();
+    let connection = connect(&mut host);
+    let now = Instant::now();
+    let first = workspace(1).catalog.process("main").unwrap();
+    let mut next = workspace(2);
+    next.catalog.terminals[0].process_id = serde_json::from_value(json!("6".repeat(32))).unwrap();
+    let second = next.catalog.process("main").unwrap();
+    let report = |address| {
+        let row = serde_json::from_value(json!({
+            "address": address, "pane": "main", "title": "Build",
+            "activity": "working", "summary": "Working"
+        }))
+        .unwrap();
+        Event::Activity(connection.clone(), Ok(ActivityUpdate::Report(vec![row])))
+    };
+    let show = |host: &ServerEngine| {
+        let activity = &host.current().unwrap().activity;
+        let shown = activity.get("main").map(|row| row.address);
+        assert_eq!(
+            shown,
+            activity.reports().next().map(|entry| entry.row.address)
+        );
+        shown
+    };
+
+    host.receive(report(first), now).unwrap();
+    assert_eq!(show(&host), Some(first));
+    let previous = host.current().unwrap().clone();
+
+    host.receive(report(second), now).unwrap();
+    assert_eq!(show(&host), None);
+    host.receive(Event::Update(connection.clone(), next), now)
+        .unwrap();
+    assert_eq!(show(&host), Some(second));
+    assert_eq!(previous.activity.get("main").unwrap().address, first);
+    assert_eq!(
+        host.current()
+            .unwrap()
+            .activity
+            .reports()
+            .next()
+            .unwrap()
+            .changed,
+        Some(now)
+    );
+
+    let mut restarted = workspace(3);
+    restarted.catalog.version.epoch = "7".repeat(32).parse().unwrap();
+    let third = restarted.catalog.process("main").unwrap();
+    host.receive(Event::Update(connection.clone(), restarted), now)
+        .unwrap();
+    assert_eq!(show(&host), None);
+    host.receive(report(first), now).unwrap();
+    assert_eq!(show(&host), None);
+    host.receive(report(third), now).unwrap();
+    assert_eq!(show(&host), Some(third));
+}
+
+#[test]
+fn lean_snapshot_order() {
+    use crate::workspace::Workspace;
+    let now = Instant::now();
+    for line in include_str!("../../tests/fixtures/snapshot-order.tsv").lines() {
+        let [live, current, epoch, next, accepted] =
+            line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let live = live.parse::<bool>().unwrap();
+        let expected = accepted.parse::<bool>().unwrap();
+        let previous = workspace(current.parse().unwrap());
+        let mut incoming = workspace(next.parse().unwrap());
+        incoming.catalog.version.epoch = epoch.repeat(32).parse().unwrap();
+
+        let losses: &[bool] = if live { &[false] } else { &[false, true] };
+        for &explicit_loss in losses {
+            let mut host = ServerEngine::default();
+            let mut view = Workspace::default();
+            let endpoint = host.endpoint();
+            let lease = endpoint.connect();
+            let source = lease.connection();
+            assert!(host.receive(Event::Opening(lease), now).is_none());
+            host.receive(Event::Bootstrap(source.clone(), previous.clone()), now)
+                .unwrap();
+            view.update(&host.current().unwrap().workspace).unwrap();
+            let new = Arc::new(incoming.clone().into());
+            let (attempt, event) = if live {
+                (source.clone(), Event::Update(source, incoming.clone()))
+            } else {
+                view.disconnect();
+                if explicit_loss {
+                    host.receive(Event::Lost(source.clone()), now).unwrap();
+                }
+                let lease = endpoint.connect();
+                let retry = lease.connection();
+                let lost = host.receive(Event::Opening(lease), now);
+                assert_eq!(lost.is_some(), !explicit_loss);
+                assert!(host.receive(Event::Lost(source), now).is_none());
+                (retry.clone(), Event::Bootstrap(retry, incoming.clone()))
+            };
+            let result = host.receive(event, now);
+            assert_eq!(result.is_some(), expected, "host feed: {line}");
+            assert_eq!(view.update(&new).is_some(), expected, "structure: {line}");
+            assert_eq!(endpoint.accepts(&attempt), live || expected, "{line}");
+            assert_eq!(host.current().is_some(), live || expected, "{line}");
+            assert_eq!(view.live().is_some(), live || expected, "{line}");
+            let visible = if expected { &incoming } else { &previous };
+            assert_eq!(
+                view.workspace().unwrap().catalog.version,
+                visible.catalog.version,
+                "{line}"
+            );
+            if !live && !expected {
+                let lease = endpoint.connect();
+                let retry = lease.connection();
+                assert!(host.receive(Event::Opening(lease), now).is_none());
+                host.receive(Event::Bootstrap(retry, previous.clone()), now)
+                    .expect("current retry");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_rejected_bootstrap_retires_its_stream_before_the_next_update() {
+    use crate::api::Subscription;
+    use crate::host::recovery::{Recovery, RetryDelay};
+    use std::io::Cursor;
+
+    let mut host = ServerEngine::default();
+    let first = connect(&mut host);
+    let now = Instant::now();
+    host.receive(Event::Update(first, workspace(5)), now)
+        .unwrap();
+
+    let mut wire = Vec::new();
+    let old = workspace(1);
+    old.write_after(&mut wire, None).unwrap();
+    workspace(2).write_after(&mut wire, Some(&old)).unwrap();
+    let mut rejected = false;
+    Recovery::new("rollback").catalog(
+        &host.endpoint(),
+        &RetryDelay::default(),
+        || true,
+        || {
+            Ok(Subscription::open(
+                ProtocolPolicy::Exact,
+                || false,
+                |_| Ok(crate::Stream::new(Cursor::new(wire.clone()), Vec::new())),
+            )
+            .expect("open test stream"))
+        },
+        |event, _| {
+            match event {
+                Event::Opening(_) => assert!(matches!(
+                    host.receive(event, now),
+                    Some(Change::Disconnected)
+                )),
+                Event::Bootstrap(_, _) => rejected = host.receive(event, now).is_none(),
+                Event::Lost(_) => return false,
+                Event::Update(_, _) | Event::Activity(_, _) => panic!("read from a retired stream"),
+            }
+            true
+        },
+    );
+    assert!(rejected);
+    assert!(host.current().is_none());
+}
