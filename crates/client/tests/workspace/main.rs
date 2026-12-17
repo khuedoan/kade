@@ -243,6 +243,194 @@ fn divider(tab: &WindowView) -> u32 {
     }
 }
 
+fn step(host: &Workspace, amount: i8) -> LayoutEdit {
+    LayoutEdit::Split(SplitResize::Pane {
+        pane: host
+            .live()
+            .expect("connected")
+            .process("shell")
+            .expect("live shell"),
+        amount,
+    })
+}
+
+#[test]
+fn a_relative_resize_is_visible_once_in_either_reply_order() {
+    for catalog_first in [true, false] {
+        let mut host = Workspace::default();
+        let original = revision("1", 1, 50);
+        let saved = revision("1", 2, 59);
+        host.update(&original).unwrap();
+        let Ok(AdmittedEdit {
+            submission: Submission::Send(ready),
+            projected: Some(view),
+        }) = host.edit_layout(TAB, step(&host, 9))
+        else {
+            panic!("resize not admitted")
+        };
+        assert_eq!(divider(host.tab(TAB).unwrap()), 50);
+        assert_eq!(divider(&view), 59);
+        assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 59);
+        let request = ready.request().clone();
+        request.wait().unwrap();
+        assert_eq!(request.epoch(), saved.catalog.version.epoch);
+        let receipt = Ok(saved.catalog.version);
+        if catalog_first {
+            host.update(&saved).unwrap();
+            assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 59);
+        }
+        host.complete(Reply::Edited(request, receipt))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 59);
+        if !catalog_first {
+            assert_eq!(divider(host.tab(TAB).unwrap()), 50);
+            host.update(&saved).unwrap();
+        }
+        assert_eq!(host.visible_tab(TAB).unwrap().as_ref(), &saved.tabs()[0]);
+    }
+}
+
+#[test]
+fn a_rejection_rebases_the_next_resize_on_the_last_accepted_layout() {
+    let mut host = Workspace::default();
+    host.update(&revision("1", 1, 50)).unwrap();
+    let first = resize(&mut host, 60);
+    for (amount, expected) in [(4, 64), (7, 71)] {
+        assert!(matches!(
+            host.edit_layout(TAB, step(&host, amount)),
+            Ok(AdmittedEdit { submission: Submission::Queued, projected: Some(view) }) if divider(&view)==expected
+        ));
+    }
+    assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 71);
+    let acknowledged = revision("1", 2, 60);
+    let Some(Resolution {
+        next: Some(second),
+        result: Ok(_),
+        ..
+    }) = host.complete(Reply::Edited(first, Ok(acknowledged.catalog.version)))
+    else {
+        panic!("second write not admitted")
+    };
+    assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 71);
+    let Some(Resolution {
+        next: Some(third),
+        result: Err(_),
+        reconcile: true,
+        ..
+    }) = host.complete(Reply::Edited(
+        second.request().clone(),
+        Err(kade_client::Error::Denied),
+    ))
+    else {
+        panic!("third write not admitted")
+    };
+    assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 67);
+    let Some(Resolution {
+        next: None,
+        result: Err(_),
+        reconcile: true,
+        ..
+    }) = host.complete(Reply::Edited(
+        third.request().clone(),
+        Err(kade_client::Error::Denied),
+    ))
+    else {
+        panic!("expected earlier confirmation")
+    };
+    assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 60);
+    host.update(&acknowledged).unwrap();
+    assert!(!host.pending_write(TAB));
+    assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 60);
+}
+
+#[test]
+fn a_reused_name_does_not_inherit_a_view_or_accept_a_stale_target() {
+    let mut host = Workspace::default();
+    let original = revision("1", 1, 50);
+    let mut replacement = WorkspaceSnapshot::clone(&revision("1", 2, 32));
+    replacement.catalog.terminals[0].process_id =
+        serde_json::from_value(json!("8".repeat(32))).unwrap();
+    let replacement = Arc::new(HostSnapshot::from(replacement));
+    host.update(&original).unwrap();
+    let pending = resize(&mut host, 81);
+    host.update(&replacement).unwrap();
+    assert_eq!(pending.wait(), Err(Rejection::TabChanged));
+    assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 32);
+    let stale = LayoutEdit::Split(SplitResize::Pane {
+        pane: original.catalog.process("shell").unwrap(),
+        amount: 9,
+    });
+    assert!(matches!(
+        host.edit_layout(TAB, stale),
+        Err(Rejection::TabChanged)
+    ));
+    assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 32);
+    host.disconnect();
+    assert_eq!(divider(&host.visible_tab(TAB).unwrap()), 32);
+}
+
+#[test]
+fn an_edit_follows_the_window_across_sessions_in_either_reply_order() {
+    use kade_client::host::{Event, ServerEngine};
+    use kade_protocol::api::session::SessionView;
+    use std::time::Instant;
+
+    let id = "9".repeat(32).parse().unwrap();
+    let with_session = |rev, percent, transfer| {
+        let mut snapshot = WorkspaceSnapshot::clone(&revision("1", rev, percent));
+        snapshot.catalog.sessions.push(SessionView {
+            id,
+            name: "Destination".into(),
+        });
+        if transfer {
+            snapshot.windows[0].session = Some(id);
+            for terminal in &mut snapshot.catalog.terminals {
+                terminal.session = Some(id);
+            }
+        }
+        snapshot.validate().unwrap();
+        snapshot
+    };
+    for reply_first in [false, true] {
+        let mut host = ServerEngine::default();
+        let lease = host.endpoint().connect();
+        let connection = lease.connection();
+        let now = Instant::now();
+        let _opening = host.receive(Event::Opening(lease), now);
+        host.receive(
+            Event::Bootstrap(connection.clone(), with_session(1, 50, false)),
+            now,
+        )
+        .unwrap();
+        let mut view = Workspace::default();
+        view.update(&host.current().unwrap().workspace).unwrap();
+
+        let edit = resize(&mut view, 65);
+        let next = with_session(2, 65, true);
+        let version = next.catalog.version;
+        let reply = Reply::Edited(edit, Ok(version));
+        let mut reply = Some(reply);
+        host.receive(Event::Update(connection, next), now).unwrap();
+        if reply_first {
+            view.complete(reply.take().unwrap())
+                .unwrap()
+                .result
+                .unwrap();
+            assert!(view.pending_write(TAB));
+        }
+        view.update(&host.current().unwrap().workspace).unwrap();
+        assert_eq!(view.tab(TAB).unwrap().session, Some(id));
+        if let Some(reply) = reply {
+            assert!(view.pending_write(TAB));
+            view.complete(reply).unwrap().result.unwrap();
+        }
+        assert!(!view.pending_write(TAB));
+        assert_eq!(divider(&view.visible_tab(TAB).unwrap()), 65);
+    }
+}
+
 fn test_pane(number: usize) -> kade_client::PaneId {
     kade_client::PaneIds::new()
         .nth(number - 1)
