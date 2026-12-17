@@ -320,3 +320,198 @@ async fn desktop_folder_relay_keeps_internal_links_and_the_measured_log() -> Res
     assert_eq!(upload_entries(destination.path())?.len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn cancel_an_active_upload_without_publishing_a_partial_file() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let directory = workspace.path().to_owned();
+    let publisher = Publisher::start(publisher::Services::new(directory.clone())).await?;
+
+    let result = publisher
+        .client(move |client| {
+            let (stop, canceled) = oneshot::channel();
+            let mut stop = Some(stop);
+            let mut staged = false;
+            let data = vec![42; 16 * 1024 * 1024];
+
+            let result = Transfer::Bytes(&[("incomplete.png", &data)], &client).copy(
+                |event| {
+                    let CopyEvent::Progress {
+                        done: sent, total, ..
+                    } = event
+                    else {
+                        return;
+                    };
+                    for entry in upload_entries(&directory).expect("workspace") {
+                        assert!(!entry.path().join("incomplete.png").exists());
+
+                        if entry.metadata().expect("staging file").len() > 0 && !staged {
+                            assert!(sent < total);
+                            staged = true;
+                            stop.take()
+                                .expect("cancel once")
+                                .send(())
+                                .expect("active upload");
+                        }
+                    }
+                },
+                || {
+                    Ok(async {
+                        canceled.await.expect("upload cancellation request");
+                    })
+                },
+            );
+
+            assert!(staged);
+            assert_eq!(result.expect_err("canceled").to_string(), "Upload canceled");
+
+            let next = Transfer::Bytes(&[("retry.png", b"complete")], &client)
+                .copy(|_| {}, || Ok(future::pending()))?;
+            assert_eq!(fs::read(&next[0])?, b"complete");
+
+            Ok(())
+        })
+        .await;
+    result??;
+
+    time::timeout(Duration::from_secs(5), async {
+        while upload_entries(workspace.path())?.len() != 1 {
+            time::sleep(Duration::from_millis(10)).await;
+        }
+
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+
+    publisher.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn packing_and_unpacking_accept_the_same_depth_limit() -> Result<()> {
+    use kade_paths::transfer::MAX_DEPTH;
+    let root = tempfile::tempdir()?;
+    let publisher = Publisher::start(publisher::Services::new(root.path().to_owned())).await?;
+    let result = publisher
+        .client(move |client| {
+            let input = root.path().join("input");
+            let parent = PathBuf::from("project/".repeat(MAX_DEPTH - 1));
+            let leaf = parent.join("file");
+            fs::create_dir_all(input.join(&parent))?;
+            fs::write(input.join(&leaf), b"contents")?;
+            let upload = || {
+                Transfer::Upload(
+                    &[(&input, RemoteTarget::Private(&client))],
+                    CopyOptions::new(true),
+                )
+                .copy(|_| {}, || Ok(future::pending()))
+            };
+            let output = upload()?.pop().unwrap();
+            assert_eq!(fs::read(output.join(&leaf))?, b"contents");
+
+            let nested = input.join(parent).join("deeper");
+            fs::create_dir(&nested)?;
+            fs::write(nested.join("file"), b"too deep")?;
+            let error = upload().unwrap_err();
+            assert!(error.to_string().contains("deeper/file"));
+            assert!(error.to_string().ends_with("Invalid folder depth"));
+            Ok(())
+        })
+        .await;
+    publisher.close().await?;
+    result?
+}
+
+#[tokio::test]
+async fn relay_a_directory_to_an_independent_host_and_download_it_without_overwrite() -> Result<()>
+{
+    let origin = tempfile::tempdir()?;
+    let destination = tempfile::tempdir()?;
+    let a = Publisher::start(publisher::Services::new(origin.path().into())).await?;
+    let b = Publisher::start(publisher::Services::new(destination.path().into())).await?;
+    let b_address = b.host.addr();
+    let b_key = b.key.clone();
+
+    let result = a
+        .client(move |first| {
+            let second = super::client_with_key(&b_address, b_key)?;
+            let data = b"kade".repeat(300_000);
+            let source = origin.path().join("Release notes");
+            fs::create_dir_all(source.join("logs/empty"))?;
+            fs::write(source.join("logs/report.bin"), &data)?;
+            fs::write(source.join(".env.example"), b"example")?;
+
+            let relay = (source.to_str().unwrap(), RemoteTarget::Private(&second));
+            let send = |recursive| {
+                Transfer::Relay(&first, &[relay], CopyOptions::new(recursive))
+                    .copy(|_| {}, || Ok(future::pending()))
+            };
+            send(false).unwrap_err();
+            assert_eq!(upload_entries(destination.path())?.len(), 0);
+            let saved = send(true)?.pop().unwrap();
+            assert!(saved.starts_with(destination.path()));
+            assert_eq!(fs::read(saved.join("logs/report.bin"))?, data);
+            assert_eq!(upload_entries(origin.path())?.len(), 1);
+
+            let downloads = tempfile::tempdir()?;
+            let local = downloads.path().join("test");
+            let download_items = [(saved.to_str().unwrap(), local.as_path())];
+            let copy = Transfer::Download(
+                &second,
+                LocalTargets::new(&download_items),
+                CopyOptions::new(true),
+            );
+            let (tx, rx) = oneshot::channel();
+            let mut tx = Some(tx);
+            let error = copy
+                .copy(
+                    |event| {
+                        if !matches!(event, CopyEvent::Progress { .. }) {
+                            return;
+                        }
+                        if let Some(stop) = tx.take() {
+                            stop.send(()).unwrap();
+                        }
+                    },
+                    || {
+                        Ok(async {
+                            rx.await.unwrap();
+                        })
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(error.to_string(), "Download canceled");
+            assert_eq!(fs::read_dir(downloads.path())?.count(), 0);
+
+            let mut created = false;
+            copy.copy(
+                |event| {
+                    if !matches!(event, CopyEvent::Progress { .. }) {
+                        return;
+                    }
+                    if !created {
+                        fs::create_dir(&local).unwrap();
+                        created = true;
+                    }
+                },
+                || Ok(future::pending()),
+            )
+            .unwrap_err();
+            assert!(created);
+            assert_eq!(fs::read_dir(&local)?.count(), 0);
+            fs::remove_dir(&local)?;
+
+            copy.copy(|_| {}, || Ok(future::pending()))?;
+            assert_eq!(fs::read_dir(downloads.path())?.count(), 1);
+            kade_paths::check_private_directory(&local)?;
+            kade_paths::check_private_directory(&local.join("logs/empty"))?;
+            assert!(kade_paths::open_private(&local.join("logs/report.bin"))?.is_some());
+            assert_eq!(fs::read(local.join(".env.example"))?, b"example");
+            assert_eq!(fs::read(local.join("logs/report.bin"))?, data);
+            Ok(())
+        })
+        .await;
+    a.close().await?;
+    b.close().await?;
+    result?
+}
