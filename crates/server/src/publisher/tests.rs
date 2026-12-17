@@ -5,6 +5,7 @@ mod forward;
 mod relays;
 mod sharing;
 mod snapshot;
+mod transport;
 mod workspace;
 
 use crate::admission::PublishedPeer;
@@ -159,6 +160,16 @@ async fn stopped_input_wakes_only_its_reader() -> Result<()> {
 
     server.close().await;
     Ok(())
+}
+
+#[tokio::test]
+async fn direct_panes() -> Result<()> {
+    time::timeout(Duration::from_secs(20), transport::run(false)).await?
+}
+
+#[tokio::test]
+async fn relayed_panes() -> Result<()> {
+    time::timeout(Duration::from_secs(30), transport::run(true)).await?
 }
 
 #[tokio::test]
