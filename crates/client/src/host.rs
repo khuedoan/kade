@@ -201,3 +201,6 @@ impl Drop for ServerEngine {
         self.sessions.close();
     }
 }
+
+#[cfg(test)]
+mod tests;
