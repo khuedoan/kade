@@ -232,3 +232,185 @@ pub enum CopyEvent<'a> {
     /// A destination in a successfully published batch.
     Saved(&'a Path),
 }
+
+struct DownloadItem<'a> {
+    source: Source<'a>,
+    path: PathBuf,
+    name: OsString,
+}
+
+struct Downloads<'a> {
+    root: Arc<local::Root>,
+    items: Vec<DownloadItem<'a>>,
+}
+
+impl<'a> Downloads<'a> {
+    fn try_new(first: &Path, access: DestinationAccess, batch: &[Item<'a>]) -> Result<Self> {
+        let root = Arc::new(local::Root::open(&path::absolute(first)?, access)?);
+        let mut items = Vec::with_capacity(batch.len());
+        for &entry in batch {
+            let Item::Download(source, path, _) = entry else {
+                return Err(Error::BatchDestination);
+            };
+            let path = path::absolute(path)?;
+            let name = root.name(&path)?;
+            items.push(DownloadItem { source, path, name });
+        }
+        Ok(Self { root, items })
+    }
+
+    async fn copy<C: Future<Output = ()>>(
+        self,
+        options: CopyOptions,
+        events: &mut Events<'_, impl FnMut(CopyEvent<'_>)>,
+        canceled: C,
+    ) -> Result<Vec<PathBuf>> {
+        tokio::pin!(canceled);
+        let planned = check_batch(&self.items, "Download", events, canceled.as_mut(), |item| {
+            let source = item.source;
+            async move {
+                match source {
+                    Source::Machine(from) => {
+                        from.check(options.recursive(), options.download_mode())
+                            .await
+                    }
+                    Source::Block(host, block, path) => {
+                        super::block::check(host, block, path).await
+                    }
+                }
+            }
+        })
+        .await?;
+        self.root.check_targets(
+            self.items.iter().map(|item| item.name.as_os_str()),
+            options.mode(),
+            planned,
+        )?;
+
+        let mut incoming = Vec::with_capacity(self.items.len());
+        let mut budget = CopyBudget::default();
+        let mut trees = TreeBudget::default();
+        for (index, item) in self.items.into_iter().enumerate() {
+            events.start(index);
+            self.root.check()?;
+            let stage = Arc::new(self.root.stage()?);
+            let staged = Box::pin(item.source.receive(
+                stage,
+                options,
+                &mut budget,
+                events.progress(index),
+                canceled.as_mut(),
+            ))
+            .await?;
+            trees.reserve(&staged)?;
+            incoming.push((item, staged));
+        }
+
+        let mut checked = Vec::with_capacity(incoming.len());
+        for (item, staged) in incoming {
+            let root = Arc::clone(&self.root);
+            let work = CopyTask::spawn(move |canceled| {
+                root.prepare(staged, item.name, options.mode(), canceled)
+            });
+            let prepared = super::stage("Download", canceled.as_mut(), async { work.await? })
+                .await
+                .map_err(|source| {
+                    publication_error(item.path.clone(), PublishedEntries::default(), source)
+                })?;
+            checked.push((prepared, item.path));
+        }
+        super::stage("Download", canceled, future::ready(Ok(()))).await?;
+
+        let mut paths = Vec::with_capacity(checked.len());
+        let mut batch = BatchCommit::default();
+        for (item, mut path) in checked {
+            self.root
+                .check()
+                .map_err(|error| publication_error(path.clone(), batch.published(), error))?;
+            if let Err(error) = batch.publish(item) {
+                let (published, entry, cause) = error.into_parts();
+                path.extend(entry.components());
+                return Err(publication_error(path, published, cause.into()));
+            }
+            paths.push(path);
+        }
+        Ok(paths)
+    }
+}
+
+fn publication_error(path: PathBuf, published: PublishedEntries, source: Error) -> Error {
+    Error::DownloadPublication {
+        path,
+        published,
+        source: Box::new(source),
+    }
+}
+
+fn entry_name(path: &Path) -> Result<CopyName<'_>> {
+    Ok(CopyName::parse(
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(TransferError::Name)?,
+    )?)
+}
+
+impl Source<'_> {
+    async fn receive<C: Future<Output = ()>>(
+        self,
+        stage: Arc<Stage>,
+        options: CopyOptions,
+        budget: &mut CopyBudget,
+        progress: impl FnMut(u64, u64),
+        mut canceled: Pin<&mut C>,
+    ) -> Result<Staged> {
+        let (file, attributes, received) = match self {
+            Self::Block(host, block, source) => {
+                let mut file = File::from_std(stage.payload()?);
+                let work = super::block::receive(host, block, source, &mut file, budget, progress);
+                let received = super::stage("Download", canceled.as_mut(), work).await;
+                (file, None, received)
+            }
+            Self::Machine(from) => {
+                let open = from.open(options.recursive(), options.download_mode());
+                let mut item = super::stage("Download", canceled.as_mut(), open).await?;
+                budget.reserve(item.size)?;
+                let attributes = match item.contents {
+                    Contents::Directory(policy) => {
+                        let size = ArchiveSize::try_new(item.size, TransferLimit::Tree.bytes())?;
+                        let folder = receive_folder(
+                            &mut item.recv,
+                            stage,
+                            size,
+                            policy,
+                            progress,
+                            canceled.as_mut(),
+                        )
+                        .await?
+                        .ok_or(Error::Canceled("Download"))?;
+                        return super::stage("Download", canceled, async {
+                            finish_download(&mut item.recv).await?;
+                            Ok(folder)
+                        })
+                        .await;
+                    }
+                    Contents::File(attributes) => attributes,
+                };
+
+                let mut file = File::from_std(stage.payload()?);
+                let received = super::stage("Download", canceled.as_mut(), async {
+                    Ok(receive_contents(&mut item.recv, item.size, &mut file, progress).await?)
+                })
+                .await;
+                (file, attributes, received)
+            }
+        };
+
+        let file = finish_file(file).await;
+        received?;
+        let file = file?;
+        let finish = CopyTask::spawn(move |canceled| {
+            stage.finish_file(file, attributes, TransferLimit::File.bytes(), canceled)
+        });
+        super::stage("Download", canceled, async { Ok(finish.await??) }).await
+    }
+}
