@@ -529,3 +529,6 @@ impl StructureTracker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
