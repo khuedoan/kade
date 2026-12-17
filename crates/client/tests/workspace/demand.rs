@@ -156,3 +156,135 @@ fn screen(state: &str) -> Status {
         _ => panic!("invalid screen {state}"),
     }
 }
+
+#[test]
+fn lean_demand() {
+    for trace in include_str!("../fixtures/demand.tsv").lines() {
+        let fields = trace.split('\t').collect::<Vec<_>>();
+        match fields.as_slice() {
+            ["show", sequence, mask] => {
+                let mut demand = view();
+                for step in sequence.split(',') {
+                    let panes = step
+                        .chars()
+                        .filter_map(|c| c.to_digit(10))
+                        .map(|digit| crate::test_pane(usize::try_from(digit).unwrap() + 1));
+                    let _changed = demand.show_viewers(panes);
+                }
+                let retained = (0..6)
+                    .map(|id| {
+                        if demand.retains_viewer(crate::test_pane(id + 1)) {
+                            '1'
+                        } else {
+                            '0'
+                        }
+                    })
+                    .collect::<String>();
+                assert_eq!(&retained, mask, "{trace}");
+            }
+            [
+                "release",
+                state,
+                retained,
+                restoring,
+                known,
+                queued,
+                expected,
+            ] => {
+                let status = screen(state);
+                let mut demand = view();
+                if retained.parse().unwrap() {
+                    assert!(demand.show_viewers(iter::once(crate::test_pane(1))));
+                }
+                let (mut input, _driver) = viewer::channel(crate::test_pane(1));
+                if queued.parse().unwrap() {
+                    input.try_send(Input::UserBytes(vec![b'a'])).unwrap();
+                }
+                let process = known
+                    .parse::<bool>()
+                    .unwrap()
+                    .then(|| revision("1", 1, 50).catalog.process("shell").unwrap());
+                let released = demand.release_viewer(release(
+                    crate::test_pane(1),
+                    process,
+                    &status,
+                    Some(&input),
+                    restoring.parse().unwrap(),
+                ));
+                assert_eq!(released, expected.parse::<bool>().unwrap(), "{trace}");
+            }
+            ["wake", state, same_block, same_run, same_process, expected] => {
+                let engine = view();
+                let current = engine.process("shell").unwrap();
+                let other = revision("2", 1, 50).catalog.process("editor").unwrap();
+                let previous = ProcessRef {
+                    block: if *same_block == "true" {
+                        current.block
+                    } else {
+                        other.block
+                    },
+                    boot: if *same_run == "true" {
+                        current.boot
+                    } else {
+                        other.boot
+                    },
+                    process: if *same_process == "true" {
+                        current.process
+                    } else {
+                        other.process
+                    },
+                };
+                for request in [Request::Focus, Request::Show] {
+                    let watch = plan(&engine, "shell", Some(previous), &screen(state), request);
+                    let target = expected.parse::<bool>().unwrap().then_some(current);
+                    assert_eq!(
+                        watch.and_then(|plan| plan.process()),
+                        target,
+                        "{trace} {request:?}"
+                    );
+                }
+            }
+            _ => panic!("invalid trace {trace}"),
+        }
+    }
+}
+
+#[test]
+fn visiting_every_tab_does_not_keep_every_shell_attached() {
+    let mut view = view();
+    for number in 1..=256 {
+        let id = crate::test_pane(number);
+        assert!(view.show_viewers([id]));
+        assert!(!view.show_viewers([id]));
+        assert_eq!(view.visible_viewers(), &[id]);
+        for previous in 1..=number {
+            assert_eq!(
+                view.retains_viewer(crate::test_pane(previous)),
+                number - previous <= 4
+            );
+        }
+    }
+
+    assert!(view.show_viewers([crate::test_pane(252)]));
+    assert!(view.show_viewers([crate::test_pane(257)]));
+    assert!(view.retains_viewer(crate::test_pane(252)));
+    assert!(!view.retains_viewer(crate::test_pane(253)));
+    assert!(view.show_viewers([]));
+    assert_eq!(view.visible_viewers(), &[]);
+    assert!((1..=257).all(|pane| !view.retains_viewer(crate::test_pane(pane))));
+}
+
+#[test]
+fn a_visible_split_never_counts_against_the_recent_budget() {
+    let mut view = view();
+    assert!(view.show_viewers((1..=32).map(crate::test_pane)));
+    for id in 33..60 {
+        assert!(view.show_viewers((1..=32).chain([id]).map(crate::test_pane)));
+        assert!((1..=32).all(|pane| view.retains_viewer(crate::test_pane(pane))));
+    }
+    assert!(view.show_viewers([crate::test_pane(1)]));
+    assert!(view.retains_viewer(crate::test_pane(1)));
+    assert!((30..=32).all(|pane| view.retains_viewer(crate::test_pane(pane))));
+    assert!(view.retains_viewer(crate::test_pane(59)));
+    assert!(!view.retains_viewer(crate::test_pane(29)));
+}

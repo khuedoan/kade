@@ -1,0 +1,208 @@
+show	-,-	000000
+show	-,0	100000
+show	-,1	010000
+show	-,5	000001
+show	-,01	110000
+show	-,34	000110
+show	0,-	000000
+show	0,0	100000
+show	0,1	110000
+show	0,5	100001
+show	0,01	110000
+show	0,34	100110
+show	1,-	000000
+show	1,0	110000
+show	1,1	010000
+show	1,5	010001
+show	1,01	110000
+show	1,34	010110
+show	5,-	000000
+show	5,0	100001
+show	5,1	010001
+show	5,5	000001
+show	5,01	110001
+show	5,34	000111
+show	01,-	000000
+show	01,0	110000
+show	01,1	110000
+show	01,5	110001
+show	01,01	110000
+show	01,34	110110
+show	34,-	000000
+show	34,0	100110
+show	34,1	010110
+show	34,5	000111
+show	34,01	110110
+show	34,34	000110
+show	0,1,2,3,4,5,-,-	000000
+show	0,1,2,3,4,5,-,0	100000
+show	0,1,2,3,4,5,-,1	010000
+show	0,1,2,3,4,5,-,5	000001
+show	0,1,2,3,4,5,-,01	110000
+show	0,1,2,3,4,5,-,34	000110
+show	0,1,2,3,4,5,0,-	000000
+show	0,1,2,3,4,5,0,0	101111
+show	0,1,2,3,4,5,0,1	110111
+show	0,1,2,3,4,5,0,5	101111
+show	0,1,2,3,4,5,0,01	111111
+show	0,1,2,3,4,5,0,34	101111
+show	0,1,2,3,4,5,1,-	000000
+show	0,1,2,3,4,5,1,0	110111
+show	0,1,2,3,4,5,1,1	011111
+show	0,1,2,3,4,5,1,5	011111
+show	0,1,2,3,4,5,1,01	111111
+show	0,1,2,3,4,5,1,34	011111
+show	0,1,2,3,4,5,5,-	000000
+show	0,1,2,3,4,5,5,0	101111
+show	0,1,2,3,4,5,5,1	011111
+show	0,1,2,3,4,5,5,5	011111
+show	0,1,2,3,4,5,5,01	111111
+show	0,1,2,3,4,5,5,34	011111
+show	0,1,2,3,4,5,01,-	000000
+show	0,1,2,3,4,5,01,0	110111
+show	0,1,2,3,4,5,01,1	110111
+show	0,1,2,3,4,5,01,5	110111
+show	0,1,2,3,4,5,01,01	111111
+show	0,1,2,3,4,5,01,34	111111
+show	0,1,2,3,4,5,34,-	000000
+show	0,1,2,3,4,5,34,0	101111
+show	0,1,2,3,4,5,34,1	011111
+show	0,1,2,3,4,5,34,5	011111
+show	0,1,2,3,4,5,34,01	111111
+show	0,1,2,3,4,5,34,34	011111
+release	dormant	false	false	false	false	false
+release	dormant	false	false	false	true	false
+release	dormant	false	false	true	false	false
+release	dormant	false	false	true	true	false
+release	dormant	false	true	false	false	false
+release	dormant	false	true	false	true	false
+release	dormant	false	true	true	false	false
+release	dormant	false	true	true	true	false
+release	dormant	true	false	false	false	false
+release	dormant	true	false	false	true	false
+release	dormant	true	false	true	false	false
+release	dormant	true	false	true	true	false
+release	dormant	true	true	false	false	false
+release	dormant	true	true	false	true	false
+release	dormant	true	true	true	false	false
+release	dormant	true	true	true	true	false
+release	connecting	false	false	false	false	false
+release	connecting	false	false	false	true	false
+release	connecting	false	false	true	false	true
+release	connecting	false	false	true	true	false
+release	connecting	false	true	false	false	false
+release	connecting	false	true	false	true	false
+release	connecting	false	true	true	false	false
+release	connecting	false	true	true	true	false
+release	connecting	true	false	false	false	false
+release	connecting	true	false	false	true	false
+release	connecting	true	false	true	false	false
+release	connecting	true	false	true	true	false
+release	connecting	true	true	false	false	false
+release	connecting	true	true	false	true	false
+release	connecting	true	true	true	false	false
+release	connecting	true	true	true	true	false
+release	live	false	false	false	false	false
+release	live	false	false	false	true	false
+release	live	false	false	true	false	true
+release	live	false	false	true	true	true
+release	live	false	true	false	false	false
+release	live	false	true	false	true	false
+release	live	false	true	true	false	false
+release	live	false	true	true	true	false
+release	live	true	false	false	false	false
+release	live	true	false	false	true	false
+release	live	true	false	true	false	false
+release	live	true	false	true	true	false
+release	live	true	true	false	false	false
+release	live	true	true	false	true	false
+release	live	true	true	true	false	false
+release	live	true	true	true	true	false
+release	busy	false	false	false	false	false
+release	busy	false	false	false	true	false
+release	busy	false	false	true	false	true
+release	busy	false	false	true	true	true
+release	busy	false	true	false	false	false
+release	busy	false	true	false	true	false
+release	busy	false	true	true	false	false
+release	busy	false	true	true	true	false
+release	busy	true	false	false	false	false
+release	busy	true	false	false	true	false
+release	busy	true	false	true	false	false
+release	busy	true	false	true	true	false
+release	busy	true	true	false	false	false
+release	busy	true	true	false	true	false
+release	busy	true	true	true	false	false
+release	busy	true	true	true	true	false
+release	disconnected	false	false	false	false	false
+release	disconnected	false	false	false	true	false
+release	disconnected	false	false	true	false	true
+release	disconnected	false	false	true	true	false
+release	disconnected	false	true	false	false	false
+release	disconnected	false	true	false	true	false
+release	disconnected	false	true	true	false	false
+release	disconnected	false	true	true	true	false
+release	disconnected	true	false	false	false	false
+release	disconnected	true	false	false	true	false
+release	disconnected	true	false	true	false	false
+release	disconnected	true	false	true	true	false
+release	disconnected	true	true	false	false	false
+release	disconnected	true	true	false	true	false
+release	disconnected	true	true	true	false	false
+release	disconnected	true	true	true	true	false
+release	closed	false	false	false	false	false
+release	closed	false	false	false	true	false
+release	closed	false	false	true	false	false
+release	closed	false	false	true	true	false
+release	closed	false	true	false	false	false
+release	closed	false	true	false	true	false
+release	closed	false	true	true	false	false
+release	closed	false	true	true	true	false
+release	closed	true	false	false	false	false
+release	closed	true	false	false	true	false
+release	closed	true	false	true	false	false
+release	closed	true	false	true	true	false
+release	closed	true	true	false	false	false
+release	closed	true	true	false	true	false
+release	closed	true	true	true	false	false
+release	closed	true	true	true	true	false
+wake	dormant	true	true	true	true
+wake	dormant	true	true	false	false
+wake	dormant	true	false	true	true
+wake	dormant	true	false	false	true
+wake	dormant	false	true	true	false
+wake	dormant	false	true	false	false
+wake	dormant	false	false	true	false
+wake	dormant	false	false	false	false
+wake	disconnected	true	true	true	false
+wake	disconnected	true	true	false	false
+wake	disconnected	true	false	true	true
+wake	disconnected	true	false	false	true
+wake	disconnected	false	true	true	false
+wake	disconnected	false	true	false	false
+wake	disconnected	false	false	true	false
+wake	disconnected	false	false	false	false
+wake	connecting	true	true	true	false
+wake	connecting	true	true	false	false
+wake	connecting	true	false	true	false
+wake	connecting	true	false	false	false
+wake	connecting	false	true	true	false
+wake	connecting	false	true	false	false
+wake	connecting	false	false	true	false
+wake	connecting	false	false	false	false
+wake	live	true	true	true	false
+wake	live	true	true	false	false
+wake	live	true	false	true	false
+wake	live	true	false	false	false
+wake	live	false	true	true	false
+wake	live	false	true	false	false
+wake	live	false	false	true	false
+wake	live	false	false	false	false
+wake	closed	true	true	true	false
+wake	closed	true	true	false	false
+wake	closed	true	false	true	false
+wake	closed	true	false	false	false
+wake	closed	false	true	true	false
+wake	closed	false	true	false	false
+wake	closed	false	false	true	false
+wake	closed	false	false	false	false
