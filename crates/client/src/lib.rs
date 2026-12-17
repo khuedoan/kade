@@ -3,6 +3,7 @@
 pub mod api;
 pub mod block;
 pub mod connection;
+pub mod control;
 mod error;
 pub mod host;
 mod link;
