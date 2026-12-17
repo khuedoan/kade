@@ -1,3 +1,4 @@
+mod admission;
 mod sharing;
 
 use crate::admission::PublishedPeer;
