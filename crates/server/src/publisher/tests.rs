@@ -1,3 +1,5 @@
+mod sharing;
+
 use crate::admission::PublishedPeer;
 use crate::publisher;
 use crate::publisher::access;
@@ -77,6 +79,19 @@ impl Publisher {
         self.host.close().await;
         Ok(self.serving.await?)
     }
+}
+
+#[test]
+fn paired_devices_share_host_records() -> Result<()> {
+    // The device runtimes must outlive the async scenario and drop outside it.
+    let first = Arc::new(Device::try_new(SecretKey::generate())?);
+    let second = Arc::new(Device::try_new(SecretKey::generate())?);
+    let unknown = Arc::new(Device::try_new(SecretKey::generate())?);
+
+    runtime()?.block_on(async {
+        let scenario = sharing::run(&first, &second, &unknown);
+        time::timeout(Duration::from_secs(30), scenario).await?
+    })
 }
 
 #[tokio::test]
