@@ -22,6 +22,8 @@ use std::{future, io};
 use tokio::fs::File;
 use tokio::runtime::Builder;
 
+mod local;
+
 #[derive(Clone, Copy)]
 struct MachineFile<'a> {
     client: &'a Client,
