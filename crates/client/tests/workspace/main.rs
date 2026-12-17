@@ -3,6 +3,7 @@
 mod catalog;
 mod close;
 mod control;
+mod demand;
 mod focus;
 mod services;
 mod undo;
