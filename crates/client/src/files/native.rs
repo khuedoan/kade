@@ -23,6 +23,7 @@ use tokio::fs::File;
 use tokio::runtime::Builder;
 
 mod local;
+mod upload;
 
 #[derive(Clone, Copy)]
 struct MachineFile<'a> {
