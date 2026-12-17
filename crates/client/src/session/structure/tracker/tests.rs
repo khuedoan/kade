@@ -219,3 +219,201 @@ fn a_full_queue_can_still_replace_the_last_absolute_position() {
         Err(Rejection::Full)
     ));
 }
+
+#[test]
+fn relative_steps_separate_absolute_positions_for_the_same_divider() {
+    let mut edits = StructureTracker::default();
+    let mut request = start(&mut edits);
+    let step = |amount| SplitResize::Pane {
+        pane: target("left"),
+        amount,
+    };
+    let divider = |percent| SplitResize::Divider {
+        first: target("left"),
+        second: target("right"),
+        ratio: SplitRatio::from_percent(percent).unwrap(),
+    };
+    let operations = || [divider(40), step(5), step(-10), divider(60)];
+
+    for edit in operations() {
+        assert!(matches!(
+            submit(&mut edits, StructureEdit::Layout(LayoutEdit::Split(edit))),
+            Submission::Queued
+        ));
+    }
+
+    for expected in operations() {
+        let Some((
+            Completion::Send(ReadyEdit {
+                request: next,
+                edit: StructureEdit::Layout(LayoutEdit::Split(actual)),
+            }),
+            Ok(()),
+        )) = edits.complete(&request, Ok(None), &version(1))
+        else {
+            panic!("lost a resize");
+        };
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+        request = next;
+    }
+}
+
+#[test]
+fn an_inconsistent_receipt_cannot_release_an_earlier_confirmation() {
+    for receipt in [
+        version(2),
+        CatalogVersion {
+            epoch: OTHER,
+            revision: 4,
+        },
+    ] {
+        let mut edits = StructureTracker::default();
+        let first = start(&mut edits);
+        edits
+            .complete(
+                &first,
+                Ok(Some(EditReceipt::Updated(version(3)))),
+                &version(1),
+            )
+            .unwrap()
+            .1
+            .unwrap();
+
+        let following = start(&mut edits);
+        let result = edits.complete(
+            &following,
+            Ok(Some(EditReceipt::Updated(receipt))),
+            &version(1),
+        );
+        assert!(
+            matches!(result, Some((Completion::Settled, Err(_)))),
+            "bad receipt accepted"
+        );
+
+        edits.observe(&version(2), |_, _| true);
+        assert!(edits.pending(TAB), "released an unconfirmed edit");
+        edits.observe(&version(3), |_, _| true);
+        assert!(!edits.pending(TAB), "lost the last valid confirmation");
+    }
+}
+
+#[test]
+fn only_a_failed_creation_cancels_every_dependent_launch() {
+    for created in [false, true] {
+        let mut edits = StructureTracker::default();
+        let (admission, _worker) = mpsc::channel();
+        let edit = StructureEdit::open(
+            crate::test_pane(1),
+            LaunchTarget::Window {
+                session: SessionScope::Ungrouped,
+                directory: LaunchDirectory::Default,
+            },
+            admission,
+        );
+        let Submission::Send(ReadyEdit { request: first, .. }) = submit(&mut edits, edit) else {
+            panic!("missing tab creation")
+        };
+        let (first_split, _) = mpsc::channel();
+        let (sibling, sibling_rx) = mpsc::channel();
+        enqueue(&mut edits, split(first_split, 2));
+        enqueue(&mut edits, split(sibling, 3));
+
+        let result = created.then_some(None).ok_or(Error::Denied);
+        let (next, status) = edits.complete(&first, result, &version(1)).unwrap();
+        if !created {
+            assert!(status.is_err(), "missed creation error");
+            assert!(
+                matches!(next, Completion::OpenFailed),
+                "continued a failed creation"
+            );
+            assert!(
+                matches!(sibling_rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)),
+                "launch was not canceled"
+            );
+            continue;
+        }
+
+        let Completion::Send(ReadyEdit {
+            request: second,
+            edit: StructureEdit::Open(_),
+        }) = next
+        else {
+            panic!("missing first split");
+        };
+        let Some((Completion::Send(third), Err(_))) =
+            edits.complete(&second, Err(Error::Denied), &version(1))
+        else {
+            panic!("refusing a split canceled an independent sibling");
+        };
+        let owner = third.request().clone();
+        let host = Host::local("test".into(), || unreachable!());
+        assert!(matches!(
+            third.dispatch(&host, |_| Geometry::INITIAL, |_| Some(target("left"))),
+            Handoff::Viewer
+        ));
+        let sibling = sibling_rx.recv().unwrap();
+        assert!(owner.matches(&sibling.request), "lost sibling launch");
+        assert!(
+            matches!(sibling.target, Ok(LaunchTarget::Split { anchor, .. }) if anchor == target("left"))
+        );
+    }
+}
+
+#[test]
+fn a_receipt_from_a_new_host_does_not_release_more_writes_to_it() {
+    let mut edits = StructureTracker::default();
+    let request = start(&mut edits);
+    enqueue(&mut edits, resize("right", 60));
+    let replacement = CatalogVersion {
+        epoch: OTHER,
+        revision: 1,
+    };
+    let outcome = edits.complete(
+        &request,
+        Ok(Some(EditReceipt::Updated(replacement))),
+        &version(7),
+    );
+    assert!(
+        matches!(outcome, Some((Completion::Reconcile, Err(_)))),
+        "sent an old resize to the new host"
+    );
+    assert!(!edits.pending(TAB), "held a stale edit");
+}
+
+#[test]
+fn disconnect_releases_waiting_launches_and_drops_late_replies() {
+    let mut edits = StructureTracker::default();
+    let original = start(&mut edits);
+    let (send, receive) = mpsc::channel();
+    enqueue(&mut edits, split(send, 2));
+    edits.clear();
+    assert!(
+        matches!(receive.try_recv(), Err(mpsc::TryRecvError::Disconnected)),
+        "queued launch survived disconnect"
+    );
+
+    let active = start(&mut edits);
+    assert!(
+        edits
+            .complete(
+                &original,
+                Ok(Some(EditReceipt::Updated(version(6)))),
+                &version(4)
+            )
+            .is_none(),
+        "an old reply affected the reconnected tab"
+    );
+    assert!(
+        edits
+            .complete(
+                &active,
+                Ok(Some(EditReceipt::Updated(version(7)))),
+                &version(4)
+            )
+            .is_some(),
+        "lost new gesture"
+    );
+}
