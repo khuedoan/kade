@@ -187,3 +187,135 @@ impl FromStr for PaneHandoff {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::HostSnapshot;
+    use kade_protocol::api::catalog::WorkspaceSnapshot;
+    use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    const TARGET: &str = concat!(
+        "1:5866666666666666666666666666666666666666666666666666666666666666:",
+        "00000000000000000000000000000001:",
+        "00000000000000000000000000000002:",
+        "00000000000000000000000000000003"
+    );
+
+    #[test]
+    fn pane_handoff_accepts_only_the_canonical_reference() {
+        let target: PaneHandoff = TARGET.parse().unwrap();
+        assert_eq!(target.to_string(), TARGET);
+        assert_eq!(&TARGET[2..66], target.peer().as_str());
+
+        for invalid in [
+            TARGET.replacen("1:", "2:", 1),
+            format!("{}A", &TARGET[..TARGET.len() - 1]),
+            TARGET.replacen("01:", "00:", 1),
+            TARGET.replacen("02:", "00:", 1),
+            TARGET.replacen("03", "00", 1),
+            format!("{TARGET}:new tab"),
+            format!(" {TARGET}"),
+            TARGET.replacen(':', "/", 1),
+        ] {
+            assert_eq!(
+                invalid.parse::<PaneHandoff>(),
+                Err(InvalidHandoff),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn pane_handoff_checks_the_peer_and_exact_live_process() {
+        let target: PaneHandoff = TARGET.parse().unwrap();
+        let process = target.process;
+        let host = HandoffHost(target.peer());
+        let other = "14361b133182ce7aa97ddf22370a7fe436446e30323f3ec0c7a2ea4cd95c58da"
+            .parse()
+            .unwrap();
+        let snapshot = |process: ProcessRef| {
+            Arc::new(HostSnapshot::from(
+                serde_json::from_value::<WorkspaceSnapshot>(json!({
+                    "protocol": WORKSPACE_PROTOCOL,
+                    "epoch": process.boot,
+                    "revision": 1,
+                    "host_build": {"version": "test"},
+                    "split_policy": "auto_balance",
+                    "undo_seconds": 60,
+                    "terminals": [{
+                        "name": "shell",
+                        "block_id": process.block,
+                        "process_id": process.process
+                    }],
+                    "sessions": [],
+                    "windows": [{
+                        "id": "00000000000000000000000000000004",
+                        "is_active": true,
+                        "focused_block_id": process.block,
+                        "layout": {
+                            "name": "Shell",
+                            "blocks": [process.block],
+                            "tree": {"k": "p", "i": 0}
+                        }
+                    }]
+                }))
+                .unwrap(),
+            ))
+        };
+        let mut workspace = Workspace::default();
+        assert_eq!(target.resolve(host, &workspace), None);
+
+        workspace.update(&snapshot(process)).unwrap();
+        assert_eq!(target.resolve(host, &workspace), Some(process));
+        assert_eq!(target.resolve(HandoffHost(&other), &workspace), None);
+        assert_eq!(
+            PaneHandoff::current(host, &workspace, process).as_ref(),
+            Some(&target)
+        );
+
+        workspace.disconnect();
+        assert_eq!(target.resolve(host, &workspace), None);
+        assert!(PaneHandoff::current(host, &workspace, process).is_none());
+
+        for replacement in [
+            ProcessRef {
+                process: "00000000000000000000000000000004".parse().unwrap(),
+                ..process
+            },
+            ProcessRef {
+                boot: "00000000000000000000000000000004".parse().unwrap(),
+                ..process
+            },
+        ] {
+            let mut workspace = Workspace::default();
+            workspace.update(&snapshot(replacement)).unwrap();
+            assert_eq!(target.resolve(host, &workspace), None);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pane_handoff_scopes_the_local_public_id_to_its_workspace() {
+        let workspace = tempfile::tempdir().unwrap();
+        let path = workspace.path().canonicalize().unwrap();
+        let default = Host::local(path.clone(), || unreachable!());
+        let wrong_socket = Host::socket(path.join("other.sock")).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let wrong_workspace = Host::directory(other.path()).unwrap();
+        let target: PaneHandoff = TARGET.parse().unwrap();
+
+        assert!(HandoffHost::remote(&default).is_none());
+        assert!(LocalPublisher::probe(&path).is_none());
+
+        let publisher = LocalPublisher {
+            workspace: path,
+            peer: target.peer().clone(),
+        };
+        assert!(target.matches_host(publisher.host(&default).unwrap()));
+        assert!(publisher.host(&wrong_socket).is_none());
+        assert!(publisher.host(&wrong_workspace).is_none());
+    }
+}
