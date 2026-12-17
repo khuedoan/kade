@@ -84,3 +84,63 @@ impl Directory {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirming_an_older_edit_preserves_a_newer_name() {
+        let entry = HostEntry {
+            id: "5866666666666666666666666666666666666666666666666666666666666666".into(),
+            name: "First".into(),
+            route: None,
+        };
+        let sent = HostEdit::Save(entry.clone());
+        let mut directory = Directory::default();
+        directory.queue(sent.clone());
+        directory.queue(HostEdit::Save(HostEntry {
+            name: "Second".into(),
+            ..entry.clone()
+        }));
+        directory.confirm(vec![entry], &[sent]);
+        assert_eq!(directory.edits.len(), 1);
+        let hosts = directory.resolved("home");
+        assert_eq!(hosts[0].label, "Second");
+        assert!(hosts[0].key.is_shared());
+    }
+
+    #[test]
+    fn cached_hosts_reject_invalid_addresses_in_entries_and_edits() {
+        let entry = HostEntry {
+            id: "a".into(),
+            name: "Build".into(),
+            route: Some("kadepair1.invalid".into()),
+        };
+        let directory = Directory {
+            entries: vec![entry.clone()],
+            edits: vec![HostEdit::Save(HostEntry {
+                id: "b".into(),
+                ..entry
+            })],
+        };
+        assert!(directory.resolved("home").is_empty());
+    }
+
+    #[test]
+    fn a_late_refresh_cannot_restore_a_forgotten_host() {
+        let entry = HostEntry {
+            id: "5866666666666666666666666666666666666666666666666666666666666666".into(),
+            name: "Build".into(),
+            route: None,
+        };
+        let mut directory = Directory::default();
+        let sent = HostEdit::Save(entry.clone());
+        directory.queue(sent.clone());
+        directory.queue(HostEdit::Forget {
+            id: entry.id.clone(),
+        });
+        directory.confirm(vec![entry], &[sent]);
+        assert!(directory.resolved("home").is_empty());
+    }
+}

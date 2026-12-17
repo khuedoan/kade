@@ -540,3 +540,96 @@ impl ClientPool {
         Directory::update(dir, home, |saved| saved.confirm(entries, &edits))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+
+    #[test]
+    fn public_hosts_need_only_a_name_and_key() -> Result<()> {
+        let id = "5866666666666666666666666666666666666666666666666666666666666666";
+        let mut host = SavedHost::try_new(id.into(), "Atlas".into())?;
+        host.explicit_label = false;
+        let dir = tempfile::tempdir()?;
+        write_record(dir.path(), &host)?;
+        let path = dir.path().join(format!("{id}.host"));
+        assert_eq!(fs::read_to_string(&path)?, format!("{id}\nAtlas"));
+        assert!(read_record(&path)? == host);
+        let entry = read_record(&path)?.into_entry();
+        let json = serde_json::to_value(&entry)?;
+        assert_eq!(json, serde_json::json!({"id": id, "name": "Atlas"}));
+        let saved: HostEntry = serde_json::from_value(json)?;
+        saved.validate(&address::public_id(saved.address())?)?;
+        assert_eq!(saved.address(), id);
+        host.label = "Iroh · 012345AbCd".into();
+        host.explicit_label = true;
+        write_record(dir.path(), &host)?;
+        assert!(read_record(&path)? == host);
+        fs::write(&path, id)?;
+        assert!(read_record(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reported_hostnames_update_automatic_labels_and_preserve_explicit_labels() -> Result<()> {
+        let id = "5866666666666666666666666666666666666666666666666666666666666666";
+        let dir = tempfile::tempdir()?;
+        let mut host = SavedHost::try_new(id.into(), "Studio".into())?;
+        let path = dir.path().join(host.key.filename());
+
+        write_record(dir.path(), &host)?;
+        update_local_name(dir.path(), host.key.id(), "Reported")?;
+        assert_eq!(read_record(&path)?.label, "Studio");
+
+        host.explicit_label = false;
+        write_record(dir.path(), &host)?;
+        update_local_name(dir.path(), host.key.id(), "Reported")?;
+        assert_eq!(read_record(&path)?.label, "Reported");
+        Ok(())
+    }
+
+    #[test]
+    fn reopening_a_saved_host_keeps_its_route_policy() -> Result<()> {
+        use iroh::{EndpointAddr, SecretKey};
+        use kade_transport::iroh::Device;
+
+        let key = SecretKey::generate().public();
+        let direct = EndpointAddr::new(key).with_ip_addr(([127, 0, 0, 1], 7777).into());
+        let pool = ClientPool::with_device(Arc::new(Device::try_new(SecretKey::generate())?));
+        for address in [key.to_string(), address::ticket(&direct)?] {
+            let saved = SavedHost::try_new(address.clone(), "Office".into())?;
+            let host = pool.reopen(&saved)?;
+            let client = host.remote_client().unwrap();
+            assert_eq!(client.target_id(), saved.key.id());
+            assert_eq!(client.saved_address()?, address);
+        }
+
+        pool.close();
+        let saved = SavedHost::try_new(key.to_string(), "Office".into())?;
+        assert!(pool.reopen(&saved).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_keys_do_not_reach_a_host_file() {
+        for id in ["../local", "a/b", "", "kadepair1.invalid"] {
+            id.parse::<PeerId>().unwrap_err();
+            assert!(SavedHost::try_new(id.into(), "Laptop".into()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_late_edit_cannot_change_another_directory() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let selected = "5866666666666666666666666666666666666666666666666666666666666666";
+        save_file(dir.path(), "home", selected.as_bytes())?;
+        let stale = "14361b133182ce7aa97ddf22370a7fe436446e30323f3ec0c7a2ea4cd95c58da";
+        assert!(matches!(
+            Directory::update(dir.path(), stale, |_| panic!("stale home")),
+            Err(Error::HomeChanged)
+        ));
+        assert!(!dir.path().join(format!("shared-{stale}.json")).exists());
+        Ok(())
+    }
+}
