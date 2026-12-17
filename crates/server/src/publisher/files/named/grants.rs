@@ -380,3 +380,62 @@ pub(super) fn entry(name: &OsStr) -> Result<&str, Error> {
     }
     Ok(name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Lifetime, WriteGrant, WriteGrants};
+    use anyhow::Result;
+    use std::fs;
+
+    #[test]
+    fn a_narrower_or_reissued_grant_stops_an_earlier_upload() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let destination = root.join("out");
+        fs::create_dir(&destination)?;
+        let grants = WriteGrants::open([WriteGrant::Tree(root)])?;
+        let before = grants.select(&destination)?;
+        assert!(grants.permits(&destination, &before));
+        let grant = || WriteGrant::Directory(destination.clone());
+        grants.allow(grant(), Lifetime::Session, |_| Ok(()))?;
+        assert!(!grants.permits(&destination, &before));
+        let active = grants.select(&destination)?;
+        grants.allow(grant(), Lifetime::Session, |_| Ok(()))?;
+        assert!(grants.permits(&destination, &active));
+        grants.withdraw(&destination, |_| Ok(()))?;
+        grants.allow(grant(), Lifetime::Session, |_| Ok(()))?;
+        assert!(!grants.permits(&destination, &active));
+        Ok(())
+    }
+
+    #[test]
+    fn a_rebuilt_directory_is_only_available_to_the_next_upload() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let path = root.join("build");
+        let destination = path.join("out");
+        fs::create_dir_all(&destination)?;
+        let grants = WriteGrants::open([WriteGrant::Tree(path.clone())])?;
+        let first = grants.select(&destination)?;
+        let selected = first.parent(&destination)?;
+        first.check(&destination, &selected)?;
+
+        fs::rename(&path, root.join("backup"))?;
+        fs::create_dir_all(&destination)?;
+        assert!(matches!(
+            first.check(&destination, &selected),
+            Err(Error::GrantChanged)
+        ));
+
+        let next = grants.select(&destination)?;
+        let current = next.parent(&destination)?;
+        next.check(&destination, &current)?;
+        fs::rename(&destination, path.join("previous"))?;
+        fs::create_dir(&destination)?;
+        assert!(matches!(
+            next.check(&destination, &current),
+            Err(Error::GrantChanged)
+        ));
+        Ok(())
+    }
+}
