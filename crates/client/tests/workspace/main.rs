@@ -1,6 +1,7 @@
 //! A client without a window uses the same admission and confirmation rules.
 
 mod catalog;
+mod close;
 mod control;
 mod focus;
 mod services;
