@@ -295,3 +295,6 @@ fn listen(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
