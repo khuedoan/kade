@@ -98,3 +98,71 @@ pub(crate) fn restore<'a>(
         Restore::Show
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::iter;
+
+    #[test]
+    fn early_input_and_backpressure_do_not_change_screen_readiness() {
+        let mut status = ScreenStatus::Connecting;
+        assert!(status.sent(Ok(())));
+        assert!(!status.has_screen());
+        assert!(!status.sent(Err(InputError::Full)));
+        assert_eq!(
+            restore(true, true, iter::once(Some(&status))),
+            Restore::Wait
+        );
+        assert!(status.sent(Ok(())));
+        assert!(matches!(status, ScreenStatus::Connecting));
+
+        status = ScreenStatus::Live;
+        assert!(!status.sent(Err(InputError::Full)));
+        assert_eq!(
+            restore(true, true, iter::once(Some(&status))),
+            Restore::Show
+        );
+        assert!(status.sent(Ok(())));
+        assert!(matches!(status, ScreenStatus::Live));
+        assert!(!status.sent(Err(InputError::Connecting)));
+        assert!(!status.has_screen());
+        assert!(!status.sent(Err(InputError::Disconnected)));
+        assert!(status.is_closed());
+    }
+
+    fn screen(label: &str) -> Option<ScreenStatus> {
+        Some(match label {
+            "connecting" => ScreenStatus::Connecting,
+            "live" => ScreenStatus::Live,
+            "busy" => ScreenStatus::Backpressure,
+            "disconnected" => ScreenStatus::Disconnected,
+            "closed" => ScreenStatus::Closed(String::new()),
+            "missing" => return None,
+            _ => panic!("unknown screen state {label}"),
+        })
+    }
+
+    #[test]
+    fn lean_undo_screens() {
+        for trace in include_str!("../../tests/fixtures/undo-screens.tsv").lines() {
+            let [target, catalog, a, b, result] =
+                trace.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let screens = [screen(a), screen(b)];
+
+            let actual = restore(
+                target.parse().unwrap(),
+                catalog.parse().unwrap(),
+                screens.iter().map(Option::as_ref),
+            );
+
+            let expected = match result {
+                "cancel" => Restore::Cancel,
+                "wait" => Restore::Wait,
+                "show" => Restore::Show,
+                _ => panic!("unknown decision {result}"),
+            };
+            assert_eq!(actual, expected, "{trace}");
+        }
+    }
+}
