@@ -220,3 +220,181 @@ fn distinguish(rows: &mut [Observation]) {
         entry.heading = heading;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{HostActivity, TerminalPresentation};
+    use crate::session::DisplayMetadata;
+    use crate::workspace::BlockView;
+    use kade_protocol::api::activity::{
+        ForegroundProcess, PaneActivity, TerminalMetadata, TerminalProgress,
+    };
+    use kade_protocol::terminal::{Activity, Address};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn build() -> PaneActivity {
+        PaneActivity {
+            address: Address::decode(&[1; 48]).unwrap(),
+            session_id: None,
+            session: None,
+            pane: "shell".into(),
+            tab: None,
+            title: "Build".into(),
+            program: None,
+            program_name: None,
+            activity: Activity::Working,
+            summary: "Working".into(),
+        }
+    }
+
+    #[test]
+    fn host_renames_preserve_age_and_absent_panes_lose_their_history() {
+        let mut host = HostActivity::default();
+        let now = Instant::now();
+        let later = now + Duration::from_secs(30);
+
+        let mut row = build();
+        host = host.updated(vec![row.clone()], now);
+        assert_eq!(host.reports().next().unwrap().changed, None);
+
+        row.summary = "Working · 40%".into();
+        host = host.updated(vec![row.clone()], now);
+        row.session = Some("Atlas".into());
+        host = host.updated(vec![row.clone()], later);
+        assert_eq!(host.reports().next().unwrap().changed, Some(now));
+
+        host = host.updated(Vec::new(), later);
+        assert!(host.get("shell").is_none());
+
+        host = host.updated(vec![row], later);
+        assert_eq!(host.reports().next().unwrap().changed, Some(later));
+    }
+
+    #[test]
+    fn views_share_progress_and_only_join_exact_process_reports() {
+        let mut row = build();
+        let process = row.address;
+        let terminal = TerminalMetadata {
+            address: process,
+            title: Some("Cargo.toml".into()),
+            directory: Some("/work/kade".into()),
+            foreground: Some(ForegroundProcess {
+                pid: 1.try_into().unwrap(),
+                start: 1,
+                name: "nvim".into(),
+            }),
+            program: None,
+            status: None,
+            progress: Some(TerminalProgress::Running(42)),
+            ports: Vec::new(),
+            exit_code: None,
+        };
+        let mut host = Arc::new(HostActivity::default());
+        host.publish_metadata([(process, Arc::new(DisplayMetadata::new(terminal)))].into());
+        let view = host.presentation("shell", process);
+        assert_eq!(view.program, Some("nvim"));
+        assert_eq!(view.title, Some("Cargo.toml"));
+        assert_eq!(view.directory, Some("/work/kade"));
+        assert_eq!(view.activity, Some((Activity::Working, "Working · 42%")));
+        assert_eq!(view.automatic_title(), Some("Cargo.toml"));
+
+        row.program_name = Some("Codex".into());
+        row.activity = Activity::Blocked;
+        row.summary = "Waiting for permission".into();
+        let next = host.updated(vec![row], Instant::now());
+        assert!(Arc::ptr_eq(&host.metadata, &next.metadata));
+        let joined = next.presentation("shell", process);
+        assert_eq!(joined.title, Some("Codex"));
+        assert_eq!(
+            joined.activity,
+            Some((Activity::Blocked, "Waiting for permission"))
+        );
+        let replacement = Address::decode(&[2; 48]).unwrap();
+        let pane = BlockView {
+            process,
+            label: None,
+            name: "shell-0123456789abcdef0123456789abcdef",
+            title: "Shell 2",
+        };
+        assert_eq!(pane.display_label(view), "Cargo.toml");
+        assert_eq!(pane.display_label(joined), "Codex");
+        let detached = BlockView {
+            process: replacement,
+            ..pane
+        };
+        assert_eq!(
+            detached.display_label(next.presentation(detached.name, replacement)),
+            "Shell 2"
+        );
+        let labeled = BlockView {
+            label: Some("Review"),
+            ..pane
+        };
+        assert_eq!(labeled.display_label(joined), "Review");
+        assert_eq!(
+            next.presentation("shell", replacement),
+            TerminalPresentation::default()
+        );
+    }
+
+    #[test]
+    fn automatic_window_titles_use_program_then_folder_without_a_title() {
+        let directory = Some("/work/kade/");
+        let display = TerminalPresentation {
+            directory,
+            program: Some("sh"),
+            ..TerminalPresentation::default()
+        };
+        assert_eq!(display.automatic_title(), Some("sh"));
+        let folder = TerminalPresentation {
+            program: None,
+            ..display
+        };
+        assert_eq!(folder.automatic_title(), Some("kade"));
+        assert_eq!(
+            TerminalPresentation {
+                directory: Some("/"),
+                ..folder
+            }
+            .automatic_title(),
+            Some("/")
+        );
+    }
+
+    #[test]
+    fn metadata_changes_reuse_program_headings_and_their_generation_checks() {
+        let mut editor = build();
+        editor.program = Some("Codex".into());
+        let mut agent = editor.clone();
+        agent.address = Address::decode(&[2; 48]).unwrap();
+        agent.pane = "agent".into();
+        let mut host =
+            Arc::new(HostActivity::default().updated(vec![editor, agent], Instant::now()));
+        let titles = |host: &HostActivity| {
+            host.reports()
+                .map(|row| row.heading.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&host), ["1 · Build · Codex", "2 · Build · Codex"]);
+        let initial = Arc::clone(&host);
+        let process = host.get("agent").unwrap().address;
+        let metadata = TerminalMetadata {
+            address: process,
+            title: Some("Build logs".into()),
+            directory: None,
+            foreground: None,
+            program: None,
+            status: None,
+            progress: None,
+            ports: Vec::new(),
+            exit_code: None,
+        };
+        host.publish_metadata([(process, Arc::new(DisplayMetadata::new(metadata)))].into());
+        assert!(Arc::ptr_eq(&host.rows, &initial.rows));
+        assert!(!Arc::ptr_eq(&host, &initial));
+        let fresh = host.updated(vec![build()], Instant::now());
+        assert!(!Arc::ptr_eq(&host.rows, &fresh.rows));
+        assert_eq!(titles(&fresh), ["Build"]);
+    }
+}
