@@ -5,6 +5,7 @@ pub mod block;
 pub mod connection;
 pub mod control;
 mod error;
+pub mod handoff;
 pub mod host;
 mod link;
 pub mod pairing;
