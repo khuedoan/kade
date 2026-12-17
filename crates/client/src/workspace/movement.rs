@@ -212,3 +212,36 @@ impl Host {
             .moved()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{CatalogVersion, check_receipt};
+
+    #[test]
+    fn lean_move_receipts() -> anyhow::Result<()> {
+        for line in include_str!("../../tests/fixtures/move-receipts.tsv").lines() {
+            let [issuer, committed, live, seen, accepted, visible]: [&str; 6] =
+                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let revision = committed.parse()?;
+            let receipt = (issuer != "-").then(|| CatalogVersion {
+                epoch: super::BootId(issuer.parse().unwrap()),
+                revision,
+            });
+            let catalog = CatalogVersion {
+                epoch: super::BootId(live.parse()?),
+                revision: seen.parse()?,
+            };
+            assert_eq!(
+                receipt.is_some_and(|receipt| check_receipt(catalog.epoch, receipt).is_ok()),
+                accepted.parse::<bool>()?,
+                "{line}"
+            );
+            assert_eq!(
+                receipt.is_some_and(|receipt| catalog.observes(&receipt)),
+                visible.parse::<bool>()?,
+                "{line}"
+            );
+        }
+        Ok(())
+    }
+}
