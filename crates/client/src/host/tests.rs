@@ -378,3 +378,196 @@ fn a_rejected_bootstrap_retires_its_stream_before_the_next_update() {
     assert!(rejected);
     assert!(host.current().is_none());
 }
+
+#[test]
+fn titles_follow_the_selected_block_and_never_cross_process_generations() {
+    use kade_protocol::api::activity::{MetadataSnapshot, MetadataVersion, TerminalMetadata};
+    let mut host = ServerEngine::default();
+    let connection = connect(&mut host);
+    let view = host.current().unwrap();
+    let process = view
+        .workspace
+        .focused(&view.workspace.tabs()[0])
+        .unwrap()
+        .process;
+    let row = TerminalMetadata {
+        address: process,
+        title: Some("nvim".into()),
+        directory: Some("/src".into()),
+        foreground: None,
+        program: None,
+        status: None,
+        progress: None,
+        ports: Vec::new(),
+        exit_code: None,
+    };
+    let now = Instant::now();
+    let metadata = |epoch, revision, terminals| {
+        let version = MetadataVersion { epoch, revision };
+        Event::Activity(
+            connection.clone(),
+            Ok(ActivityUpdate::Metadata(MetadataSnapshot {
+                version,
+                terminals,
+            })),
+        )
+    };
+    host.receive(metadata(process.boot, 2, vec![row]), now)
+        .unwrap();
+    let other = serde_json::from_value(json!("8".repeat(32))).unwrap();
+    for (epoch, revision) in [(process.boot, 1), (process.boot, 2), (other, 3)] {
+        assert!(
+            host.receive(metadata(epoch, revision, Vec::new()), now)
+                .is_none()
+        );
+    }
+    let old = host.current().unwrap().clone();
+    let mut next = workspace(2);
+    next.catalog.terminals[0].process_id = serde_json::from_value(json!("6".repeat(32))).unwrap();
+    host.receive(Event::Update(connection, next), now).unwrap();
+    let view = host.current().unwrap();
+    let replacement = view.workspace.focused(&view.workspace.tabs()[0]).unwrap();
+    assert!(view.activity.metadata(replacement.process).is_none());
+    assert_eq!(
+        old.activity.metadata(process).unwrap().title.as_deref(),
+        Some("nvim")
+    );
+}
+
+#[test]
+fn a_background_window_presents_its_focused_split_before_attachment() {
+    let mut next = workspace(2);
+    let mut second = next.catalog.terminals[0].clone();
+    second.name = "compiler".to_owned();
+    second.block_id = "6".repeat(32).parse().unwrap();
+    second.process_id = "7".repeat(32).parse().unwrap();
+    let window = &mut next.windows[0];
+    window.layout.blocks.push(second.block_id);
+    window.layout.tree = serde_json::from_value(json!({
+        "k":"s", "d":"x", "r":0.5, "a":{"k":"p","i":0}, "b":{"k":"p","i":1}
+    }))
+    .unwrap();
+    window.focus.focused_block_id = second.block_id;
+    next.catalog.terminals.push(second);
+    let view = super::HostSnapshot::from(next);
+    let focused = view.focused(&view.tabs()[0]).unwrap();
+    assert_eq!(focused.name, "compiler");
+    assert_eq!(Some(focused.process), view.catalog.process("compiler"));
+}
+
+#[test]
+fn a_session_updates_only_for_its_own_windows_and_resources() {
+    use kade_protocol::api::block::{BlockMetadata, ServiceSpec, ServiceView};
+    use kade_protocol::api::session::SessionView;
+    let mut host = ServerEngine::default();
+    let connection = connect(&mut host);
+    let now = Instant::now();
+    let publish = |host: &mut ServerEngine, snapshot| {
+        assert!(matches!(
+            host.receive(Event::Update(connection.clone(), snapshot), now),
+            Some(Change::Workspace)
+        ));
+    };
+    let build = "3".repeat(32).parse().unwrap();
+    let other = "5".repeat(32).parse().unwrap();
+    let initial = host.session(Some(build)).unwrap();
+    let shell = initial.blocks().ids()[0];
+    let Some(BlockMetadata::Terminal {
+        location: Some(position),
+        ..
+    }) = initial.blocks().get(shell).map(|b| &b.metadata)
+    else {
+        panic!("missing terminal location");
+    };
+    assert_eq!(Some(position.window), initial.active_window());
+    assert!(position.focused);
+
+    let mut added = workspace(2);
+    added.catalog.sessions.push(SessionView {
+        id: other,
+        name: "Other".into(),
+    });
+    let service = ServiceView {
+        block_id: "9".repeat(32).parse().unwrap(),
+        session: Some(other),
+        provider: ServiceSpec::Filesystem {
+            root: "/tmp".into(),
+        },
+    };
+    added.catalog.services.push(service.clone());
+    publish(&mut host, added.clone());
+    let background = host.session(Some(other)).unwrap();
+    assert_eq!(background.blocks().ids(), &[service.block_id]);
+    assert!(!background.is_empty());
+    assert_eq!(background.windows(), &[]);
+    assert!(Arc::ptr_eq(&initial, &host.session(Some(build)).unwrap()));
+
+    added.catalog.version.revision = 3;
+    added.catalog.terminals[0].label = Some("CI".into());
+    publish(&mut host, added.clone());
+    let renamed = host.session(Some(build)).unwrap();
+    assert_eq!(renamed.version().revision, 3);
+    assert_eq!(
+        renamed
+            .blocks()
+            .changes(initial.blocks())
+            .collect::<Vec<_>>(),
+        [shell]
+    );
+    assert!(Arc::ptr_eq(
+        &background,
+        &host.session(Some(other)).unwrap()
+    ));
+
+    added.catalog.version.revision = 4;
+    added.catalog.services.clear();
+    publish(&mut host, added);
+    let empty = host.session(Some(other)).unwrap();
+    assert!(empty.is_empty());
+    assert_eq!(
+        empty
+            .blocks()
+            .changes(background.blocks())
+            .collect::<Vec<_>>(),
+        [service.block_id]
+    );
+    assert!(Arc::ptr_eq(&renamed, &host.session(Some(build)).unwrap()));
+}
+
+#[test]
+fn session_subscribers_ignore_unrelated_publications_and_resume_after_disconnect() {
+    use kade_protocol::api::session::SessionView;
+    use std::future::Future as _;
+    use std::task::{Context, Poll, Waker};
+    let mut host = ServerEngine::default();
+    let connection = connect(&mut host);
+    let id = "3".repeat(32).parse().unwrap();
+    let mut feed = host.subscribe(Some(id)).unwrap();
+    let poll = |feed: &mut super::SessionFeed| {
+        let next = std::pin::pin!(feed.changed());
+        next.poll(&mut Context::from_waker(Waker::noop()))
+    };
+    let mut changed = workspace(2);
+    changed.catalog.sessions.push(SessionView {
+        id: "5".repeat(32).parse().unwrap(),
+        name: "Background".into(),
+    });
+    let now = Instant::now();
+    let _background = host.receive(Event::Update(connection.clone(), changed), now);
+    assert_eq!(poll(&mut feed), Poll::Pending);
+    let mut renamed = workspace(3);
+    renamed.catalog.sessions[0].name = "Editor".into();
+    let _renamed = host.receive(Event::Update(connection.clone(), renamed), now);
+    assert_eq!(poll(&mut feed), Poll::Ready(true));
+    assert_eq!(feed.current().unwrap().session().unwrap().name, "Editor");
+    let _lost = host.receive(Event::Lost(connection), now);
+    assert_eq!(poll(&mut feed), Poll::Ready(true));
+    assert!(feed.current().is_none());
+
+    let lease = host.endpoint().connect();
+    let next = lease.connection();
+    let _attempt = host.receive(Event::Opening(lease), now);
+    let _connected = host.receive(Event::Bootstrap(next, workspace(4)), now);
+    assert_eq!(poll(&mut feed), Poll::Ready(true));
+    assert_eq!(feed.current().unwrap().session().unwrap().name, "Build");
+}
