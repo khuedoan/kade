@@ -531,3 +531,6 @@ impl super::Driver {
         received
     }
 }
+
+#[cfg(test)]
+mod tests;
