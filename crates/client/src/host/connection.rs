@@ -456,3 +456,69 @@ impl Host {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+fn control_progresses_while_terminal_data_is_unread() -> Result<()> {
+    use kade_transport::local::UnixListener;
+    use std::io::{Read as _, Write as _};
+    let dir = tempfile::tempdir()?;
+    let listener = UnixListener::bind(dir.path().join("tty.sock"))?;
+    let host = Host::directory(dir.path())?;
+    let _terminal = host.control(Duration::from_secs(1))?;
+    let (mut data, _) = listener.accept()?;
+    data.write_all(b"pending")?;
+    let mut command = host.control(Duration::from_secs(1))?;
+    listener.set_nonblocking(true)?;
+    let (mut control, _) = listener.accept()?;
+    control.write_all(b"done")?;
+    let mut result = [0; 4];
+    command.read.read_exact(&mut result)?;
+    assert_eq!(&result, b"done");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn default_and_explicit_workspaces_accept_the_same_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = kade_paths::canonicalize(dir.path())?;
+    let default = Host::local(path, || unreachable!());
+    let explicit = Host::directory(dir.path())?;
+    assert!(default.control_ready());
+    assert!(explicit.control_ready());
+    assert_eq!(
+        explicit.workspace_directory(),
+        default.workspace_directory()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_workspace_key_does_not_change_when_a_link_moves() -> Result<()> {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir()?;
+    let alias = dir.path().join("current");
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    fs::create_dir(&first)?;
+    fs::create_dir(&second)?;
+    symlink(&first, &alias)?;
+    let host = Host::directory(&alias)?;
+    let original = Host::directory(&first)?;
+    assert!(!host.is_this_computer());
+    assert!(!host.is_remote());
+    assert!(host.control_ready());
+    assert!(Host::local(alias.clone(), || unreachable!()).control_ready());
+    fs::remove_file(&alias)?;
+    symlink(&second, &alias)?;
+    assert_eq!(host.identity(), original.identity());
+    assert_ne!(host.identity(), Host::directory(&alias)?.identity());
+    assert_eq!(host.workspace_directory(), original.workspace_directory());
+    fs::remove_dir(&first)?;
+    symlink(&second, &first)?;
+    assert!(!host.control_ready());
+    Ok(())
+}
