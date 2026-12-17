@@ -141,3 +141,6 @@ fn launch(
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod tests;
