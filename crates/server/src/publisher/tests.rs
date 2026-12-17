@@ -1,5 +1,7 @@
 mod admission;
 mod sharing;
+mod snapshot;
+mod workspace;
 
 use crate::admission::PublishedPeer;
 use crate::publisher;
