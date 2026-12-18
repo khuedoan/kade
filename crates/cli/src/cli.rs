@@ -5,6 +5,7 @@ mod inspect;
 mod list;
 mod stream;
 mod targets;
+mod tty;
 
 use crate::api::print_api;
 use anyhow::{Context as _, Result};
@@ -66,6 +67,11 @@ pub(super) enum WorkspaceCommand {
     /// Watch programs running on the host.
     #[command(subcommand)]
     Activity(Activity),
+    /// Attach to a running terminal.
+    Tty {
+        #[arg(default_value = "main")]
+        name: String,
+    },
 }
 
 impl Command {
@@ -101,6 +107,7 @@ impl WorkspaceCommand {
             Self::List(format) => list::sessions(destination, format),
             Self::Terminals => stream::list_terminals(destination),
             Self::Activity(Activity::Watch) => stream::activity(destination),
+            Self::Tty { name } => tty::attach(destination, &stream::binding(destination, &name)?),
         }
     }
 }
