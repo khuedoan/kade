@@ -1,6 +1,8 @@
 mod publisher;
+mod upgrade;
 
 pub(super) use publisher::enable as enable_publisher;
+pub(super) use upgrade::{ManagedUpload, apply_upload};
 
 use super::super::local::Workspace;
 use super::file::{self, Definition};
