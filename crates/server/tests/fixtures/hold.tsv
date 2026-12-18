@@ -1,0 +1,44 @@
+foreground	0	0	false
+foreground	0	17	true	observer:true	text:true	modified:true	release:true	raw:false
+foreground	0	17	true	observer:true	text:true	modified:true	release:true	press:false
+foreground	0	17	true	observer:true	text:true	modified:true	release:true	repeat:false
+foreground	249	0	false
+foreground	249	17	true	observer:true	text:true	modified:true	release:true	raw:false
+foreground	249	17	true	observer:true	text:true	modified:true	release:true	press:false
+foreground	249	17	true	observer:true	text:true	modified:true	release:true	repeat:false
+foreground	250	0	false
+foreground	250	17	false
+foreground	400	0	false
+foreground	400	17	false
+detached	0	0	false
+detached	0	17	false
+detached	249	0	false
+detached	249	17	false
+detached	250	0	false
+detached	250	17	false
+detached	400	0	false
+detached	400	17	false
+kept	0	0	true	observer:true	text:true	modified:true	release:true	raw:false
+kept	0	0	true	observer:true	text:true	modified:true	release:true	press:false
+kept	0	0	true	observer:true	text:true	modified:true	release:true	repeat:false
+kept	0	17	true	observer:true	text:true	modified:true	release:true	raw:false
+kept	0	17	true	observer:true	text:true	modified:true	release:true	press:false
+kept	0	17	true	observer:true	text:true	modified:true	release:true	repeat:false
+kept	249	0	true	observer:true	text:true	modified:true	release:true	raw:false
+kept	249	0	true	observer:true	text:true	modified:true	release:true	press:false
+kept	249	0	true	observer:true	text:true	modified:true	release:true	repeat:false
+kept	249	17	true	observer:true	text:true	modified:true	release:true	raw:false
+kept	249	17	true	observer:true	text:true	modified:true	release:true	press:false
+kept	249	17	true	observer:true	text:true	modified:true	release:true	repeat:false
+kept	250	0	true	observer:true	text:true	modified:true	release:true	raw:false
+kept	250	0	true	observer:true	text:true	modified:true	release:true	press:false
+kept	250	0	true	observer:true	text:true	modified:true	release:true	repeat:false
+kept	250	17	true	observer:true	text:true	modified:true	release:true	raw:false
+kept	250	17	true	observer:true	text:true	modified:true	release:true	press:false
+kept	250	17	true	observer:true	text:true	modified:true	release:true	repeat:false
+kept	400	0	true	observer:true	text:true	modified:true	release:true	raw:false
+kept	400	0	true	observer:true	text:true	modified:true	release:true	press:false
+kept	400	0	true	observer:true	text:true	modified:true	release:true	repeat:false
+kept	400	17	true	observer:true	text:true	modified:true	release:true	raw:false
+kept	400	17	true	observer:true	text:true	modified:true	release:true	press:false
+kept	400	17	true	observer:true	text:true	modified:true	release:true	repeat:false

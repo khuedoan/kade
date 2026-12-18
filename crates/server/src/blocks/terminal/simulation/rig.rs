@@ -87,6 +87,114 @@ pub(super) struct Link {
     pub output: flume::Receiver<Frame>,
 }
 
+fn held_input(host: &Host, action: &str, owner: u64, observer: u64) -> ViewerInput {
+    use kade_protocol::terminal::{Intent, KeyAction};
+    let mut key = named_key("enter", KeyAction::Press).unwrap();
+    let (kind, bytes) = match action {
+        "raw" | "observer" => (
+            USER_INPUT,
+            host.pane.block.engine().unwrap().encode_key(&key).unwrap(),
+        ),
+        "text" => (USER_INPUT, b"x\r\n".to_vec()),
+        _ => {
+            match action {
+                "press" => (),
+                "modified" => key.modifiers = 4,
+                "release" => key.action = KeyAction::Release,
+                "repeat" => key.action = KeyAction::Repeat,
+                _ => panic!("unknown held input: {action}"),
+            }
+            (
+                INTENT,
+                serde_json::to_vec(&ViewInput::from(Intent::Key(key))).unwrap(),
+            )
+        }
+    };
+    ViewerInput {
+        id: if action == "observer" {
+            observer
+        } else {
+            owner
+        },
+        kind,
+        bytes,
+        accepted: mpsc::sync_channel(1).0,
+    }
+}
+
+#[test]
+fn lean_hold_traces() {
+    let traces = include_str!("../../../../tests/fixtures/hold.tsv");
+    assert_eq!(traces.lines().count(), 44);
+
+    for (line, linefeed) in traces
+        .lines()
+        .flat_map(|line| [(line, false), (line, true)])
+    {
+        let mut fields = line.split('\t');
+        let [job, millis, code, held] = array::from_fn(|_| fields.next().unwrap());
+
+        let mut host = Host::new(1);
+        host.shell.job = Some(match job {
+            "foreground" => Job::Foreground,
+            "detached" => Job::Detached,
+            "kept" => Job::KeepOpen,
+            _ => panic!("Unknown job in {line}"),
+        });
+
+        let owner = host.attach(AttachMode::Active);
+        let other = host.attach(AttachMode::Watch);
+        host.send(owner.id, Input::ClaimControl(Claim::Take, [1; 16]));
+
+        if linefeed {
+            host.step(Request::Output(Output::Display(
+                b"\x1b[20h".as_slice().into(),
+            )));
+        }
+        let code = code.parse().unwrap();
+        host.step(Request::ChildExited(Exit {
+            code,
+            writers_remain: false,
+            elapsed: Duration::from_millis(millis.parse().unwrap()),
+        }));
+        host.step(Request::Output(Output::Display(b"final".as_slice().into())));
+        let result = host
+            .pane
+            .step(Request::OutputClosed, &host.shell, &mut Plain, &|_| {});
+
+        assert_eq!(
+            result.is_continue(),
+            held.parse::<bool>().unwrap(),
+            "{line}"
+        );
+        assert_eq!(host.shell.exit_status().wait(Duration::ZERO), Some(code));
+        for step in fields {
+            let (action, visible) = step.split_once(':').unwrap();
+            let input = held_input(&host, action, owner.id, other.id);
+            let outcome =
+                host.pane
+                    .step(Request::InputBytes(input), &host.shell, &mut Plain, &|_| {});
+            assert_eq!(
+                outcome.is_continue(),
+                visible.parse::<bool>().unwrap(),
+                "{line} at {step}"
+            );
+        }
+
+        let finished = host
+            .shell
+            .finished()
+            .expect("command completed before dismissal");
+        let text = finished
+            .capture(CaptureFormat::Text, CaptureRange::History)
+            .unwrap();
+
+        assert_eq!(str::from_utf8(text).unwrap().trim_end(), "final", "{line}");
+        assert_eq!(finished.code, code);
+        host.assert_no_write();
+    }
+}
+
 pub(super) fn reconnect(decoder: &Decoder) -> ViewStart {
     let process = Address::decode(&[1; 48]).unwrap();
     let request = decoder
