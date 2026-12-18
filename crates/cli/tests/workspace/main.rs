@@ -7,4 +7,5 @@ mod fixture;
 mod listing;
 #[path = "../support/mod.rs"]
 mod support;
+mod tabs;
 mod targets;
