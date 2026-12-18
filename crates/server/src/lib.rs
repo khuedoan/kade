@@ -2,6 +2,7 @@
 
 mod admission;
 mod platform;
+pub mod programs;
 pub mod publisher;
 mod shell;
 pub mod terminfo;
