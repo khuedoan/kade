@@ -321,3 +321,172 @@ async fn a_folder_copy_needs_no_archive_space_on_either_machine() -> Result<()> 
     })
     .await?
 }
+
+#[tokio::test]
+async fn copy_streams_a_project_tree_with_thousands_of_files() -> Result<()> {
+    time::timeout(Duration::from_secs(180), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let client = output(run(root, "client", &["id"], "").await?)?;
+        let host = Publisher::serve(root, &["--allow", &client]).await?;
+        let copy = |args: &[&str]| with_input(cli(root, "client", "cp", args), &host.ticket);
+
+        let source = root.join("project");
+        fs::create_dir(&source)?;
+        let count = 5_100;
+        for i in 0..count {
+            fs::File::create(source.join(format!("member-{i}")))?;
+        }
+        let deep = "subproject/".repeat(40);
+        let deep = Path::new(&deep).join("readme");
+        fs::create_dir_all(source.join(deep.parent().unwrap()))?;
+        fs::write(source.join(&deep), b"deep file")?;
+
+        let remote = output(copy(&["-r", "project", ":"]).await?)?;
+        output(copy(&["-r", "--preserve-mode", &format!(":{remote}"), "saved"]).await?)?;
+        let saved = root.join("saved");
+        assert_eq!(fs::read_dir(&saved)?.count(), count + 1);
+        assert!(saved.join("member-5099").is_file());
+        assert_eq!(fs::read(saved.join(&deep))?, b"deep file");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn named_hosts_relay_through_one_authorized_client() -> Result<()> {
+    use kade_transport::iroh::address;
+
+    time::timeout(Duration::from_secs(45), async {
+        let device = private_runtime()?;
+        let root = device.path();
+        let id = output(run(root, "client", &["id"], "").await?)?;
+        let (studio, _first_socket) = workspace()?;
+        let (laptop, _second_socket) = workspace()?;
+        let inbox = fs::canonicalize(laptop.path())?.join("inbox");
+        kade_paths::private_directory(&inbox)?;
+        let first = Publisher::serve(studio.path(), &["--allow", &id]).await?;
+        let second = Publisher::serve(
+            laptop.path(),
+            &["--allow", &id, "--write-dir", inbox.to_str().unwrap()],
+        )
+        .await?;
+
+        let hosts = root.join("kade/hosts");
+        kade_paths::private_directory(&hosts)?;
+        for (host, label) in [(&first, "studio"), (&second, "laptop")] {
+            let key = address::public_id(&host.ticket)?;
+            kade_paths::install_private(
+                &hosts.join(format!("{key}.host")),
+                format!("{}\n{label}", host.ticket).as_bytes(),
+            )?;
+        }
+        let invoke = |args: &[&str]| {
+            let mut command = cli(root, "client", "cp", args);
+            command.env("XDG_DATA_HOME", root);
+            with_input(command, "")
+        };
+        let source = studio.path().join("report.txt");
+        fs::write(&source, b"report")?;
+        let modified = UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
+        set_metadata(&source, 0o750, modified)?;
+        let studio_path = format!("STUDIO:{}", source.display());
+        let rejected = invoke(&[&studio_path, "laptop:/tmp/report.txt"]).await?;
+        assert!(!rejected.status.success());
+        let named = inbox.join("replica.txt");
+        let target = format!("Laptop:{}", named.display());
+        let saved = output(invoke(&[&studio_path, &target]).await?)?;
+        assert_eq!(saved, named.to_str().unwrap());
+        assert_eq!(fs::read(&named)?, b"report");
+        check_metadata(&named, 0o700, modified)?;
+        assert_eq!(output(invoke(&[&studio_path, &target]).await?)?, saved);
+        fs::write(&source, b"updated")?;
+        output(invoke(&["--replace", &studio_path, &target]).await?)?;
+        assert_eq!(fs::read(&named)?, b"updated");
+        fs::write(&source, b"report")?;
+        let saved = output(invoke(&[&studio_path, "laptop:"]).await?)?;
+        assert!(fs::canonicalize(&saved)?.starts_with(fs::canonicalize(laptop.path())?));
+        assert_eq!(fs::read(&saved)?, b"report");
+        assert_eq!(output(invoke(&[&studio_path, "laptop:"]).await?)?, saved);
+        let key = address::public_id(&second.ticket)?;
+        output(invoke(&[&format!("{key}:{saved}"), "copy.txt"]).await?)?;
+        assert_eq!(fs::read(root.join("copy.txt"))?, b"report");
+
+        let tree = studio.path().join("tree");
+        fs::create_dir(&tree)?;
+        fs::write(tree.join("script"), b"data")?;
+        let before_epoch = UNIX_EPOCH - Duration::from_nanos(123_456_789);
+        set_metadata(&tree.join("script"), 0o7755, before_epoch)?;
+        let remote = format!("studio:{}", tree.display());
+        let saved = output(invoke(&["-r", &remote, "laptop:"]).await?)?;
+        check_metadata(&Path::new(&saved).join("script"), 0o700, before_epoch)?;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn lua_copy_reports_progress_cancels_and_reuses_the_same_grants() -> Result<()> {
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let id = output(run(root, "client", &["id"], "").await?)?;
+        let host = Publisher::serve(root, &["--allow", &id]).await?;
+        let run = |identity, script| {
+            let mut command = cli(root, identity, "lua", &["-e", script]);
+            command.env("XDG_RUNTIME_DIR", root);
+            with_input(command, &host.ticket)
+        };
+        fs::create_dir(root.join("tree"))?;
+        fs::write(root.join("tree/code"), b"return 42")?;
+        fs::write(root.join("readme"), b"test")?;
+        let saved = output(
+            run(
+                "client",
+                r#"
+            local progress = {}
+            local paths = kade.cp({"tree", "readme"}, ":", {
+                recursive = true,
+                progress = function(index, done, total)
+                    assert(done <= total)
+                    progress[index] = done
+                end,
+            })
+            assert(#paths == 2 and progress[1] > 0 and progress[2] == 4)
+            print(paths[1])
+        "#,
+            )
+            .await?,
+        )?;
+        assert_eq!(fs::read(format!("{saved}/code"))?, b"return 42");
+        fs::create_dir(root.join("checkout"))?;
+        let get = format!(r#"kade.cp(":{saved}", "checkout/", {{ recursive = true }})"#);
+        assert!(!run("other", &get).await?.status.success());
+        output(run("client", &get).await?)?;
+        assert_eq!(fs::read(root.join("checkout/tree/code"))?, b"return 42");
+        output(run("client", &get).await?)?;
+
+        fs::write(root.join("tree/code"), b"return 43")?;
+        let update = format!(
+            r#"kade.cp(":{}/tree", "checkout/", {{ recursive = true, refresh = true }})"#,
+            root.display()
+        );
+        output(run("client", &update).await?)?;
+        assert_eq!(fs::read(root.join("checkout/tree/code"))?, b"return 43");
+
+        fs::write(root.join("large"), vec![b'a'; 4 * 1024 * 1024])?;
+        let cancel = format!(
+            r#"
+            local ok, err = pcall(kade.cp, ":{}/large", "partial", {{
+                progress = function() return false end,
+            }})
+            assert(not ok and string.find(tostring(err), "Copy canceled", 1, true))
+        "#,
+            root.display()
+        );
+        output(run("client", &cancel).await?)?;
+        assert!(!root.join("partial").exists());
+        Ok(())
+    })
+    .await?
+}
