@@ -428,3 +428,132 @@ fn workspace_keys_match_the_decoder() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn session_close_and_undo_require_the_exact_identity() -> Result<()> {
+    let schema = jsonschema::validator_for(&api(&["schema"])?)?;
+    let key = "11111111111111111111111111111111";
+    let at = json!({"epoch":key,"revision":1});
+    let close = json!({"op":"session.close","id":key,"close":key,"at":at});
+    let undo =
+        json!({"op":"client.undo_close","target":{"session":{"id":key,"close":key,"at":at}}});
+    for value in [&close, &undo] {
+        assert!(schema.is_valid(value));
+        serde_json::from_value::<ApiRequest>(value.clone())?;
+    }
+
+    for invalid in [
+        json!({"op":"session.close","id":key}),
+        json!({"op":"session.close","id":key,"close":key}),
+        json!({"op":"session.close","id":"Work","close":key,"at":at}),
+        json!({"op":"session.close","id":key,"close":"Work","at":at}),
+        json!({"op":"client.undo_close","target":{"session":key}}),
+        json!({"op":"client.undo_close","target":{"session":{"id":key,"close":key}}}),
+        json!({"op":"client.undo_close","target":{"session":{"id":"Work","close":key,"at":at}}}),
+        json!({"op":"client.undo_close","target":{"session":{"id":key,"close":"Work","at":at}}}),
+    ] {
+        assert!(!schema.is_valid(&invalid), "{invalid}");
+        assert!(serde_json::from_value::<ApiRequest>(invalid).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn undo_requires_a_resolved_target_and_lookup_accepts_only_a_selector() -> Result<()> {
+    let schema = jsonschema::validator_for(&api(&["schema"])?)?;
+    let key = "11111111111111111111111111111111";
+    let version = json!({"epoch":key,"revision":1});
+    for value in [
+        json!({"op":"client.resolve_undo","selector":"latest"}),
+        json!({"op":"client.resolve_undo","selector":{"window":key}}),
+        json!({"op":"client.undo_close","target":{"resolved":{"version":version}}}),
+        json!({"op":"client.undo_close","target":{"resolved":{"version":version,"window":key}}}),
+    ] {
+        assert!(schema.is_valid(&value), "{value}");
+        serde_json::from_value::<ApiRequest>(value)?;
+    }
+    for invalid in [
+        json!({"op":"client.resolve_undo"}),
+        json!({"op":"client.resolve_undo","selector":{"window":"Work"}}),
+        json!({"op":"client.undo_close"}),
+        json!({"op":"client.undo_close","target":null}),
+        json!({"op":"client.undo_close","target":{"window":key}}),
+        json!({"op":"client.undo_close","target":{"resolved":{"window":key}}}),
+        json!({"op":"client.undo_close","target":{"resolved":{"version":{"revision":1}}}}),
+    ] {
+        assert!(!schema.is_valid(&invalid), "{invalid}");
+        assert!(serde_json::from_value::<ApiRequest>(invalid).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn relative_focus_requires_a_scope_and_accepts_only_cardinal_directions() -> Result<()> {
+    let schema = jsonschema::validator_for(&api(&["schema"])?)?;
+    let id = "11111111111111111111111111111111";
+    for (value, valid) in [
+        (json!({"op":"session.focus_next_pane","id":null}), true),
+        (json!({"op":"session.focus_previous_pane","id":null}), true),
+        (json!({"op":"session.focus_next_window","id":null}), true),
+        (
+            json!({"op":"session.focus_previous_window","id":null}),
+            true,
+        ),
+        (
+            json!({"op":"session.focus_direction","id":null,"direction":"left"}),
+            true,
+        ),
+        (json!({"op":"session.focus_next_pane"}), false),
+        (
+            json!({"op":"session.focus_next_pane","id":null,"direction":"left"}),
+            false,
+        ),
+        (
+            json!({"op":"session.focus_next_pane","id":{"kind":"ungrouped"}}),
+            false,
+        ),
+        (json!({"op":"session.focus_next_pane","id":id}), true),
+        (
+            json!({"op":"session.focus_previous_pane","id":id,"wrap":true}),
+            true,
+        ),
+        (
+            json!({"op":"session.focus_next_window","id":id,"wrap":false}),
+            true,
+        ),
+        (json!({"op":"session.focus_previous_window","id":id}), true),
+        (
+            json!({"op":"session.focus_direction","id":id,"direction":"up","wrap":true}),
+            true,
+        ),
+        (json!({"op":"session.focus_direction","id":id}), false),
+        (
+            json!({"op":"session.focus_direction","id":id,"direction":"best_fit"}),
+            false,
+        ),
+        (
+            json!({"op":"session.focus_direction","direction":"up"}),
+            false,
+        ),
+        (
+            json!({"op":"session.focus_next_pane","id":id,"direction":"up"}),
+            false,
+        ),
+        (
+            json!({"op":"session.focus_next_pane","id":id,"wrap":1}),
+            false,
+        ),
+        (
+            json!({"op":"session.focus_previous_window","id":"Work"}),
+            false,
+        ),
+    ] {
+        assert_eq!(schema.is_valid(&value), valid, "{value}");
+        assert_eq!(
+            serde_json::from_value::<ApiRequest>(value.clone()).is_ok(),
+            valid,
+            "{value}"
+        );
+    }
+    Ok(())
+}
