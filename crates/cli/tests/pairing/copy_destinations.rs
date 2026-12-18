@@ -421,3 +421,262 @@ async fn group_permissions_need_approval_from_the_receiver() -> Result<()> {
     })
     .await?
 }
+
+fn linked_folders(root: &Path, saved: &Path, source: &Path, inbox: &Path) -> Result<()> {
+    for dir in [saved, source, inbox] {
+        fs::create_dir(dir)?;
+    }
+    fs::write(source.join("page.txt"), b"contents")?;
+    fs::write(source.join("name[1]"), b"literal")?;
+    symlink("origin", root.join("input"))?;
+    symlink("saved", root.join("output"))?;
+    symlink("../origin", inbox.join("destination-link"))?;
+    symlink("../origin", source.join("loop"))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn follow_parents_resolves_only_the_selected_prefix() -> Result<()> {
+    time::timeout(Duration::from_secs(70), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let saved = root.join("saved");
+        let source = root.join("origin");
+        let inbox = root.join("inbox");
+        linked_folders(&root, &saved, &source, &inbox)?;
+        let host = Publisher::serve(
+            &root,
+            &["--allow", &id, "--write-tree", inbox.to_str().unwrap()],
+        )
+        .await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let remote = |name: &str| format!(":{}/input/{name}", root.display());
+        let page = remote("page.txt");
+        let upload = format!(":{}/renamed", inbox.display());
+        let ordinary = format!(":{}/page.txt", source.display());
+        let refused = copy(&[&ordinary, "output/"]).await?;
+        assert!(!refused.status.success());
+        assert!(String::from_utf8(refused.stderr)?.contains("--follow-parents"));
+        for alias in ["output", "output/"] {
+            output(copy(&["--follow-parents", &ordinary, alias]).await?)?;
+            assert_eq!(fs::read(saved.join("page.txt"))?, b"contents");
+        }
+        assert!(root.join("output").is_symlink());
+        assert!(
+            !copy(&["--follow-parents", "-T", &ordinary, "output"])
+                .await?
+                .status
+                .success()
+        );
+        let wildcard = remote("*.txt");
+        for pair in [
+            [page.as_str(), "saved/first"],
+            [&wildcard, "saved/first"],
+            ["input/page.txt", &upload],
+            [&ordinary, "output/first"],
+        ] {
+            let denied = copy(&pair).await?;
+            assert!(!denied.status.success());
+            let message = String::from_utf8(denied.stderr)?;
+            assert!(message.contains("--follow-parents"), "{pair:?}: {message}");
+        }
+        assert!(!saved.join("first").exists());
+        output(copy(&["--follow-parents", &page, "output/first"]).await?)?;
+        assert_eq!(fs::read(saved.join("first"))?, b"contents");
+        output(copy(&["--follow-parents", "input/page.txt", &upload]).await?)?;
+        assert_eq!(fs::read(inbox.join("renamed"))?, b"contents");
+        output(copy(&["--follow-parents", &remote("*.txt"), "output/second"]).await?)?;
+        assert_eq!(fs::read(saved.join("second"))?, b"contents");
+        output(
+            copy(&[
+                "--literal",
+                "--follow-parents",
+                &remote("name[1]"),
+                "output/literal",
+            ])
+            .await?,
+        )?;
+        assert_eq!(fs::read(saved.join("literal"))?, b"literal");
+        let denied = format!(":{}/destination-link/not-created", inbox.display());
+        assert!(
+            !copy(&["--follow-parents", "input/page.txt", &denied])
+                .await?
+                .status
+                .success()
+        );
+        assert!(!source.join("not-created").exists());
+        assert!(
+            !copy(&["--follow-parents", &remote("*/page.txt"), "output/invalid"])
+                .await?
+                .status
+                .success()
+        );
+        symlink("../origin/page.txt", saved.join("existing-link"))?;
+        assert!(
+            !copy(&[
+                "--replace",
+                "--follow-parents",
+                &page,
+                "output/existing-link"
+            ])
+            .await?
+            .status
+            .success()
+        );
+        assert!(saved.join("existing-link").is_symlink());
+        assert_eq!(fs::read(source.join("page.txt"))?, b"contents");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn local_refresh_keeps_matching_linked_objects_and_refuses_to_modify_them() -> Result<()> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let host = Publisher::serve(&root, &["--allow", &id]).await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let incoming = root.join("source");
+        let linked = root.join("clone/.git/objects/ab/object");
+        let original = root.join("original");
+        let object = incoming.join(".git/objects/ab/object");
+        fs::create_dir_all(linked.parent().unwrap())?;
+        fs::create_dir_all(object.parent().unwrap())?;
+        fs::write(&original, b"content")?;
+        fs::set_permissions(&original, fs::Permissions::from_mode(0o444))?;
+        fs::hard_link(&original, &linked)?;
+        fs::write(&object, b"content")?;
+        fs::write(incoming.join("readme"), b"new")?;
+        let remote = format!(":{}", incoming.display());
+        let request = ["-rT", "--refresh", &remote, "clone"];
+        output(copy(&request).await?)?;
+        output(copy(&request).await?)?;
+        assert_eq!(linked.metadata()?.ino(), original.metadata()?.ino());
+        assert_eq!(fs::read(root.join("clone/readme"))?, b"new");
+        fs::write(&object, b"other")?;
+        fs::write(incoming.join("readme"), b"later")?;
+        let conflict = copy(&request).await?;
+        assert!(!conflict.status.success());
+        assert!(String::from_utf8(conflict.stderr)?.contains(".git/objects/ab/object"));
+        assert_eq!(fs::read(root.join("clone/readme"))?, b"new");
+        assert_eq!(linked.metadata()?.ino(), original.metadata()?.ino());
+        assert_eq!(fs::read(&original)?, b"content");
+        assert_eq!(original.metadata()?.mode() & 0o777, 0o444);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_refresh_replaces_hard_links_across_batch_items_and_keeps_the_other_names() -> Result<()>
+{
+    use std::os::unix::fs::MetadataExt as _;
+
+    time::timeout(Duration::from_secs(60), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let inbox = root.join("inbox");
+        fs::create_dir_all(&inbox)?;
+        let host = Publisher::serve(
+            &root,
+            &["--allow", &id, "--write-dir", inbox.to_str().unwrap()],
+        )
+        .await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let original = root.join("original");
+        fs::write(&original, b"unchanged")?;
+        let paths = ["one/file", "two", "three/file"];
+        for name in paths {
+            let source = root.join(name);
+            fs::create_dir_all(source.parent().unwrap())?;
+            fs::write(source, name.as_bytes())?;
+        }
+        for upload in [false, true] {
+            let target = if upload { &inbox } else { &root.join("saved") };
+            for name in paths {
+                let link = target.join(name);
+                fs::create_dir_all(link.parent().unwrap())?;
+                fs::hard_link(&original, link)?;
+            }
+            let remote = |name: &str| format!(":{}/{name}", root.display());
+            let request = if upload {
+                [
+                    "one".to_owned(),
+                    "two".to_owned(),
+                    "three".to_owned(),
+                    remote("inbox/"),
+                ]
+            } else {
+                [
+                    remote("one"),
+                    remote("two"),
+                    remote("three"),
+                    "saved/".to_owned(),
+                ]
+            };
+            let [one, two, three, destination] = &request;
+            let args = ["-r", "--refresh", one, two, three, destination];
+            output(copy(&args).await?)?;
+            let first = target.join(paths[0]).metadata()?.ino();
+            output(copy(&args).await?)?;
+            assert_eq!(first, target.join(paths[0]).metadata()?.ino());
+            for name in paths {
+                assert_eq!(fs::read(target.join(name))?, name.as_bytes());
+            }
+            assert_eq!(fs::read(&original)?, b"unchanged");
+            assert_eq!(original.metadata()?.nlink(), 1);
+        }
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn replace_an_owned_file_in_a_sticky_temporary_directory() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let mut host = Publisher::serve(&root, &["--allow", &id]).await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let dir = root.join("tmp");
+        fs::create_dir(&dir)?;
+        fs::write(root.join("file"), b"new")?;
+        fs::write(dir.join("report"), b"old")?;
+        let remote = format!(":{}/file", root.display());
+        let request = ["--replace", &remote, "tmp/report"];
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777))?;
+        assert!(!copy(&request).await?.status.success());
+        assert_eq!(fs::read(dir.join("report"))?, b"old");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o1777))?;
+        output(copy(&request).await?)?;
+        assert_eq!(fs::read(dir.join("report"))?, b"new");
+        let named = format!(":{}/report", dir.display());
+        let upload = ["--replace", "file", &named];
+        assert!(!copy(&upload).await?.status.success());
+        host.child.kill().await?;
+        let receiver = Publisher::serve(
+            &root,
+            &["--allow", &id, "--write-dir", dir.to_str().unwrap()],
+        )
+        .await?;
+        let send = || with_input(cli(&root, "client", "cp", &upload), &receiver.ticket);
+        fs::write(root.join("file"), b"upload")?;
+        output(send().await?)?;
+        assert_eq!(fs::read(dir.join("report"))?, b"upload");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o777))?;
+        fs::write(root.join("file"), b"refused")?;
+        assert!(!send().await?.status.success());
+        assert_eq!(fs::read(dir.join("report"))?, b"upload");
+        Ok(())
+    })
+    .await?
+}
