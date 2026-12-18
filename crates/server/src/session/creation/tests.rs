@@ -399,6 +399,149 @@ fn failed_window_build_stops_acquired_processes_and_leaves_no_window() {
     host.shutdown(false);
 }
 
+#[test]
+fn split_save_failure_releases_children_and_exact_retry_commits_once() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("resume.sqlite3");
+    let store = Store::for_test(Connection::open(&database).unwrap(), root.path()).unwrap();
+    let db = Connection::open(database).unwrap();
+    let host = Sessions::for_test(root.path(), Config::default(), Some(store));
+    let tab = WindowId(fresh_id());
+    let created = host
+        .create_session(
+            Caller::Local,
+            SessionId(fresh_id()),
+            None,
+            vec![window(tab)],
+        )
+        .unwrap();
+    let anchor = created.initial_windows[0].terminal.process;
+    let original = host.inspect_window(tab).unwrap();
+    let snapshot = || -> String {
+        db.query_row("SELECT snapshot FROM workspaces", [], |row| row.get(0))
+            .unwrap()
+    };
+    let saved = snapshot();
+    let key = RequestId(fresh_id());
+    let build = || layout_split(tab, anchor);
+
+    db.execute_batch(
+        "CREATE TRIGGER reject_split BEFORE INSERT ON workspaces
+         BEGIN SELECT RAISE(ABORT, 'cannot save split'); END;",
+    )
+    .unwrap();
+    let mut pids = Vec::new();
+    let result = host.acquire_window(Caller::Local, key, build(), |pane, scope| {
+        let pending = host.start_pane(pane, scope, None)?;
+        let pid = Pid::from_raw(i32::try_from(pending.process().pid).unwrap()).unwrap();
+        test_kill_process(pid).unwrap();
+        pids.push(pid);
+        Ok(pending)
+    });
+    assert!(matches!(result, Err(Error::Store(_))), "{result:?}");
+    assert_eq!(pids.len(), 2);
+    wait_for_exit(&pids);
+    assert_eq!(host.status(&Admission::Local).version, created.version);
+    assert_eq!(host.status(&Admission::Local).terminals, 1);
+    assert_eq!(host.inspect_window(tab).unwrap(), original);
+    assert_eq!(snapshot(), saved);
+
+    db.execute_batch("DROP TRIGGER reject_split").unwrap();
+    let receipt = host.build_window(Caller::Local, key, build()).unwrap();
+    assert_eq!(receipt.version.revision, created.version.revision + 1);
+    assert_eq!(receipt.session, SessionScope::Named(created.id));
+    assert_eq!(receipt.window.terminals().count(), 2);
+    let blocks: Vec<_> = iter::once(anchor.block)
+        .chain(receipt.window.terminals().map(|pane| pane.process.block))
+        .collect();
+    assert_eq!(host.inspect_window(tab).unwrap().layout.blocks, blocks);
+    assert_ne!(snapshot(), saved);
+
+    host.rename_tab(tab, Some("Renamed after split".into()))
+        .unwrap();
+    let current = host.status(&Admission::Local).version;
+    assert_eq!(
+        host.build_window(Caller::Local, key, build()).unwrap(),
+        receipt
+    );
+    assert_eq!(host.status(&Admission::Local).version, current);
+    assert_eq!(host.status(&Admission::Local).terminals, 3);
+    host.shutdown(false);
+}
+
+#[test]
+fn pending_layout_split_rejects_a_target_that_changes_session() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Sessions::for_test(root.path(), Config::default(), None);
+    let session = SessionId(fresh_id());
+    let tab = WindowId(fresh_id());
+    let first = host
+        .create_session(Caller::Local, session, None, vec![window(tab)])
+        .unwrap();
+    let anchor = first.initial_windows[0].terminal.process;
+    let key = RequestId(fresh_id());
+    let build = || layout_split(tab, anchor);
+    let mut pids = Vec::new();
+    let result = host.acquire_window(Caller::Local, key, build(), |pane, scope| {
+        let pending = host.start_pane(pane, scope, None)?;
+        pids.push(Pid::from_raw(i32::try_from(pending.process().pid).unwrap()).unwrap());
+        if pids.len() == 2 {
+            host.transfer_windows(&[tab], None)?;
+        }
+        Ok(pending)
+    });
+    assert!(matches!(
+        result,
+        Err(Error::Stale("Split target changed session"))
+    ));
+    assert_eq!(pids.len(), 2);
+    wait_for_exit(&pids);
+    let before = host.status(&Admission::Local);
+    assert_eq!(before.terminals, 1);
+    assert_eq!(
+        host.inspect_window(tab).unwrap().layout.blocks,
+        [anchor.block]
+    );
+    let receipt = host.build_window(Caller::Local, key, build()).unwrap();
+    assert_eq!(receipt.session, SessionScope::Ungrouped);
+    assert_eq!(receipt.version.revision, before.version.revision + 1);
+    assert_eq!(
+        host.build_window(Caller::Local, key, build()).unwrap(),
+        receipt
+    );
+    drop(
+        host.build_window(Caller::Device([1; 32]), key, build())
+            .unwrap_err(),
+    );
+    assert_eq!(host.status(&Admission::Local).version, receipt.version);
+    host.shutdown(false);
+}
+
+#[test]
+fn stopping_after_acquisition_cancels_the_whole_layout() {
+    let root = tempfile::tempdir().unwrap();
+    let host = Sessions::for_test(root.path(), Config::default(), None);
+    let id = SessionId(fresh_id());
+    let window = split(WindowId(fresh_id()), InitialPane::default());
+    let before = host.status(&Admission::Local).version;
+    let mut pids = Vec::new();
+    let result = host.acquire_session(Caller::Local, id, None, vec![window], |pane, scope| {
+        let pending = host.start_pane(pane, scope, None)?;
+        let pid = Pid::from_raw(i32::try_from(pending.process().pid).unwrap()).unwrap();
+        test_kill_process(pid).unwrap();
+        pids.push(pid);
+        if pids.len() == 2 {
+            host.prepare_shutdown()?;
+        }
+        Ok(pending)
+    });
+    assert!(matches!(result, Err(Error::Stopping)));
+    assert_eq!(host.status(&Admission::Local).version, before);
+    assert_eq!(host.list_sessions(true), Vec::<SessionView>::new());
+    assert_eq!(host.status(&Admission::Local).terminals, 0);
+    wait_for_exit(&pids);
+}
+
 fn wait_for_exit(pids: &[Pid]) {
     let start = Instant::now();
     while pids.iter().any(|&pid| test_kill_process(pid).is_ok()) {
