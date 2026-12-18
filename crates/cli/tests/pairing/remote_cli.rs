@@ -1,5 +1,7 @@
 //! Exercise the same CLI commands against two independent workspaces.
 
+mod accounts;
+
 use super::{output, private_runtime};
 use anyhow::{Context as _, Result, ensure};
 use iroh::SecretKey;
@@ -529,4 +531,65 @@ async fn reject_local_misuse(desk: &Path) -> Result<()> {
     assert!(!result.status.success());
     assert!(str::from_utf8(&result.stderr)?.contains("absolute working directory"));
     Ok(())
+}
+
+#[tokio::test]
+async fn host_directory_applies_shared_edits_and_rejects_conflicts() -> Result<()> {
+    time::timeout(Duration::from_secs(40), async {
+        let rig = Workspaces::start().await?;
+        let desk = &rig.desk;
+        let hosts = desk.join("kade/hosts");
+        kade_paths::private_directory(&hosts)?;
+        kade_paths::replace_private(&hosts.join("home"), |file| {
+            file.write_all(rig.ticket.as_bytes())
+        })?;
+        let target = SecretKey::generate().public().to_string();
+        let local = SecretKey::generate().public().to_string();
+        call(desk, &["hosts", "add", "--local", "Laptop", &local]).await?;
+        let duplicate = cli(desk, &["hosts", "add", "LAPTOP", &target])
+            .output()
+            .await?;
+        assert!(!duplicate.status.success());
+        call(desk, &["hosts", "add", "Lab", &target]).await?;
+        let queued = cli(desk, &["hosts", "edit", "lab", "--label", "Studio"])
+            .env("KADE_IDENTITY_FILE", desk.join("ungranted.key"))
+            .output()
+            .await?;
+        assert!(queued.status.success(), "{queued:?}");
+        assert!(str::from_utf8(&queued.stderr)?.contains("Saved the change on this device"));
+        assert_eq!(
+            shared_hosts(desk, &rig.ticket).await?,
+            json!([{"id":target,"name":"Lab"}])
+        );
+        assert!(call(desk, &["hosts", "list"]).await?.contains("Studio"));
+        let incompatible = cli(desk, &["hosts", "edit", "Studio", "--endpoint", &local])
+            .output()
+            .await?;
+        assert!(!incompatible.status.success());
+        let shared = shared_hosts(desk, &rig.ticket).await?;
+        assert_eq!(shared, json!([{"id":target,"name":"Studio"}]));
+        let list = parse(&call(desk, &["hosts", "list", "--json"]).await?)?;
+        assert_eq!(
+            list,
+            json!([
+                {"label":"Laptop", "key":local, "source":"local"},
+                {"label":"Studio", "key":target, "source":"shared"},
+            ])
+        );
+        call(desk, &["hosts", "remove", &target]).await?;
+        assert_eq!(shared_hosts(desk, &rig.ticket).await?, json!([]));
+        assert!(call(desk, &["hosts", "list"]).await?.contains("Laptop"));
+        Ok(())
+    })
+    .await?
+}
+
+async fn shared_hosts(desk: &Path, ticket: &str) -> Result<Value> {
+    let mut command = cli(desk, &["peer", "shared", r#"{"op":"hosts"}"#]);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let response = output(super::with_input(command, ticket).await?)?;
+    Ok(parse(&response)?["value"].clone())
 }
