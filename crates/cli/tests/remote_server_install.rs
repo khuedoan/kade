@@ -565,3 +565,201 @@ fn reports_missing_systemctl_and_full_storage_in_the_shell() -> Result<()> {
     assert!(!account.service_log().exists());
     account.assert_clean_upload(&[])
 }
+
+#[test]
+fn reports_remote_service_failures_without_private_output() -> Result<()> {
+    let account = Account::try_new()?;
+    for (message, reason, diagnostic) in [
+        (
+            "Refusing to change kade-workspace.service from /private-file",
+            "service_refused",
+            "Refusing to change the remote Kade user service",
+        ),
+        (
+            "The Kade user service did not start",
+            "service_start_failed",
+            "The Kade user service did not start",
+        ),
+        (
+            "systemctl failed (exit status: 1): Failed to connect to bus: No medium found",
+            "user_manager_unavailable",
+            "running systemd user manager",
+        ),
+        (
+            "Cannot write /private-file\n\nCaused by:\n    No space left on device (os error 28)",
+            "remote_storage_full",
+            "The Linux host has no free space for the Kade install",
+        ),
+    ] {
+        let output = account
+            .install()?
+            .env("MOCK_SERVICE_ERROR", message)
+            .args(["--yes", "--json"])
+            .output()?;
+        check_remote_failure(
+            &output,
+            "install_startup",
+            &["read_executable", "upload_executable"],
+            reason,
+            diagnostic,
+        )?;
+    }
+
+    for (message, reason) in [
+        (
+            "Stop the Kade user service before replacing the executable",
+            "service_must_stop",
+        ),
+        (
+            "Stop the Kade workspace before replacing the executable",
+            "workspace_must_stop",
+        ),
+    ] {
+        let output = account
+            .install()?
+            .arg("--replace-binary")
+            .arg(&account.artifact)
+            .env("MOCK_SERVICE_ERROR", message)
+            .args(["--yes", "--json"])
+            .output()?;
+        check_remote_failure(
+            &output,
+            "install_startup",
+            &["read_executable"],
+            reason,
+            message,
+        )?;
+    }
+    assert_eq!(
+        fs::read(account.binary())?,
+        fs::read(&account.artifact)?,
+        "a refused replacement must preserve the installed executable"
+    );
+    account.assert_clean_upload(&["kade"])
+}
+
+#[test]
+fn reports_ssh_transport_causes_without_forwarding_openssh_output() -> Result<()> {
+    let account = Account::try_new()?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&account.artifact)?
+        .set_len(2 * 1024 * 1024)?;
+    account.tool("ssh", "printf '%s\\n' \"$MOCK_SSH_ERROR\" >&2; exit 255")?;
+    for (message, reason, diagnostic) in [
+        (
+            "ssh: connect to host private-host port 2222: Connection refused",
+            "ssh_connection_refused",
+            "SSH connection refused",
+        ),
+        (
+            "ssh: connect to host private-host port 2222: Operation timed out",
+            "ssh_timeout",
+            "SSH timed out",
+        ),
+        (
+            "alice@private-host: Permission denied (publickey).",
+            "ssh_authentication_failed",
+            "SSH authentication failed",
+        ),
+        (
+            "token=not_for_scripts",
+            "ssh_transport_failed",
+            "SSH connection failed",
+        ),
+    ] {
+        let output = account
+            .install()?
+            .env("MOCK_SSH_ERROR", message)
+            .args(["--yes", "--json"])
+            .output()?;
+        check_remote_failure(
+            &output,
+            "upload_executable",
+            &["read_executable"],
+            reason,
+            diagnostic,
+        )?;
+    }
+    let output = account
+        .install()?
+        .env("PATH", &account.home)
+        .args(["--yes", "--json"])
+        .output()?;
+    check_remote_failure(
+        &output,
+        "upload_executable",
+        &["read_executable"],
+        "ssh_unavailable",
+        "Cannot run OpenSSH",
+    )?;
+    assert!(!account.service_log().exists());
+    account.assert_clean_upload(&[])
+}
+
+#[test]
+fn reports_ssh_bootstrap_failure_without_private_output() -> Result<()> {
+    let account = Account::try_new()?;
+    let output = account
+        .install()?
+        .args([
+            "--label",
+            "PrivateHost",
+            "--write-dir",
+            "/home/alice/private-incoming",
+            "--yes",
+            "--json",
+        ])
+        .output()?;
+    rejected(&output, "Could not pair with or save the SSH host");
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["stage"], "save_host");
+    assert_eq!(report["code"], "operation_failed");
+    assert_eq!(
+        report["completed"],
+        json!([
+            "read_executable",
+            "upload_executable",
+            "install_startup",
+            "enable_publisher"
+        ])
+    );
+    assert!(report.get("saved_label").is_none());
+    assert!(fs::read_to_string(account.root.path().join("ssh.log"))?.contains("peer bootstrap"));
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for private in [
+        URI,
+        "PrivateHost",
+        "private-incoming",
+        "token=not_for_scripts",
+    ] {
+        assert!(!stderr.contains(private), "{stderr}");
+        assert!(!stdout.contains(private), "{stdout}");
+    }
+    let output = account
+        .install()?
+        .env("MOCK_BOOTSTRAP_SSH_FAILURE", "1")
+        .args(["--label", "PrivateHost", "--yes", "--json"])
+        .output()?;
+    check_remote_failure(
+        &output,
+        "save_host",
+        &[
+            "read_executable",
+            "upload_executable",
+            "install_startup",
+            "enable_publisher",
+        ],
+        "ssh_transport_failed",
+        "SSH connection failed",
+    )?;
+    assert!(
+        serde_json::from_slice::<Value>(&output.stdout)?
+            .get("saved_label")
+            .is_none()
+    );
+    Ok(())
+}
