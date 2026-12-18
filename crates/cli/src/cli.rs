@@ -17,8 +17,10 @@ mod launch;
 mod list;
 mod lua;
 mod server;
+mod setup;
 mod stream;
 mod targets;
+mod terminfo;
 mod tty;
 
 use crate::api::print_api;
@@ -63,6 +65,9 @@ pub(super) enum Command {
     /// Check a local file or reload the local host configuration.
     #[command(subcommand)]
     Config(config::ConfigCommand),
+    /// Set up the terminal description for this account.
+    #[command(subcommand)]
+    Terminfo(terminfo::Terminfo),
     /// Start the workspace server.
     Host {
         /// Start the first shell without a session or window.
@@ -148,6 +153,10 @@ impl Command {
                 keymap::show(file.as_deref())
             }
             Self::Config(action) => action.run(server),
+            Self::Terminfo(action) => {
+                require_local(server.as_ref(), "terminfo")?;
+                action.run()
+            }
             Self::Server(action) => server::run(action, server),
             Self::Host {
                 bare,
