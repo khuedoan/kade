@@ -1118,3 +1118,143 @@ fn named_upload_grants_arrive_as_separate_arguments() -> Result<()> {
     assert!(!account.root.path().join("bootstrap.log").exists());
     Ok(())
 }
+
+fn remote_command(workspace: &Path) -> process::Command {
+    let mut command = process::Command::new(env!("CARGO_BIN_EXE_kade"));
+    command
+        .current_dir(workspace)
+        .env("HOME", workspace)
+        .env("XDG_RUNTIME_DIR", workspace)
+        .env("XDG_CONFIG_HOME", workspace)
+        .env("XDG_DATA_HOME", workspace)
+        .env("XDG_STATE_HOME", workspace)
+        .env("KADE_IDENTITY_FILE", workspace.join("remote.key"))
+        .env("KADE_SOCKET", workspace.join("tty.sock"))
+        .env_remove("KADE_SERVER")
+        .kill_on_drop(true);
+    command
+}
+
+#[tokio::test]
+async fn installs_and_saves_a_usable_label_without_changing_the_remote_path() -> Result<()> {
+    let account = Account::try_new()?;
+    let root = account.root.path();
+    let workspace = kade_paths::private_tempdir_in(Path::new("/tmp"), "kade-")?;
+    let workspace = workspace.path();
+
+    time::timeout(Duration::from_secs(35), async {
+        let device = account.cli()?.args(["peer", "id"]).output()?;
+        succeeded(&device);
+        fs::write(root.join("device"), &device.stdout)?;
+        let mut host = remote_command(workspace).args(["host", "--bare"]).spawn()?;
+        while !workspace.join("tty.sock").exists() {
+            assert!(host.try_wait()?.is_none(), "Workspace exited");
+            time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let mut publisher = remote_command(workspace)
+            .args([
+                "peer",
+                "serve",
+                "--direct-only",
+                "--session-dir",
+                ".",
+                "--allow",
+            ])
+            .arg(str::from_utf8(&device.stdout)?.trim())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let ticket = BufReader::new(publisher.stdout.take().context("publisher stdout")?)
+            .lines()
+            .next_line()
+            .await?
+            .context("host address")?;
+        let bootstrap = address::bootstrap(&address::connection(&ticket)?.addr, None)?;
+        assert_ne!(
+            address::connection(&bootstrap)?.hints,
+            [],
+            "direct address for initial connection"
+        );
+        fs::write(root.join("ticket"), bootstrap)?;
+
+        let label = "Studio's build box";
+        for _ in 0..2 {
+            let result = process::Command::from(account.install()?)
+                .args(["--label", label, "--yes", "--json"])
+                .output()
+                .await?;
+            let stderr = succeeded(&result);
+            assert!(stderr.contains("persistent access to the workspace and its shells"));
+            assert!(stderr.contains("Start the workspace publisher whenever the workspace starts"));
+            let report = serde_json::from_slice::<Value>(&result.stdout)?;
+            assert_eq!(report["status"], "installed");
+            assert_eq!(report["saved_label"], label);
+            assert_eq!(
+                report["completed"],
+                json!([
+                    "read_executable",
+                    "upload_executable",
+                    "install_startup",
+                    "enable_publisher",
+                    "save_host"
+                ])
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(account.service_log())?
+                .matches("\ninstall-stage\npublisher\n")
+                .count(),
+            2
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("bootstrap.log"))?,
+            format!("{}\n", account.binary().display()).repeat(2)
+        );
+
+        check_saved_host(&account, &ticket, label)?;
+
+        fs::write(root.join("ticket"), &ticket)?;
+        let path_binary = root.join("tools/kade");
+        account.tool("kade", "exit 97")?;
+        fs::remove_file(account.binary())?;
+        succeeded(
+            &process::Command::from(account.cli()?)
+                .args(["server", "install", URI, "--label", "Existing", "--yes"])
+                .output()
+                .await?,
+        );
+        assert!(
+            fs::read_to_string(root.join("bootstrap.log"))?
+                .ends_with(&format!("{}\n", path_binary.display()))
+        );
+        check_saved_host(&account, &ticket, "Existing")?;
+        symlink(path_binary, account.binary())?;
+        rejected(
+            &account
+                .cli()?
+                .args(["server", "install", URI, "--label", "Unsafe", "--yes"])
+                .output()?,
+            "regular executable",
+        );
+        check_saved_host(&account, &ticket, "Existing")?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+fn check_saved_host(account: &Account, ticket: &str, label: &str) -> Result<()> {
+    let result = account.cli()?.args(["hosts", "--json"]).output()?;
+    succeeded(&result);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout)?,
+        json!([{"label": label, "key": address::public_id(ticket)?, "source": "local"}]),
+        "the saved label must resolve to the verified publisher"
+    );
+    succeeded(
+        &account
+            .cli()?
+            .args(["--server", label, "session", "list"])
+            .output()?,
+    );
+    Ok(())
+}
