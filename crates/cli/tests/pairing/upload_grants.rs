@@ -349,3 +349,250 @@ async fn withdraw_with_manual_publisher(
     manual.kill().await?;
     Ok(())
 }
+
+async fn remember_one_grant(
+    owner: &Path,
+    client: &Path,
+    saved: &Path,
+    temporary: &Path,
+    failed: &Path,
+) -> Result<()> {
+    let dir = saved.to_str().unwrap();
+    let temporary_dir = temporary.to_str().unwrap();
+    let remember = ["allow", "dir", dir, "--remember"];
+    let mut publisher = start_background(owner).await?;
+    let route = Pairing::SshBootstrap.connect(owner, client).await?;
+    command(owner, &["allow", "dir", dir]).await?;
+    command(owner, &["allow", "dir", temporary_dir]).await?;
+    assert_eq!(command(owner, &["list", "--remembered"]).await?, "");
+    for _ in 0..2 {
+        command(owner, &remember).await?;
+    }
+    command(owner, &["allow", "dir", dir]).await?;
+    assert_eq!(
+        command(owner, &["list", "--remembered"]).await?,
+        format!("dir\t{dir}")
+    );
+    output(copy(client, "client", &saved.join("report"), &route).await?)?;
+    output(copy(client, "client", &temporary.join("report"), &route).await?)?;
+
+    failed_grant_edits(owner, client, &route, saved, failed).await?;
+    publisher.kill().await?;
+    Ok(())
+}
+
+async fn assert_saved_identity_scope(owner: &Path, saved: &Path) -> Result<()> {
+    assert_eq!(
+        command(owner, &["list", "--remembered"]).await?,
+        format!("dir\t{}", saved.display())
+    );
+    assert_eq!(
+        output(
+            uploads(owner, &["list", "--remembered"])
+                .env("KADE_IDENTITY_FILE", owner.join("other-device"))
+                .output()
+                .await?
+        )?,
+        ""
+    );
+    assert!(!owner.join("other-device").exists());
+    Ok(())
+}
+
+async fn check_restarted_grants(
+    owner: &Path,
+    client: &Path,
+    saved: &Path,
+    temporary: &Path,
+    failed: &Path,
+) -> Result<()> {
+    let dir = saved.to_str().unwrap();
+    let failed_dir = failed.to_str().unwrap();
+    let mut publisher = start_background(owner).await?;
+    let route = Pairing::SshBootstrap.connect(owner, client).await?;
+    assert_eq!(command(owner, &["list"]).await?, format!("dir\t{dir}"));
+    output(copy(client, "client", &saved.join("after-restart"), &route).await?)?;
+    for path in [temporary, failed] {
+        refused(
+            &copy(client, "client", &path.join("after-restart"), &route).await?,
+            "no upload grant",
+        );
+    }
+    command(owner, &["allow", "dir", failed_dir, "--remember"]).await?;
+    for _ in 0..2 {
+        command(owner, &["withdraw", failed_dir]).await?;
+    }
+    assert_eq!(
+        command(owner, &["list", "--remembered"]).await?,
+        format!("dir\t{dir}")
+    );
+    refused(
+        &copy(
+            client,
+            "client",
+            &failed.join("after-live-withdraw"),
+            &route,
+        )
+        .await?,
+        "no upload grant",
+    );
+    publisher.kill().await?;
+    Ok(())
+}
+
+async fn check_withdrawn_grants(
+    owner: &Path,
+    client: &Path,
+    saved: &Path,
+    temporary: &Path,
+) -> Result<()> {
+    let mut publisher = start_background(owner).await?;
+    let route = Pairing::SshBootstrap.connect(owner, client).await?;
+    assert_eq!(command(owner, &["list"]).await?, "");
+    for path in [saved, temporary] {
+        refused(
+            &copy(client, "client", &path.join("after-withdraw"), &route).await?,
+            "no upload grant",
+        );
+    }
+    assert_eq!(fs::read(saved.join("after-restart"))?, b"first version\n");
+    publisher.kill().await?;
+    Ok(())
+}
+
+async fn remembered_uploads(owner: &Path, client: &Path) -> Result<()> {
+    let saved = owner.join("remembered");
+    let temporary = owner.join("temporary");
+    let failed = owner.join("failed");
+    for path in [&saved, &temporary, &failed] {
+        fs::create_dir(path)?;
+    }
+    assert_eq!(command(owner, &["list", "--remembered"]).await?, "");
+    refused(
+        &uploads(
+            owner,
+            &["allow", "dir", saved.to_str().unwrap(), "--remember"],
+        )
+        .output()
+        .await?,
+        "No running",
+    );
+
+    remember_one_grant(owner, client, &saved, &temporary, &failed).await?;
+    assert_saved_identity_scope(owner, &saved).await?;
+    check_restarted_grants(owner, client, &saved, &temporary, &failed).await?;
+    #[cfg(target_os = "linux")]
+    managed_uploads(owner, client, &saved, &temporary).await?;
+    withdraw_with_manual_publisher(owner, client, &saved, &temporary).await?;
+    check_withdrawn_grants(owner, client, &saved, &temporary).await
+}
+
+#[cfg(target_os = "linux")]
+async fn managed_uploads(owner: &Path, client: &Path, saved: &Path, managed: &Path) -> Result<()> {
+    use std::net::{Ipv4Addr, UdpSocket};
+    use tokio::net::UnixDatagram;
+
+    let port = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?
+        .local_addr()?
+        .port()
+        .to_string();
+    let notify_path = owner.join("notify.sock");
+    let notify = UnixDatagram::bind(&notify_path)?;
+    let mut publisher = local(
+        owner,
+        "owner",
+        "peer",
+        &[
+            "publisher",
+            "--service-port",
+            &port,
+            "--write-dir",
+            managed.to_str().unwrap(),
+        ],
+    )
+    .env("NOTIFY_SOCKET", notify_path)
+    .spawn()?;
+    let mut ready = [0; 32];
+    let count = time::timeout(Duration::from_secs(10), notify.recv(&mut ready)).await??;
+    assert_eq!(&ready[..count], b"READY=1");
+    let route = Pairing::SshBootstrap.connect(owner, client).await?;
+    refused(
+        &copy(client, "client", &saved.join("on-managed"), &route).await?,
+        "kade server install ssh://USER@HOST --label LABEL --write-dir DIR",
+    );
+    refused(
+        &uploads(
+            owner,
+            &["allow", "dir", saved.to_str().unwrap(), "--remember"],
+        )
+        .output()
+        .await?,
+        "No running",
+    );
+    assert_eq!(
+        command(owner, &["list", "--remembered"]).await?,
+        format!("dir\t{}", saved.display())
+    );
+    output(copy(client, "client", &managed.join("on-managed"), &route).await?)?;
+    publisher.kill().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn remembered_upload_grants_reload_and_can_be_withdrawn_while_stopped() -> Result<()> {
+    time::timeout(Duration::from_secs(45), async {
+        let owner_home = private_runtime()?;
+        let client_home = private_runtime()?;
+        let owner = fs::canonicalize(owner_home.path())?;
+        let client = fs::canonicalize(client_home.path())?;
+        fs::write(client.join("report"), b"first version\n")?;
+        let mut workspace = start_workspace(&owner).await?;
+        remembered_uploads(&owner, &client).await?;
+        workspace.kill().await?;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn restart_keeps_a_narrower_remembered_upload_grant() -> Result<()> {
+    time::timeout(Duration::from_secs(45), async {
+        let owner_home = private_runtime()?;
+        let client_home = private_runtime()?;
+        let owner = fs::canonicalize(owner_home.path())?;
+        let client = fs::canonicalize(client_home.path())?;
+        let tree = owner.join("tree");
+        let inner = tree.join("inner");
+        fs::create_dir_all(&inner)?;
+        chown(&inner, None, Some(getegid().as_raw()))?;
+        fs::write(client.join("report"), b"first version\n")?;
+
+        let mut workspace = start_workspace(&owner).await?;
+        let mut publisher = start_background(&owner).await?;
+        let inner_dir = inner.to_str().unwrap();
+        let parent = ["allow", "group-tree", tree.to_str().unwrap(), "--remember"];
+        command(&owner, &["allow", "tree", inner_dir]).await?;
+        refused(&uploads(&owner, &parent).output().await?, "inner grant");
+        command(&owner, &["allow", "tree", inner_dir, "--remember"]).await?;
+        command(&owner, &parent).await?;
+        publisher.kill().await?;
+
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o770))?;
+        let mut publisher = start_background(&owner).await?;
+        let route = Pairing::SshBootstrap.connect(&owner, &client).await?;
+        let target = inner.join("report");
+        refused(
+            &copy(&client, "client", &target, &route).await?,
+            "The granted upload folder is unavailable",
+        );
+        assert!(!target.exists());
+        output(copy(&client, "client", &tree.join("report"), &route).await?)?;
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o700))?;
+        output(copy(&client, "client", &target, &route).await?)?;
+        assert_eq!(fs::read(&target)?, b"first version\n");
+        publisher.kill().await?;
+        workspace.kill().await?;
+        Ok(())
+    })
+    .await?
+}
