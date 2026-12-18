@@ -18,6 +18,7 @@ mod tty;
 use crate::api::print_api;
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
+use kade_protocol::api::session::UndoSelector;
 use kade_server::StartMode;
 use rustix::process;
 use std::env;
@@ -80,12 +81,17 @@ pub(super) enum WorkspaceCommand {
         #[arg(default_value = "main")]
         name: String,
     },
+    /// Restore the last item closed by this client.
+    Undo,
     #[command(flatten)]
     Automation(automation::Automation),
     #[command(flatten)]
     Desktop(client::Desktop),
     /// Move focus by pane, direction or window.
     Focus(focus::Focus),
+    /// Manage blocks independently of their placement.
+    #[command(subcommand)]
+    Block(edit::Block),
     /// Manage named sessions.
     #[command(subcommand)]
     Session(edit::Session),
@@ -130,8 +136,10 @@ impl WorkspaceCommand {
             Self::Terminals => stream::list_terminals(destination),
             Self::Activity(Activity::Watch) => stream::activity(destination),
             Self::Tty { name } => tty::attach(destination, &stream::binding(destination, &name)?),
+            Self::Undo => destination.undo(UndoSelector::Latest),
             Self::Desktop(action) => action.run(destination),
             Self::Focus(action) => action.run(destination),
+            Self::Block(action) => action.run(destination),
             Self::Session(action) => action.run(destination),
             Self::Window(action) => action.run(destination),
             Self::Run(job) => job.start(destination),
