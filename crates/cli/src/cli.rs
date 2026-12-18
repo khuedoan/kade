@@ -2,6 +2,7 @@
 
 mod destination;
 mod inspect;
+mod stream;
 mod targets;
 
 use crate::api::print_api;
@@ -27,6 +28,12 @@ pub(super) use destination::{Destination, PeerLookup, Selector, require_local};
 pub(crate) use targets::TargetError;
 
 #[derive(Subcommand)]
+pub(crate) enum Activity {
+    /// Print each new activity report.
+    Watch,
+}
+
+#[derive(Subcommand)]
 pub(super) enum Command {
     /// Start the workspace server.
     Host {
@@ -50,6 +57,11 @@ pub(super) enum WorkspaceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// List the terminals on the host.
+    Terminals,
+    /// Watch programs running on the host.
+    #[command(subcommand)]
+    Activity(Activity),
 }
 
 impl Command {
@@ -82,6 +94,8 @@ impl WorkspaceCommand {
     fn on(self, destination: &Destination) -> Result<()> {
         match self {
             Self::Whoami { json } => inspect::whoami(destination, json),
+            Self::Terminals => stream::list_terminals(destination),
+            Self::Activity(Activity::Watch) => stream::activity(destination),
         }
     }
 }
