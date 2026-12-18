@@ -2,6 +2,8 @@
 
 #![cfg(test)]
 
+mod cli;
 mod fixture;
 #[path = "../support/mod.rs"]
 mod support;
+mod targets;
