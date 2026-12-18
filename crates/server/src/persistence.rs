@@ -1,8 +1,11 @@
 //! Keep the workspace and its single-use restart hints separate for each socket.
 
+mod revocations;
+
 mod error;
 pub(crate) use error::{Error, Result};
 
+use self::revocations::Revocations;
 use rusqlite::{Connection, OptionalExtension as _, params};
 use rustix::process;
 use std::collections::BTreeMap;
