@@ -184,3 +184,113 @@ impl RestartRules {
         rule.executable.command(&rule.arguments, &cwd).ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::Result;
+    use std::ffi::OsString;
+    use std::fs;
+
+    fn executable(path: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fs::write(path, [])?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        Ok(())
+    }
+
+    #[test]
+    fn lean_recovery_traces() -> Result<()> {
+        let traces = include_str!("../../tests/fixtures/recovery.tsv");
+        assert_eq!(traces.lines().count(), 36);
+
+        for trace in traces.lines() {
+            let fields: Vec<_> = trace.split('\t').collect();
+            let [observation, startup, saved, ran] = fields[..] else {
+                panic!("Invalid recovery trace {trace}");
+            };
+
+            let root = tempfile::tempdir()?;
+            let base = root.path().canonicalize()?;
+            let program = base.join("editor");
+            let resume = base.join("restore");
+            let cwd = base.join("project");
+            fs::create_dir(&cwd)?;
+            executable(&program)?;
+            executable(&resume)?;
+
+            let rule = || Rule {
+                program: program.clone(),
+                args: Some(vec!["two words".into(), String::new()]),
+                cwd: Some(cwd.clone()),
+                resume: vec![
+                    resume.to_string_lossy().into_owned(),
+                    "literal $x".into(),
+                    String::new(),
+                ],
+            };
+            let rules = RestartRules::configure(vec![rule()])?;
+
+            let project = Directory::read(&cwd)?;
+            let command = b"editor\0two words\0\0";
+            let detected = match observation {
+                "running" => rules.match_program(&program, command, &project),
+                "completed" => rules.detect(u32::MAX),
+                "other-image" => rules.match_program(&resume, command, &project),
+                "other-directory" => {
+                    rules.match_program(&program, command, &Directory::read(root.path())?)
+                }
+                "missing-argument" => {
+                    rules.match_program(&program, b"editor\0two words\0", &project)
+                }
+                "extra-argument" => {
+                    rules.match_program(&program, b"editor\0two words\0\0more\0", &project)
+                }
+                _ => panic!("Unknown process in {trace}"),
+            };
+            assert_eq!(detected.is_some(), saved.parse::<bool>()?, "{trace}");
+
+            let mut current = rule();
+            match startup {
+                "same" => {}
+                "changed-args" => current.args = None,
+                "changed-resume" => {
+                    current.resume =
+                        vec![resume.to_string_lossy().into_owned(), "different".into()];
+                }
+                "replaced-program" | "replaced-executable" => {
+                    let path = if startup == "replaced-program" {
+                        &program
+                    } else {
+                        &resume
+                    };
+                    fs::rename(path, root.path().join("old"))?;
+                    executable(path)?;
+                }
+                "replaced-directory" => {
+                    fs::rename(&cwd, root.path().join("old"))?;
+                    fs::create_dir(&cwd)?;
+                }
+                _ => panic!("Unknown startup in {trace}"),
+            }
+
+            let rules = RestartRules::configure(vec![current])?;
+            let command = detected.as_ref().and_then(|saved| rules.command(saved));
+            assert_eq!(command.is_some(), ran.parse::<bool>()?, "{trace}");
+            if let Some(command) = command {
+                assert_eq!(
+                    command.get_argv(),
+                    &[
+                        resume.into_os_string(),
+                        OsString::from("literal $x"),
+                        OsString::new()
+                    ]
+                );
+                assert_eq!(command.get_cwd(), Some(&cwd.into_os_string()));
+            }
+        }
+
+        Ok(())
+    }
+}
