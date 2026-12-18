@@ -3,6 +3,7 @@
 mod accounts;
 mod api;
 mod cli;
+mod forward;
 mod peer;
 mod publish;
 mod tunnel;
@@ -40,6 +41,9 @@ enum Operation {
     /// Discover and call the workspace API.
     #[command(subcommand)]
     Api(api::WorkspaceApi),
+    /// Forward TCP ports or Unix sockets through a host.
+    #[command(subcommand, visible_alias = "fwd")]
+    Forward(forward::Command),
     /// Pair devices and forward connections.
     #[command(subcommand)]
     #[command(after_help = "Run 'kade peer serve --help' for access and network options.")]
@@ -107,6 +111,7 @@ fn run() -> Result<ExitCode> {
             cli::require_local(server.as_ref(), "login-server")?;
             options.run()
         }
+        Operation::Forward(command) => command.run(server),
         Operation::Completions { shell } => {
             cli::require_local(server.as_ref(), "completions")?;
             let mut command = public_commands(Kade::command());
