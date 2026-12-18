@@ -2,6 +2,7 @@
 
 mod admission;
 pub mod publisher;
+mod shell;
 pub mod terminfo;
 
 /// What to create when no workspace was saved.
