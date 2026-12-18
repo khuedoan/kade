@@ -238,3 +238,107 @@ in array order if the block is still live. Include only fields that local
 automation can read. See [provider events](events.md#provider-events).
 
 Local connections can discover and use executable providers. Published peers have access to the built-in providers under their existing grants.
+
+### Operation list
+
+Each request must have an `op` field. The table lists the other fields.
+
+| Operation | Required | Optional | Behavior and reply |
+| --- | --- | --- | --- |
+| `server.status` | None | None | Current server revision and counts of sessions, windows, terminals and services. |
+| `session.inspect` | `id` | None | Session, active window and member IDs. |
+| `session.focus_direction` | `direction`, `id` | `wrap` | Select a neighboring pane to the `left`, `right`, `up` or `down`. Return the [catalog version](#relative-focus). |
+| `session.focus_next_pane` | `id` | `wrap` | Select the next visible pane in the active window. Return the [catalog version](#relative-focus). |
+| `session.focus_previous_pane` | `id` | `wrap` | Select the previous visible pane in the active window. Return the [catalog version](#relative-focus). |
+| `session.focus_next_window` | `id` | `wrap` | Select the next window in the scope. Return the [catalog version](#relative-focus). |
+| `session.focus_previous_window` | `id` | `wrap` | Select the previous window in the scope. Return the [catalog version](#relative-focus). |
+| `window.inspect` | `id` | None | Window, block IDs, layout, focus and zoom. |
+| `block.types` | None | None | One row per provider with its view, methods and streams. |
+| `block.list` | None | `session` | One row per block. Detached blocks have no location. |
+| `block.inspect` | `block` | None | Block ID, owner, provider and placement. |
+| `block.create` | `provider`, `request_id` | `session` | Starts a service and returns its block. |
+| `block.assign` | `block` | `session` | Move a service into a session or clear the owner. Returns the block. |
+| `block.method` | `block`, `request` | None | One provider-specific JSON result. |
+| `block.stream` | `block`, `request` | None | Read a screen, file or tunnel. |
+| `server.info` | None | None | One `m` record with the [host identity and protocol](#host-compatibility), then an empty `x` frame. |
+| `server.logs` | None | None | One `m` record per [command log entry](#host-diagnostics), then an empty `x` frame. |
+| `client.subscribe` | `client`, `subscription` | None | Use a unique client name. Set `subscription` to `control_only` or `with_interactions`. Register a desktop. In the second mode, answer each empty `I` poll with an `I` frame containing up to 16 [interaction events](desktop-control.md#report-desktop-interactions) in a JSON array. |
+| `filesystem.worktrees` | `terminal` | None | One `m` record with up to 128 absolute Git worktree paths for the visible pane, then an empty `x` frame. |
+| `terminal.list` | None | None | One `m` record with an array of processes. Each has a `terminal` binding with `name` and `process`, an OS `pid` and an `attachments` count. An empty `x` frame follows. |
+| `server.events` | None | `ports` | Set `ports` to a terminal address for port updates. An empty `r` frame, then individual [workspace events](cli.md#subscribe-to-events-from-lua). |
+| `terminal.ports` | `terminal` | None | One `m` record with an array of TCP listeners. Each entry has `port`, `pid`, and `process`. An empty `x` frame follows. |
+| `client.list` | None | None | One `m` record per registered client name, then an empty `x` frame. |
+| `client.action` | `request` | `client` | Set `request` to a [desktop action](desktop-control.md). An empty `x` frame if the client accepted the action. |
+| `filesystem.resolve` | `paths`, `terminal` | `pointed` | Send up to 128 file names or paths. Set `pointed` to the zero-based index of the path under the pointer. One `m` record per regular file, then an empty `x` frame. Each record is a pair with the zero-based input index and the absolute host path. The pane supplies the working directory. An access error for the pointed file fails the request. |
+| `filesystem.preview` | `path` | None | Use an absolute path to a regular file up to 8 MiB. One `m` record with the byte count, the file bytes in `o` frames, then an empty `x` frame. |
+| `filesystem.list` | `path` | `include_files` | Use an absolute path, `~` or a path below `~/`. Set `include_files` to request files. One `m` record with the resolved `path`, sorted directory `names`, optional `files`, and `truncated`, then an empty `x` frame. The two lists contain at most 128 entries in total. |
+| `client.prompt` | `prompt` | `client` | Use `kind` (`input`, `choose` or `confirm`) with `label`. Add an array of `choices` for `choose`. For `field` and `pick`, see [the Lua options](desktop-control.md#show-a-picker). One `m` record with a `value` (string, boolean, array of IDs, or object with `text`) or a [`reason`](desktop-control.md#ask-a-question-from-a-host-script), then an empty `x` frame. |
+| `terminal.run` | `request_id`, `wait` | `argv`, `cwd`, `options`, `session` | Start a terminal without a tab. One `m` record gives its `name` and `process`. With `wait: true`, the final `x` frame contains a four-byte exit status. |
+| `server.wait` | `target` | `timeout_ms` | An `x` frame with a four-byte status when the target ends. A timeout returns an `e` frame with code 3. See [wait targets](#wait-targets). |
+| `block.event` | `event`, `process` | None | Set `event` to `{"text":"hello"}` for literal UTF-8 (up to 64 KiB), or `{"key":…}` for a key event. An empty `x` frame confirms acceptance. |
+| `terminal.control` | `terminal` | None | One `m` record with the current controller and the queue of waiting attachments. An empty `x` frame follows. |
+| `terminal.resolve` | `name` | None | Resolve a handle, label, block ID or unique ID suffix. Return one `m` record with `name` and `process` for the terminal or retained job. |
+| `terminal.capture` | `terminal` | `format`, `range` | Output in `o` frames, then an empty `x` frame. Formats are `text`, `vt` and `html`. The range is `history` by default. Use `screen` for visible rows or `{"to_cursor":{"screen_only":true}}` to [stop before the cursor](cli.md#capture-up-to-the-cursor). |
+| `session.list` | None | `include_closed` | Set `include_closed` to `true` to include names reserved for Undo. One `m` record per session with `id` and `name`, then an empty `x` frame. |
+| `session.closed` | None | `client` | List sessions the caller can restore. Each `m` record has a `session` with its ID and name, and a `selection` for targeted Undo. An empty `x` frame ends the list. |
+| `session.create` | `id` | `initial_windows`, `name` | Use a lowercase UUID without hyphens. One [session creation record](#session-creation), then an empty `x` frame. |
+| `session.rename` | `id`, `name` | None | One `t` record with the session, then an empty `x` frame. |
+| `session.delete` | `id` | None | The session must be empty. An empty `x` frame. |
+| `session.move` | `id` | `before` | An empty `x` frame. Omit `before` to move the session to the end. |
+| `window.create` | `id`, `layout` | `before` | Supply a complete split layout. One `t` record with the host tab for those live panes, then an empty `x` frame. |
+| `window.build` | `request_id`, `session`, `window` | `inherit_from` | Start a new window and all its terminals. One [window build record](#window-build), then an empty `x` frame. |
+| `window.split` | `layout`, `request_id`, `target` | None | Start all terminals beside a pane or group. One [window build record](#window-build), then an empty `x` frame. |
+| `window.launch` | `request_id`, `target` | `argv`, `cwd`, `options` | One [placement record](#placement-replies). The host rejects a new launch that reuses an occupied tab ID or terminal name. |
+| `window.resize` | `id`, `resize` | None | Set `resize.mode` to `pane` with `pane` and a signed `amount` in percentage points, or `divider` with `first` and `second` in layout order and a `ratio` from 0.01 to 0.99 for the first child. Use `balance` to give adjacent columns equal widths and stacked rows equal heights. A `t` record with the saved `epoch` and `revision`, then an empty `x` frame. The host publishes updated geometry in the workspace catalog. |
+| `window.focus` | `window` | None | Select a window in its session. Keep its focused block and zoom. One `t` record gives the saved epoch and revision. |
+| `block.focus` | `block`, `window` | None | Select a visible block in its window and clear zoom. Return the committed revision in a `t` record. |
+| `block.zoom` | `block`, `window` | None | Select a visible block and show it alone. Return the committed revision in a `t` record. |
+| `block.detach` | `block`, `from` | None | Remove the placement. Keep the process and session. An empty tab closes. |
+| `block.place` | `axis`, `block`, `to` | None | Set `axis` to `x` or `y`. Place the block in a tab with the same owner. A `t` record gives the updated tab. |
+| `block.close` | `block` | None | Stop an unplaced block. This operation has no Undo. |
+| `window.layer` | `edit`, `id` | None | Set `edit.mode`. Omit `pane` for `minimize_all`. Choose `float` to create a group or `bounds` to set its rectangle. Both require `bounds`. Other modes are `dock`, `raise`, `minimize` and `minimize_all`. A member identifies its entire group. |
+| `block.move` | `from`, `pane`, `request_id`, `to` | `focus` | Set `to` to `{"kind":"new_window","id":"…"}` or `{"kind":"split","id":"…","axis":"x"}`. A split can specify `anchor`, `side` and `ratio`. Returns one [placement record](#placement-replies). |
+| `block.swap` | `at`, `first`, `request_id`, `second` | None | Exchange two placed blocks in one or two windows in the same session. Returns the saved `epoch` and `revision` in a `t` record, followed by an empty `x` frame. |
+| `window.arrange` | `id`, `pane`, `placement`, `target` | None | Set `placement` to `left`, `right`, `above`, `below` or `swap`. Move a pane next to the target in the same tab. The host saves the split and floating group changes together. A swap requires both panes to be in the main layout or in the same floating group. The host sends a `t` record with `epoch` and `revision`, then an empty `x` frame. |
+| `block.rename` | `terminal` | `label` | Set `label` to `null` to clear the name. A `t` record with the saved `epoch` and `revision`, then an empty `x` frame. |
+| `window.rename` | `id` | `name` | Omit `name` to resume automatic titles. An empty `x` frame. The tab keeps its ID, panes, and layout. |
+| `session.close` | `at`, `close`, `id` | `client`, `guard` | Supply the session ID, a new close ID, and the catalog version you used to select it. The host hides the session and its terminals for the Undo period. |
+| `window.move` | `selection` | `before` | Move the selected windows in catalog order. At least one selected window must share a session with `before`. Ungrouped windows form one group. |
+| `window.transfer` | `selection` | `session` | Return a `t` record for each window in its new session. |
+| `window.close` | `at`, `close`, `selection` | `client`, `guard` | Close the selected windows as one Undo entry. |
+| `window.close_blocks` | `at`, `close`, `source`, `terminals` | `client` | Supply a nonempty list of distinct terminals from one tab. The host hides all selected panes in one revision. A failed edit hides none. |
+| `client.resolve_undo` | `selector` | `client` | Find one close in the caller's retained history. Use `"latest"` or `{"window":"ID"}`. The host returns one `m` record with the close commit `version` and, for a window lookup, the `window` ID. The lookup does not restore the close. |
+| `client.undo_close` | `target` | `client` | Select one `resolved`, `session`, `selection`, or `blocks` target. For `resolved`, pass the full lookup record. Reuse the target on retry. One Undo restores all surviving shells in the group. The host returns one `t` record with `version` and `windows` in host order. A window lookup limits the reply to that window. An empty session has an empty array. |
+
+The host keeps a close history for each client on each authenticated device. The history covers all sessions. Use the same `client` ID for close and Undo. Omit it for the shared command line history on that device.
+
+For each new close, use a new nonzero `close` ID of 32 lowercase hexadecimal digits. Copy the catalog's `epoch` and `revision` into the `at` object. For `window.close`, supply a nonempty array of window IDs in `selection`. For `window.close_blocks`, set `source` to the ID of the window that contains all selected terminals.
+
+For `session.close`, the selected session must have stayed open since `at`.
+
+- Omit `guard` or use `"guard":"membership"` to close a reviewed session. Review it again if its tab or resource membership changed. Focus, labels, and divider sizes can change before the close.
+- Use `"guard":"selection"` to close the session by ID even if its membership changed. The CLI uses this guard for `kade session close`.
+
+Choose what the host must check before it accepts a new `window.close`.
+
+- The desktop sends `"guard":{"contents":{...}}` for a reviewed close. Each key is a selected window ID. The value contains its `session` ID or null and its `terminals`, a list of process addresses in layout order. Supply one entry for each selected window. The host refuses a change to any owner or process. Edits to other windows can proceed.
+- Use `"guard":"catalog"` to reject any change to the catalog since `at`.
+- To close by ID even if the contents changed, use `"guard":"selection"` or omit `guard`. The CLI uses this rule for `window close`.
+
+If the host rejects a changed selection, refresh the catalog and review the targets again. Keep the original guard on a lost-reply retry. The host checks for an exact retry before it checks the live resources.
+
+The three close operations return one `t` record with `close`, the commit `version`, and `undo_before_ms`. An empty `x` frame ends the reply. The Undo period starts after the close saves. If the reservation is still open, `undo_before_ms` gives the time from the host's start of this request attempt to the reservation deadline. The host rounds this value down to whole milliseconds. Add the offset to the local time before sending the attempt to get a conservative local deadline. A null value confirms the close without an Undo offer.
+
+After a lost reply, retry the same close with the same `at`, `close`, `client`, and targets. Target lists can use a different order. The host keeps its latest 128 committed group closes across all clients. A retained close ID with different arguments or a different caller fails. An exact retry returns the original close and commit version. The host computes the offset for the retry from the original reservation deadline. After expiry or Undo, the offset is null. After a close leaves the history, its original catalog version is too old to submit the close again.
+
+To undo the close of a specific tab, first call `client.resolve_undo` with `{"selector":{"window":"ID"}}`. Use its reply as `target.resolved` in `client.undo_close`. If you have the original close ID, use `target.selection` for tabs or `target.blocks` for panes. For a session, pass `{"id":"…","close":"…","at":{"epoch":"…","revision":1}}` in `target.session`. Use the fields from the original close or the `selection` record from `session.closed`.
+
+A retry of the same group Undo returns the original revision and windows while the result remains in history and the restored resources are present. A later close of the session or of a restored pane cancels the old Undo reply. The host keeps up to 128 Undo replies. A restart clears the replay history. The host rejects group closes and session Undo requests from previous epochs.
+
+For `window.move`, omit `before` to append the windows. For `window.transfer`, omit `session` to remove the windows from their session. This request moves two windows to the end.
+
+```json
+{"op":"window.move","selection":["11111111111111111111111111111111","33333333333333333333333333333333"],"before":null}
+```
+
+The host can send empty `h` frames while it waits for a job.

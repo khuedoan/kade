@@ -488,6 +488,71 @@ fn undo_requires_a_resolved_target_and_lookup_accepts_only_a_selector() -> Resul
 }
 
 #[test]
+fn operation_list() -> Result<()> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/reference/api.md");
+    let source = fs::read_to_string(&path)?;
+    let (_, after_header) = source
+        .split_once("| Behavior and reply |\n| --- | --- | --- | --- |\n")
+        .context("operation list")?;
+    let (table, _) = after_header
+        .split_once("\n\n")
+        .context("end of operation list")?;
+    let mut rows = String::new();
+    let schema = api(&["schema"])?;
+    let mut variants: BTreeMap<_, _> = schema["oneOf"]
+        .as_array()
+        .context("operations")?
+        .iter()
+        .map(|v| {
+            (
+                v["properties"]["op"]["const"].as_str().expect("operation"),
+                v,
+            )
+        })
+        .collect();
+    for row in table.lines() {
+        let (op, rest) = row.split_once(" | ").context("operation name")?;
+        let (_, reply) = rest.rsplit_once(" | ").context("operation reply")?;
+        let name = op.trim_start_matches("| `").trim_end_matches('`');
+        let request = variants
+            .remove(name)
+            .with_context(|| format!("duplicate or unknown operation {name}"))?;
+        let required = request["required"].as_array().context("required fields")?;
+        let properties = request["properties"].as_object().context("properties")?;
+        let (required, optional): (Vec<_>, Vec<_>) = properties
+            .keys()
+            .map(String::as_str)
+            .filter(|key| *key != "op")
+            .partition(|key| required.iter().any(|field| field == *key));
+        writeln!(
+            rows,
+            "{op} | {} | {} | {reply}",
+            fields(required),
+            fields(optional)
+        )?;
+    }
+    ensure!(
+        variants.is_empty(),
+        "Missing operation rows for {:?}",
+        variants.keys()
+    );
+    if env::var("KADE_UPDATE_API").as_deref() == Ok("1") {
+        fs::write(path, source.replace(table, rows.trim_end()))?;
+    } else {
+        assert_eq!(table, rows.trim_end(), "run just api-reference");
+    }
+    Ok(())
+}
+
+fn fields(mut names: Vec<&str>) -> String {
+    if names.is_empty() {
+        return "None".into();
+    }
+    names.sort_unstable();
+    format!("`{}`", names.join("`, `"))
+}
+
+#[test]
 fn relative_focus_requires_a_scope_and_accepts_only_cardinal_directions() -> Result<()> {
     let schema = jsonschema::validator_for(&api(&["schema"])?)?;
     let id = "11111111111111111111111111111111";
