@@ -4,6 +4,7 @@
 
 mod catalog;
 mod copy;
+mod copy_modes;
 mod endpoints;
 mod remote_cli;
 mod reverse;
