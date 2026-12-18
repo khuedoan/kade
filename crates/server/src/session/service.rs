@@ -204,3 +204,95 @@ impl Server {
         endpoint.stream(request, stream)
     }
 }
+
+#[test]
+fn an_opening_service_reserves_its_session_id_until_acquisition_finishes() -> anyhow::Result<()> {
+    use crate::blocks::ProviderRegistry;
+    use crate::session::close_replay::CloseAttempt;
+    use crate::session::undo::UndoOwner;
+    use kade_config::Config;
+    use kade_protocol::CloseId;
+    use kade_protocol::api::session::{CloseTarget, SessionClose, SessionCloseGuard, UndoSelector};
+    use std::thread;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir()?;
+    let server = Server::new(
+        root.path().join("host"),
+        Config::default(),
+        None,
+        ProviderRegistry::default(),
+        Arc::default(),
+    );
+    let sessions = &server.sessions;
+    let owner = SessionId(fresh_id());
+    let request_id = RequestId(fresh_id());
+    let request = |session| CreateService {
+        request_id,
+        session,
+        provider: ServiceSpec::DialTunnel {
+            port: NonZeroU16::MIN,
+        },
+    };
+    let access = Admission::Local;
+    let create = |session| {
+        sessions.create_service(&access, request(session), |caller, spec| {
+            server.providers.acquire(caller, spec)
+        })
+    };
+    let undo = UndoOwner {
+        caller: access.caller(),
+        client: None,
+    };
+    sessions.create_session(access.caller(), owner, None, Vec::new())?;
+
+    let (entered, starting) = flume::bounded(1);
+    let (release, resume) = flume::bounded(1);
+    let timeout = Duration::from_secs(5);
+    thread::scope(|scope| {
+        let acquiring = scope.spawn(|| {
+            sessions.create_service(&access, request(Some(owner)), |caller, spec| {
+                let service = server.providers.acquire(caller, spec)?;
+                entered.send(()).unwrap();
+                resume.recv_timeout(timeout).unwrap();
+                Ok(service)
+            })
+        });
+        starting.recv_timeout(timeout).unwrap();
+
+        assert_eq!(sessions.status(&access).services, 0);
+        assert!(matches!(
+            sessions.delete_session(owner),
+            Err(Error::Conflict(_))
+        ));
+        assert!(matches!(create(Some(owner)), Err(Error::Conflict(_))));
+        let selection = SessionClose {
+            id: owner,
+            close: CloseId(fresh_id()),
+            at: sessions.status(&access).version,
+        };
+        sessions
+            .close_selection(CloseAttempt::session(
+                undo,
+                selection,
+                SessionCloseGuard::Membership,
+            ))
+            .unwrap();
+        let closed = sessions.status(&access);
+        release.send(()).unwrap();
+        assert!(matches!(
+            acquiring.join().unwrap(),
+            Err(Error::RestoreSession(_))
+        ));
+        assert_eq!(sessions.status(&access), closed);
+    });
+
+    let target = sessions.resolve_undo(undo, UndoSelector::Latest)?;
+    sessions.undo_close(undo, CloseTarget::Resolved(target))?;
+    sessions.delete_session(owner)?;
+    let opened = create(None)?;
+    assert_eq!(create(None)?, opened);
+    assert_eq!(sessions.status(&access).services, 1);
+    sessions.shutdown(false);
+    Ok(())
+}
