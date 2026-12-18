@@ -266,6 +266,139 @@ fn failed_acquisition_and_save_stop_every_acquired_process() {
     host.shutdown(false);
 }
 
+#[test]
+fn pending_build_reserves_the_window_and_all_panes_until_commit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.workspace.max_tabs = kade_config::HostTabLimit::new(1).unwrap();
+    config.workspace.max_terminals = kade_config::TerminalLimit::new(2).unwrap();
+    let host = Sessions::for_test(root.path(), config, None);
+    let id = SessionId(fresh_id());
+    let scope = SessionScope::Named(id);
+    host.create_session(Caller::Local, id, None, Vec::new())
+        .unwrap();
+    let before = host.status(&Admission::Local).version;
+    let key = RequestId(fresh_id());
+    let tab = WindowId(fresh_id());
+    let layout = || build(scope, split(tab, InitialPane::default()));
+    let (entered, starting) = flume::bounded(1);
+    let (release, resume) = flume::bounded(1);
+
+    thread::scope(|threads| {
+        let original = threads.spawn(|| {
+            let mut acquired = 0;
+            host.acquire_window(Caller::Local, key, layout(), |pane, scope| {
+                let pending = host.start_pane(pane, scope, None)?;
+                acquired += 1;
+                if acquired == 2 {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(DEADLINE).unwrap();
+                }
+                Ok(pending)
+            })
+        });
+        starting.recv_timeout(DEADLINE).unwrap();
+
+        let retry = threads.spawn(|| host.build_window(Caller::Local, key, layout()));
+        assert!(matches!(
+            host.build_window(Caller::Local, key, build(scope, window(tab))),
+            Err(Error::RequestConflict)
+        ));
+        assert!(matches!(
+            host.build_window(Caller::Device([1; 32]), key, layout()),
+            Err(Error::Conflict("Window ID is already in use"))
+        ));
+        check_competing_launches(&host, id, tab);
+        assert!(matches!(host.delete_session(id), Err(Error::Conflict(_))));
+        assert!(matches!(
+            host.inspect_window(tab),
+            Err(Error::Missing("window"))
+        ));
+        assert_eq!(host.status(&Admission::Local).version, before);
+        assert_eq!(host.status(&Admission::Local).terminals, 0);
+
+        release.send(()).unwrap();
+        let receipt = original.join().unwrap().unwrap();
+        assert_eq!(retry.join().unwrap().unwrap(), receipt);
+        assert_eq!(receipt.version.revision, before.revision + 1);
+        assert_eq!(host.status(&Admission::Local).version, receipt.version);
+        assert_eq!(host.status(&Admission::Local).terminals, 2);
+        assert_eq!(host.inspect_window(tab).unwrap().layout.blocks.len(), 2);
+    });
+    host.shutdown(false);
+}
+
+#[test]
+fn failed_window_build_stops_acquired_processes_and_leaves_no_window() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("resume.sqlite3");
+    let store = Store::for_test(Connection::open(&database).unwrap(), root.path()).unwrap();
+    let db = Connection::open(database).unwrap();
+    let host = Sessions::for_test(root.path(), Config::default(), Some(store));
+    let key = RequestId(fresh_id());
+    let tab = WindowId(fresh_id());
+    let scope = SessionScope::Ungrouped;
+    let before = host.status(&Admission::Local).version;
+    let missing = InitialPane {
+        argv: Some(
+            vec![root.path().join("missing").to_str().unwrap().into()]
+                .try_into()
+                .unwrap(),
+        ),
+        ..InitialPane::default()
+    };
+    db.execute_batch(
+        "CREATE TRIGGER reject_build BEFORE INSERT ON workspaces
+         BEGIN SELECT RAISE(ABORT, 'cannot save window build'); END;",
+    )
+    .unwrap();
+
+    for (last, acquired) in [(missing, 2), (InitialPane::default(), 3)] {
+        let mut window = split(tab, InitialPane::default());
+        let InitialWindow::Layout {
+            layout: InitialLayout::Split { second, .. },
+            ..
+        } = &mut window
+        else {
+            panic!("expected split layout");
+        };
+        **second = InitialLayout::Split {
+            axis: SplitAxis::Vertical,
+            ratio: SplitRatio::HALF,
+            first: Box::new(InitialLayout::Pane(InitialPane::default())),
+            second: Box::new(InitialLayout::Pane(last)),
+        };
+        let mut pids = Vec::new();
+        host.acquire_window(Caller::Local, key, build(scope, window), |pane, scope| {
+            let pending = host.start_pane(pane, scope, None)?;
+            let pid = Pid::from_raw(i32::try_from(pending.process().pid).unwrap()).unwrap();
+            test_kill_process(pid).unwrap();
+            pids.push(pid);
+            Ok(pending)
+        })
+        .unwrap_err();
+        assert_eq!(pids.len(), acquired);
+        assert_eq!(host.status(&Admission::Local).version, before);
+        assert_eq!(host.status(&Admission::Local).terminals, 0);
+        assert!(matches!(
+            host.inspect_window(tab),
+            Err(Error::Missing("window"))
+        ));
+        wait_for_exit(&pids);
+    }
+
+    db.execute_batch("DROP TRIGGER reject_build").unwrap();
+    let receipt = host
+        .build_window(
+            Caller::Local,
+            key,
+            build(scope, split(tab, InitialPane::default())),
+        )
+        .unwrap();
+    assert_eq!(receipt.version.revision, before.revision + 1);
+    host.shutdown(false);
+}
+
 fn wait_for_exit(pids: &[Pid]) {
     let start = Instant::now();
     while pids.iter().any(|&pid| test_kill_process(pid).is_ok()) {
