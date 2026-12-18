@@ -212,3 +212,155 @@ async fn short_commands_release_their_publisher_slots() -> Result<()> {
     })
     .await?
 }
+
+#[tokio::test]
+async fn only_the_approved_device_can_connect_and_reconnect() -> Result<()> {
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let mut host = Publisher::start(root, "--pair-confirm").await?;
+        assert!(host.ticket.starts_with("kadepair2."));
+        assert!(host.message().await?.contains("accept CODE"));
+
+        let automatic = host.ticket.replace("kadepair2.", "kadepair1.");
+        let public = address::ticket(&address::parse_ticket(&automatic)?)?;
+        assert!(!run(root, "left", HOSTS, &automatic).await?.status.success());
+
+        let (left, right) = tokio::try_join!(
+            request(root, "left", &host.ticket),
+            request(root, "right", &host.ticket)
+        )?;
+        let (mut left, a) = left;
+        let (right, b) = right;
+        let left_id = output(run(root, "left", &["id"], "").await?)?;
+        let right_id = output(run(root, "right", &["id"], "").await?)?;
+        assert_ne!(a, b);
+
+        let mut expected = [
+            format!("Pending {a} {left_id}"),
+            format!("Pending {b} {right_id}"),
+        ];
+        expected.sort();
+        let mut announced = [host.message().await?, host.message().await?];
+        announced.sort();
+        assert_eq!(announced, expected);
+
+        host.command("pending").await?;
+        assert_eq!([host.message().await?, host.message().await?], expected);
+        assert_eq!(host.message().await?, "2 pending requests");
+        assert!(!run(root, "right", HOSTS, &public).await?.status.success());
+        assert_eq!(output(run(root, "owner", &["devices"], "").await?)?, "");
+
+        host.command(&format!("accept {b}")).await?;
+        assert_eq!(host.message().await?, format!("Paired {right_id}"));
+        let ticket = output(right.wait_with_output().await?)?;
+        assert_eq!(ticket, public);
+        assert!(!left.wait().await?.success());
+        assert_eq!(
+            output(run(root, "owner", &["devices"], "").await?)?,
+            right_id
+        );
+
+        assert!(
+            !run(root, "left", &["pair"], &host.ticket)
+                .await?
+                .status
+                .success()
+        );
+        assert!(!run(root, "left", HOSTS, &ticket).await?.status.success());
+        assert!(output(run(root, "right", HOSTS, &ticket).await?)?.contains("hosts"));
+        host.child.kill().await?;
+
+        let mut manual = Publisher::serve(root, &["--allow", &left_id]).await?;
+        assert!(output(run(root, "left", HOSTS, &manual.ticket).await?)?.contains("hosts"));
+        assert!(
+            !run(root, "right", HOSTS, &manual.ticket)
+                .await?
+                .status
+                .success()
+        );
+        manual.child.kill().await?;
+
+        let mut restarted = Publisher::start(root, "--paired").await?;
+        assert!(output(run(root, "right", HOSTS, &restarted.ticket).await?)?.contains("hosts"));
+        assert!(
+            !run(root, "left", HOSTS, &restarted.ticket)
+                .await?
+                .status
+                .success()
+        );
+
+        output(run(root, "owner", &["revoke", &right_id], "").await?)?;
+        while run(root, "right", HOSTS, &restarted.ticket)
+            .await?
+            .status
+            .success()
+        {
+            time::sleep(Duration::from_millis(100)).await;
+        }
+
+        assert_eq!(output(run(root, "owner", &["devices"], "").await?)?, "");
+        restarted.child.kill().await?;
+
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn reject_one_request_then_cancel_the_invitation() -> Result<()> {
+    time::timeout(Duration::from_secs(30), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let mut host = Publisher::start(root, "--pair-confirm").await?;
+        host.message().await?;
+
+        let (mut left, first) = request(root, "left", &host.ticket).await?;
+        assert!(host.message().await?.contains(&first));
+        host.command(&format!("reject {first}")).await?;
+        assert!(host.message().await?.starts_with("Rejected "));
+        assert!(!left.wait().await?.success());
+
+        let (mut right, second) = request(root, "right", &host.ticket).await?;
+        assert!(host.message().await?.contains(&second));
+        host.command(&format!("accept {first}")).await?;
+        assert!(host.message().await?.contains("No pending request"));
+
+        host.command("cancel").await?;
+        assert_eq!(host.message().await?, "Invitation canceled");
+        assert!(!right.wait().await?.success());
+
+        assert!(
+            !run(root, "left", &["pair"], &host.ticket)
+                .await?
+                .status
+                .success()
+        );
+        assert_eq!(output(run(root, "owner", &["devices"], "").await?)?, "");
+
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn closing_the_owner_console_cancels_pending_requests() -> Result<()> {
+    time::timeout(Duration::from_secs(20), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let mut host = Publisher::start(root, "--pair-confirm").await?;
+        host.message().await?;
+
+        let (mut client, code) = request(root, "client", &host.ticket).await?;
+        assert!(host.message().await?.contains(&code));
+
+        drop(host.child.stdin.take());
+        assert!(host.message().await?.contains("Invitation canceled"));
+        assert!(!client.wait().await?.success());
+        assert_eq!(output(run(root, "owner", &["devices"], "").await?)?, "");
+        assert!(host.child.try_wait()?.is_none());
+
+        Ok(())
+    })
+    .await?
+}
