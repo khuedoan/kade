@@ -2,6 +2,8 @@
 
 #![cfg(test)]
 
+#[path = "compatibility/commands.rs"]
+mod commands;
 mod support;
 
 use kade_protocol::api::catalog::WorkspaceSnapshot;
@@ -254,4 +256,203 @@ fn accept_old_probe(listener: &UnixListener, protocol: u16) -> UnixStream {
         (PROBE, protocol.to_be_bytes().to_vec())
     );
     stream
+}
+
+#[test]
+fn legacy_commands_require_the_same_protocol_and_run_on_the_command_stream() {
+    let (_, legacy) = advertised(26);
+    let (_, current) = advertised(WORKSPACE_PROTOCOL);
+    let mut restarted: Value = serde_json::from_slice(&legacy).unwrap();
+    restarted["epoch"] = json!("02".repeat(16));
+    for confirmed in [current, serde_json::to_vec(&restarted).unwrap()] {
+        let output = observe_client(&["list"], |listener| {
+            let mut first = support::accept_probe(listener);
+            frame::write_frame(&mut first, PROBE, &legacy).unwrap();
+            support::expect_eof(&mut first);
+
+            let mut second = accept_old_probe(listener, 26);
+            frame::write_frame(&mut second, PROBE, &confirmed).unwrap();
+            support::expect_eof(&mut second);
+        });
+        assert!(!output.status.success());
+        assert_eq!(output.stdout, b"");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("host restarted"));
+    }
+}
+
+#[test]
+fn block_swap_requires_protocol_27_before_writing_the_command() {
+    let first = "01".repeat(16);
+    let second = "02".repeat(16);
+    let epoch = "00000000000000000000000000000001";
+    let pane =
+        |id: &str| json!({"window": id, "process": {"boot": epoch, "block": id, "process": id}});
+    let command = json!({
+        "op": "block.swap",
+        "request_id": first,
+        "at": {"epoch": epoch, "revision": 5},
+        "first": pane(&first),
+        "second": pane(&second),
+    })
+    .to_string();
+    let args = ["api", "request", &command];
+    for protocol in [23, 26] {
+        let output = scripted_host(&args, &advertised(protocol), None);
+        assert!(!output.status.success());
+        assert_eq!(output.stdout, [] as [u8; 0]);
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("block.swap requires workspace protocol 27")
+        );
+    }
+    assert!(
+        scripted_host(&args, &advertised(27), Some("block.swap"))
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn status_reports_the_legacy_protocol_and_check_succeeds() {
+    for protocol in [23, 26] {
+        let (_, info) = advertised(protocol);
+        let output = observe_client(&["server", "check"], |listener| {
+            let mut first = support::accept_probe(listener);
+            frame::write_frame(&mut first, PROBE, &info).unwrap();
+            support::expect_eof(&mut first);
+
+            let mut second = accept_old_probe(listener, protocol);
+            frame::write_frame(&mut second, PROBE, &info).unwrap();
+            support::expect_eof(&mut second);
+        });
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["state"], "compatible");
+        assert_eq!(report["protocol"], protocol);
+        assert_eq!(report["client_protocol"], WORKSPACE_PROTOCOL);
+    }
+}
+
+#[test]
+fn window_layout_build_requires_the_current_protocol() {
+    let layout = scripted_host(
+        &["window", "new", "--layout", r#"{"pane":{}}"#],
+        &advertised(26),
+        None,
+    );
+    assert!(!layout.status.success(), "{layout:?}");
+    assert_eq!(layout.stdout, b"");
+    assert!(String::from_utf8_lossy(&layout.stderr).contains("window.build"));
+
+    let (_, info) = advertised(26);
+    observe_client(&["window", "new"], |listener| {
+        let mut first = support::accept_probe(listener);
+        frame::write_frame(&mut first, PROBE, &info).unwrap();
+        support::expect_eof(&mut first);
+
+        let mut second = accept_old_probe(listener, 26);
+        frame::write_frame(&mut second, PROBE, &info).unwrap();
+        let (kind, request) = frame::read_frame(&mut second).unwrap();
+        assert_eq!(kind, COMMAND);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&request).unwrap()["op"],
+            "window.launch"
+        );
+        frame::write_frame(&mut second, b'x', &[]).unwrap();
+        support::expect_eof(&mut second);
+    });
+}
+
+#[test]
+fn cli_undo_retries_the_exact_mutation_after_a_lost_reply() {
+    let id = "11111111111111111111111111111111";
+    let epoch = "00000000000000000000000000000001";
+    for window in [None, Some(id)] {
+        let args = if window.is_some() {
+            &["window", "undo", id][..]
+        } else {
+            &["undo"][..]
+        };
+        let mut target = json!({"version":{"epoch":epoch,"revision":5}});
+        if let Some(window) = window {
+            target["window"] = json!(window);
+        }
+        let output = observe_client(args, |listener| {
+            let receive = || {
+                let mut stream = support::accept_probe(listener);
+                let (tag, info) = advertised(WORKSPACE_PROTOCOL);
+                frame::write_frame(&mut stream, tag, &info).unwrap();
+                let (tag, bytes) = frame::read_frame(&mut stream).unwrap();
+                assert_eq!(tag, COMMAND);
+                (stream, bytes)
+            };
+            let (mut lookup, bytes) = receive();
+            let selector = window.map_or_else(|| json!("latest"), |id| json!({"window":id}));
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                json!({"op":"client.resolve_undo","selector":selector}),
+            );
+            frame::write_frame(&mut lookup, b'm', &serde_json::to_vec(&target).unwrap()).unwrap();
+            frame::write_frame(&mut lookup, b'x', &[]).unwrap();
+            drop(lookup);
+
+            let (first, original) = receive();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&original).unwrap(),
+                json!({"op":"client.undo_close","target":{"resolved":target}}),
+            );
+            drop(first);
+
+            let (mut retry, bytes) = receive();
+            assert_eq!(bytes, original);
+            if window.is_none() {
+                let receipt = json!({"version":{"epoch":epoch,"revision":6},"windows":[]});
+                frame::write_frame(&mut retry, b't', &serde_json::to_vec(&receipt).unwrap())
+                    .unwrap();
+                frame::write_frame(&mut retry, b'x', &[]).unwrap();
+            } else {
+                ErrorCode::Rejected
+                    .write(&mut retry, "Close expired")
+                    .unwrap();
+            }
+        });
+        if window.is_none() {
+            assert!(output.status.success(), "{output:?}");
+            let receipt = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+            assert_eq!(receipt["version"]["revision"], 6);
+        } else {
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("Close expired"));
+            assert_eq!(output.stdout, [] as [u8; 0]);
+        }
+    }
+}
+
+#[test]
+fn an_incompatible_host_stops_every_command_before_mutation() {
+    for args in [
+        &["wait", "main"][..],
+        &["capture", "main", "--to-cursor"],
+        &["block", "rename", "main", SECRET],
+        &[
+            "lua",
+            "-e",
+            "local id=string.rep('1',32); kade.request({op='block.rename',terminal={boot=id,block=id,process=id},label='test'})",
+        ],
+        &["send", "main", SECRET],
+        &["run", "--", "true"],
+        &["window", "new", "--wait", "--", "true"],
+        &[
+            "session",
+            "new",
+            "Build",
+            "--window",
+            r#"{"layout":{"split":{"axis":"x","ratio":0.5,"first":{"pane":{}},"second":{"pane":{}}}}}"#,
+        ],
+    ] {
+        let output = scripted_host(args, &advertised(WORKSPACE_PROTOCOL + 1), None);
+        assert!(!output.status.success(), "{args:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("Incompatible workspace protocol"), "{error}");
+    }
 }
