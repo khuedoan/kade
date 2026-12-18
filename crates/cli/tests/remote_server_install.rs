@@ -763,3 +763,231 @@ fn reports_ssh_bootstrap_failure_without_private_output() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn rejects_unconfirmed_or_invalid_local_inputs_before_ssh() -> Result<()> {
+    let account = Account::try_new()?;
+    rejected(&account.install()?.output()?, "--yes");
+    rejected(
+        &account
+            .cli()?
+            .args(["server", "install", URI, "--replace-binary"])
+            .arg(&account.artifact)
+            .output()?,
+        "required",
+    );
+    rejected(
+        &account
+            .cli()?
+            .args(["server", "install", "--binary"])
+            .arg(&account.artifact)
+            .output()?,
+        "required",
+    );
+    rejected(
+        &account
+            .cli()?
+            .args(["server", "uninstall", URI, "--binary"])
+            .arg(&account.artifact)
+            .output()?,
+        "unexpected argument",
+    );
+    rejected(
+        &account
+            .cli()?
+            .args(["server", "install", "--channel", "stable"])
+            .output()?,
+        "required",
+    );
+    rejected(
+        &account.install()?.args(["--channel", "stable"]).output()?,
+        "cannot be used with",
+    );
+    rejected(
+        &account
+            .cli()?
+            .args(["server", "install", URI, "--channel", "bogus"])
+            .output()?,
+        "Use stable, preview, or snapshot",
+    );
+    rejected(
+        &account
+            .cli()?
+            .args(["server", "install", "--label", "Studio"])
+            .output()?,
+        "required",
+    );
+    for label in ["local", "account:bob", "unix:///tmp/other", " Studio", ""] {
+        rejected(
+            &account
+                .install()?
+                .args(["--label", label, "--yes"])
+                .output()?,
+            "invalid value",
+        );
+    }
+    fs::write(&account.artifact, b"not a linux elf")?;
+    rejected(&account.install()?.arg("--yes").output()?, "ELF");
+    assert!(!account.root.path().join("ssh.log").exists());
+    Ok(())
+}
+
+#[test]
+fn rejects_incompatible_hosts_and_rolls_back_an_invalid_upload() -> Result<()> {
+    let account = Account::try_new()?;
+    for (setting, value, error) in [
+        ("MOCK_OS", "Darwin", "requires Linux"),
+        ("MOCK_ARCH", "x86_64", "different CPU architecture"),
+        ("MOCK_MANAGER", "0", "running systemd user manager"),
+        ("MOCK_VERSION", "other", "match the expected version"),
+        ("MOCK_PROTOCOL", "0", "different workspace protocol"),
+        ("MOCK_TRUNCATE", "1", "Incomplete Kade executable transfer"),
+        ("MOCK_CORRUPT", "1", "does not match the local file"),
+    ] {
+        rejected(
+            &account
+                .install()?
+                .env(setting, value)
+                .arg("--yes")
+                .output()?,
+            error,
+        );
+        account.assert_clean_upload(&[])?;
+        assert!(!account.service_log().exists());
+    }
+    succeeded(&account.install()?.arg("--yes").output()?);
+    account.assert_clean_upload(&["kade"])
+}
+
+#[test]
+fn sends_an_explicit_upgrade_to_the_verified_executable() -> Result<()> {
+    let account = Account::try_new()?;
+    let old = account.root.path().join("previous.elf");
+    fs::copy(&account.artifact, &old)?;
+    succeeded(&account.install()?.arg("--yes").output()?);
+    fs::write(
+        &account.artifact,
+        [elf(183).as_slice(), b"replacement"].concat(),
+    )?;
+
+    let output = account
+        .install()?
+        .arg("--replace-binary")
+        .arg(&old)
+        .arg("--yes")
+        .output()?;
+    let stderr = succeeded(&output);
+    assert!(
+        stderr.contains("only if the workspace is stopped"),
+        "{stderr}"
+    );
+    let log = fs::read_to_string(account.service_log())?;
+    let arguments = log.lines().collect::<Vec<_>>();
+    assert_eq!(
+        &arguments[5..8],
+        ["server", "install-stage", "replace"],
+        "{log}"
+    );
+    let mut checksum = Command::new("sha256sum")
+        .stdin(fs::File::open(old)?)
+        .output()?;
+    assert!(checksum.status.success(), "{checksum:?}");
+    checksum.stdout.truncate(64);
+    assert_eq!(arguments[8], String::from_utf8(checksum.stdout)?, "{log}");
+    assert_eq!(arguments[9], "--user", "{log}");
+    assert_eq!(arguments.len(), 10, "{log}");
+
+    let ssh = fs::read_to_string(account.root.path().join("ssh.log"))?;
+    for option in [
+        "ClearAllForwardings=yes",
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "ControlPath=none",
+    ] {
+        assert_eq!(
+            ssh.lines().filter(|arg| *arg == option).count(),
+            3,
+            "{option}"
+        );
+    }
+    let legacy = account
+        .install()?
+        .env("MOCK_STAGES", "0")
+        .arg("--replace-binary")
+        .arg(account.root.path().join("previous.elf"))
+        .arg("--yes")
+        .output()?;
+    succeeded(&legacy);
+    let latest = fs::read_to_string(account.service_log())?;
+    assert!(latest.ends_with(&format!(
+        "server\ninstall\n--user\n--replace-upload\n{}\n",
+        arguments[8]
+    )));
+    account.assert_clean_upload(&["kade"])
+}
+
+#[test]
+fn preserves_installed_and_unmanaged_files_and_recovers_after_service_failure() -> Result<()> {
+    let account = Account::try_new()?;
+    let directory = account
+        .binary()
+        .parent()
+        .context("upload directory")?
+        .to_path_buf();
+    fs::create_dir(&directory)?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+    let other = account.root.path().join("other");
+    fs::write(&other, b"other program")?;
+    symlink(&other, account.binary())?;
+    rejected(&account.install()?.arg("--yes").output()?, "mode 0700");
+
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+    rejected(
+        &account.install()?.arg("--yes").output()?,
+        "regular executable",
+    );
+    assert_eq!(fs::read(&other)?, b"other program");
+    fs::remove_file(account.binary())?;
+    rejected(
+        &account
+            .install()?
+            .env("MOCK_SERVICE", "0")
+            .arg("--yes")
+            .output()?,
+        "SSH service setup failed",
+    );
+    let before = fs::read(account.binary())?;
+    assert_eq!(before, fs::read(&account.artifact)?);
+
+    fs::write(&account.artifact, [before.as_slice(), b"changed"].concat())?;
+    rejected(
+        &account.install()?.arg("--yes").output()?,
+        "different Kade executable",
+    );
+    assert_eq!(fs::read(account.binary())?, before);
+    succeeded(
+        &account
+            .cli()?
+            .args(["server", "install", URI, "--yes"])
+            .output()?,
+    );
+    account.assert_clean_upload(&["kade"])
+}
+
+#[test]
+fn a_publisher_service_failure_stops_before_pairing_or_saving() -> Result<()> {
+    let account = Account::try_new()?;
+    rejected(
+        &account
+            .install()?
+            .env("MOCK_PUBLISHER", "0")
+            .args(["--label", "Studio", "--yes"])
+            .output()?,
+        "Could not enable the workspace publisher",
+    );
+    assert!(!account.root.path().join("bootstrap.log").exists());
+    let saved = account.cli()?.args(["hosts", "--json"]).output()?;
+    succeeded(&saved);
+    assert_eq!(serde_json::from_slice::<Value>(&saved.stdout)?, json!([]));
+    Ok(())
+}
