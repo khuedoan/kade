@@ -195,3 +195,229 @@ async fn an_unavailable_write_directory_does_not_block_other_grants_and_recovers
     })
     .await?
 }
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn replace_in_downloads_keeps_the_directory_restriction() -> Result<()> {
+    use std::process::Command;
+
+    fn restrict(path: &Path, rule: &str) -> Result<()> {
+        output(
+            Command::new("/bin/chmod")
+                .args(["+a", rule])
+                .arg(path)
+                .output()?,
+        )?;
+        Ok(())
+    }
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let downloads = root.join("Downloads");
+        fs::create_dir(&downloads)?;
+        restrict(&downloads, "everyone deny delete")?;
+        let destination = downloads.join("report");
+        let source = root.join("report");
+        fs::write(&source, b"new")?;
+        fs::write(&destination, b"old")?;
+        let host = Publisher::serve(&root, &["--allow", &id]).await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let remote = format!(":{}", source.display());
+        let request = ["--replace", &remote, "Downloads/"];
+        output(copy(&request).await?)?;
+        assert_eq!(fs::read(&destination)?, b"new");
+        let rules = output(
+            Command::new("/bin/ls")
+                .arg("-lde")
+                .arg(&downloads)
+                .output()?,
+        )?;
+        assert!(rules.contains("deny delete"), "{rules}");
+        fs::write(&source, b"later")?;
+        restrict(&destination, "everyone deny delete")?;
+        assert!(!copy(&request).await?.status.success());
+        assert_eq!(fs::read(&destination)?, b"new");
+        output(
+            Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(&destination)
+                .output()?,
+        )?;
+        restrict(&downloads, "everyone allow add_file")?;
+        assert!(!copy(&request).await?.status.success());
+        assert_eq!(fs::read(&destination)?, b"new");
+        output(
+            Command::new("/bin/chmod")
+                .arg("-N")
+                .arg(&downloads)
+                .output()?,
+        )?;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_write_tree_checks_each_owned_directory_and_honors_a_narrower_grant() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let project = root.join("checkout");
+        let nested = project.join("build/outputs");
+        let local_only = project.join("restricted");
+        fs::create_dir_all(&nested)?;
+        fs::create_dir_all(local_only.join("build/cache"))?;
+        fs::create_dir(root.join("other"))?;
+        fs::write(root.join("input"), b"first")?;
+        symlink(root.join("other"), project.join("link"))?;
+        let target = |relative: &str| format!(":{}/{relative}", project.display());
+        let file = target("build/outputs/one");
+        let mut host = Publisher::serve(
+            &root,
+            &["--allow", &id, "--write-dir", project.to_str().unwrap()],
+        )
+        .await?;
+        let error = with_input(cli(&root, "client", "cp", &["input", &file]), &host.ticket).await?;
+        assert!(!error.status.success());
+        assert!(String::from_utf8(error.stderr)?.contains("--write-tree"));
+        host.child.kill().await?;
+
+        let host = Publisher::serve(
+            &root,
+            &[
+                "--allow",
+                &id,
+                "--write-tree",
+                project.to_str().unwrap(),
+                "--write-dir",
+                local_only.to_str().unwrap(),
+            ],
+        )
+        .await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        output(copy(&["input", &file]).await?)?;
+        output(copy(&["input", &file]).await?)?;
+        assert_eq!(fs::read(nested.join("one"))?, b"first");
+        fs::write(root.join("input"), b"later")?;
+        let differs = copy(&["input", &file]).await?;
+        assert!(!differs.status.success());
+        assert!(String::from_utf8(differs.stderr)?.contains("--replace"));
+        output(copy(&["--replace", "input", &file]).await?)?;
+        assert_eq!(fs::read(nested.join("one"))?, b"later");
+        output(copy(&["input", &target("build/outputs/")]).await?)?;
+        assert_eq!(fs::read(nested.join("input"))?, b"later");
+        for relative in ["restricted/build/cache/one", "link/one"] {
+            assert!(!copy(&["input", &target(relative)]).await?.status.success());
+        }
+        for relative in ["missing/one", "missing/"] {
+            let absent = copy(&["input", &target(relative)]).await?;
+            assert!(!absent.status.success());
+            let message = String::from_utf8(absent.stderr)?;
+            assert!(message.contains("existing directory"), "{message}");
+            assert!(!message.contains("--write-dir"), "{message}");
+        }
+        assert!(!local_only.join("build/cache/one").exists());
+        assert!(!root.join("other/one").exists());
+        fs::set_permissions(project.join("build"), fs::Permissions::from_mode(0o775))?;
+        assert!(
+            !copy(&["input", &target("build/outputs/another")])
+                .await?
+                .status
+                .success()
+        );
+        assert!(!nested.join("another").exists());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn group_permissions_need_approval_from_the_receiver() -> Result<()> {
+    use rustix::process::{getegid, getgroups};
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, chown};
+
+    time::timeout(Duration::from_secs(60), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let checkout = root.join("project");
+        let source = root.join("fresh");
+        let target = checkout.join("file");
+        fs::create_dir(&checkout)?;
+        fs::create_dir(&source)?;
+        fs::write(&target, b"original")?;
+        fs::write(source.join("file"), b"updated")?;
+        for path in [&checkout, &target] {
+            chown(path, None, Some(getegid().as_raw()))?;
+        }
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o664))?;
+        fs::set_permissions(&checkout, fs::Permissions::from_mode(0o775))?;
+        let host = Publisher::serve(
+            &root,
+            &[
+                "--allow",
+                &id,
+                "--write-group-tree",
+                checkout.to_str().unwrap(),
+            ],
+        )
+        .await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let remote = format!(":{}", source.display());
+        let error = copy(&["-rT", "--refresh", &remote, "project"]).await?;
+        assert!(!error.status.success());
+        assert!(String::from_utf8(error.stderr)?.contains("--group-writable"));
+        assert_eq!(fs::read(&target)?, b"original");
+        let approved = ["-rT", "--refresh", "--group-writable", &remote, "project"];
+        output(copy(&approved).await?)?;
+        let inode = target.metadata()?.ino();
+        output(copy(&approved).await?)?;
+        assert_eq!(target.metadata()?.ino(), inode);
+        assert_eq!(fs::read(&target)?, b"updated");
+        assert_eq!(target.metadata()?.mode() & 0o777, 0o664);
+        fs::write(source.join("file"), b"uploaded")?;
+        let path = format!(":{}/file", checkout.display());
+        assert!(
+            !copy(&["--group-writable", "--replace", "fresh/file", &path])
+                .await?
+                .status
+                .success()
+        );
+        output(copy(&["--replace", "fresh/file", &path]).await?)?;
+        assert_eq!(fs::read(&target)?, b"uploaded");
+        assert_eq!(target.metadata()?.mode() & 0o777, 0o664);
+        assert_eq!(checkout.metadata()?.mode() & 0o777, 0o775);
+        if let Some(group) = getgroups()?
+            .into_iter()
+            .find(|gid| *gid != getegid() && gid.as_raw() != 0)
+        {
+            for entry in [&checkout, &target] {
+                chown(entry, None, Some(group.as_raw()))?;
+            }
+            fs::write(source.join("file"), b"group")?;
+            output(copy(&approved).await?)?;
+            assert_eq!(target.metadata()?.gid(), group.as_raw());
+            assert_eq!(fs::read(&target)?, b"group");
+            fs::write(source.join("file"), b"uploaded")?;
+            output(copy(&["--replace", "fresh/file", &path]).await?)?;
+            assert_eq!(target.metadata()?.gid(), group.as_raw());
+        }
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o666))?;
+        fs::write(source.join("file"), b"world")?;
+        assert!(!copy(&approved).await?.status.success());
+        assert!(
+            !copy(&["--replace", "fresh/file", &path])
+                .await?
+                .status
+                .success()
+        );
+        assert_eq!(fs::read(&target)?, b"uploaded");
+        Ok(())
+    })
+    .await?
+}
