@@ -71,6 +71,204 @@ impl<P> LayoutPlan<P> {
     }
 }
 
+impl Sessions {
+    pub(crate) fn build_window(
+        self: &Arc<Self>,
+        caller: Caller,
+        request_id: RequestId,
+        target: BuildTarget,
+    ) -> Result<WindowBuildReceipt> {
+        self.acquire_window(caller, request_id, target, |pane, scope| {
+            self.start_pane(pane, scope, None)
+        })
+    }
+
+    fn acquire_window(
+        &self,
+        caller: Caller,
+        request_id: RequestId,
+        target: BuildTarget,
+        mut acquire: impl FnMut(PaneLaunch, SessionScope) -> Result<PendingPane>,
+    ) -> Result<WindowBuildReceipt> {
+        let claim = Claim::<WindowBuildReceipt>::try_new(caller, request_id, &target)?;
+        let (reservation, plan) = match self.reserve_build(&claim, target)? {
+            Start::Done(receipt) => return Ok(receipt),
+            Start::New(reservation, plan) => (reservation, plan),
+        };
+
+        let BuildPlan {
+            destination,
+            layout,
+            scope,
+            source,
+        } = plan;
+        let cwd = source.as_deref().and_then(inherited_directory);
+        let pending = layout.acquire(scope, cwd.as_deref(), &mut acquire)?;
+        let receipt = reservation.complete(
+            |edit| destination.install(edit, &pending),
+            |commit| WindowBuildReceipt {
+                session: scope,
+                version: commit.version,
+                window: commit.value,
+            },
+        )?;
+        pending.publish();
+        Ok(receipt)
+    }
+
+    fn reserve_build(
+        &self,
+        claim: &Claim<WindowBuildReceipt>,
+        target: BuildTarget,
+    ) -> Result<Start<'_, WindowBuildReceipt, BuildPlan>> {
+        match target {
+            BuildTarget::New {
+                scope,
+                window,
+                inherit_from,
+            } => {
+                let plan = WindowPlan::try_new(self.epoch, window);
+                self.reserve_launch(claim, |state, writer| {
+                    state.check_session(scope.id())?;
+                    let plan = plan?;
+                    let mut claims = Vec::new();
+                    plan.reserve(state, writer, scope, 0, &mut claims)?;
+                    let source = plan.layout.directory_source(state, scope, inherit_from)?;
+                    Ok((
+                        claims,
+                        BuildPlan {
+                            destination: BuildDestination::New(plan.destination),
+                            layout: plan.layout,
+                            scope,
+                            source,
+                        },
+                    ))
+                })
+            }
+            BuildTarget::Split { target, layout } => {
+                let plan = LayoutPlan::bind(self.epoch, &target.pane, layout);
+                self.reserve_launch(claim, |state, writer| {
+                    let layout = plan?;
+                    let blocks: Vec<_> = layout
+                        .panes()
+                        .map(|pane| pane.binding().process.block)
+                        .collect();
+                    let (destination, scope) =
+                        SplitDestination::prepare(state, target, &layout.tree, &blocks)?;
+                    let mut claims = Vec::new();
+                    layout.reserve(state, writer, scope, None, &mut claims)?;
+                    let source =
+                        layout.directory_source(state, scope, Some(destination.anchor()))?;
+                    Ok((
+                        claims,
+                        BuildPlan {
+                            destination: BuildDestination::Split(destination),
+                            layout,
+                            scope,
+                            source,
+                        },
+                    ))
+                })
+            }
+        }
+    }
+
+    pub(crate) fn create_session(
+        self: &Arc<Self>,
+        caller: Caller,
+        id: SessionId,
+        name: Option<String>,
+        windows: Vec<InitialWindow>,
+    ) -> Result<SessionCreateReceipt> {
+        self.acquire_session(caller, id, name, windows, |pane, scope| {
+            self.start_pane(pane, scope, None)
+        })
+    }
+
+    fn acquire_session(
+        self: &Arc<Self>,
+        caller: Caller,
+        id: SessionId,
+        name: Option<String>,
+        windows: Vec<InitialWindow>,
+        mut acquire: impl FnMut(PaneLaunch, SessionScope) -> Result<PendingPane>,
+    ) -> Result<SessionCreateReceipt> {
+        let claim = Claim::<SessionCreateReceipt>::try_new(caller, id, (&name, &windows))?;
+        let plans: Result<Vec<_>> = if windows.len() <= MAX_HOSTED_WINDOWS {
+            windows
+                .into_iter()
+                .map(|window| WindowPlan::try_new(self.epoch, window))
+                .collect()
+        } else {
+            Err(Error::Limit("Session tab"))
+        };
+        let start = self
+            .reserve_launch(&claim, |state, writer| {
+                state.check_new_session(writer, id)?;
+                if let Some(name) = &name {
+                    Workspace::check_session_name(name)?;
+                }
+                let plans = plans?;
+                let mut ids = BTreeSet::new();
+                let mut claims = Vec::new();
+                for (index, plan) in plans.iter().enumerate() {
+                    if !ids.insert(plan.destination.id) {
+                        return Err(Error::Conflict("Window ID is already in use"));
+                    }
+                    plan.reserve(state, writer, SessionScope::Named(id), index, &mut claims)?;
+                }
+                Ok((claims, plans))
+            })
+            .map_err(|error| match error {
+                Error::RequestConflict => {
+                    Error::Conflict("Session ID was used with different arguments")
+                }
+                error => error,
+            })?;
+        let (reservation, plans) = match start {
+            Start::Done(receipt) => return Ok(receipt),
+            Start::New(reservation, plans) => (reservation, plans),
+        };
+
+        let pending = plans
+            .into_iter()
+            .map(|plan| plan.acquire(SessionScope::Named(id), &mut acquire))
+            .collect::<Result<Vec<_>>>()?;
+        let receipt = reservation.complete(
+            |edit| {
+                let session = edit.state().new_session(id, name)?;
+                edit.add_session(session.clone());
+                let mut initial_windows = Vec::with_capacity(pending.len());
+                if !pending.is_empty() {
+                    let mut entries = edit.state().directory.to_vec();
+                    for window in &pending {
+                        initial_windows.push(window.destination.install(
+                            &window.layout,
+                            edit,
+                            &mut entries,
+                        )?);
+                    }
+                    edit.replace_windows(entries);
+                }
+                Ok((session, initial_windows))
+            },
+            |commit| {
+                let (session, initial_windows) = commit.value;
+                SessionCreateReceipt {
+                    id: session.id,
+                    name: session.name,
+                    version: commit.version,
+                    initial_windows,
+                }
+            },
+        )?;
+        for window in pending {
+            window.layout.publish();
+        }
+        Ok(receipt)
+    }
+}
+
 impl WindowPlan<PaneLaunch> {
     fn try_new(boot: BootId, window: InitialWindow) -> Result<Self> {
         let (id, name, layout) = match window {
