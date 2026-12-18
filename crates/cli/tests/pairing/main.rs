@@ -5,6 +5,7 @@
 mod catalog;
 mod endpoints;
 mod remote_cli;
+mod reverse;
 
 use anyhow::{Context as _, Result, ensure};
 use iroh::endpoint::Connection;

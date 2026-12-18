@@ -776,6 +776,102 @@ async fn foreground_forwards_stop_when_the_publisher_removes_an_endpoint_grant()
     .await?
 }
 
+#[tokio::test]
+async fn reverse_port_assignment_requires_the_original_grant_and_device() -> Result<()> {
+    use iroh::endpoint::presets;
+    use iroh::{Endpoint, RelayMode};
+    use kade_protocol::tunnel::{Bind, PortReceipt, ReverseListen, ReverseStatus};
+    use kade_transport::iroh::service::{Protocol, Refusal, open_service};
+    use kade_transport::iroh::{Connection, Error, address};
+
+    time::timeout(Duration::from_secs(30), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let original = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await?;
+        let other = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await?;
+        let host = Publisher::serve(
+            root,
+            &[
+                "--allow",
+                &original.id().to_string(),
+                "--allow",
+                &other.id().to_string(),
+                "--reverse-listen",
+                "127.0.0.1:0",
+                "--reverse-listen",
+                "0.0.0.0:0",
+            ],
+        )
+        .await?;
+        let address = address::parse_ticket(&host.ticket)?;
+        let connect = |endpoint: Endpoint| {
+            let address = address.clone();
+            async move {
+                Connection::try_from(
+                    endpoint
+                        .connect(address, Protocol::Workspace.alpn())
+                        .await?,
+                )
+            }
+        };
+        let connection = connect(original.clone()).await?;
+        let other_connection = connect(other.clone()).await?;
+        let grant: Bind = "127.0.0.1:0".parse()?;
+        let mut old = grant.reverse_request();
+        old[0] = 16;
+        ensure!(matches!(
+            open_service(&connection, &old).await,
+            Err(Error::Refused(Refusal::Unavailable))
+        ));
+
+        let (mut send, mut recv) =
+            open_service(&connection, &ReverseListen::Open.request(&grant)).await?;
+        let mut status = [0];
+        recv.read_exact(&mut status).await?;
+        ensure!(status == [ReverseStatus::BOUND]);
+        let mut bytes = [0; PortReceipt::LEN];
+        recv.read_exact(&mut bytes).await?;
+        let receipt = PortReceipt::decode(bytes).context("No assigned port")?;
+        send.finish()?;
+        recv.expect_end().await?;
+
+        let requested = ReverseListen::Resume(receipt);
+        let other_grant: Bind = "0.0.0.0:0".parse()?;
+        for (connection, request) in [
+            (&other_connection, requested.request(&grant)),
+            (&connection, requested.request(&other_grant)),
+            (
+                &connection,
+                ReverseListen::Open.request(&receipt.port().to_string().parse()?),
+            ),
+        ] {
+            ensure!(matches!(
+                open_service(connection, &request).await,
+                Err(Error::Refused(Refusal::Unavailable))
+            ));
+        }
+        ensure!(
+            TcpStream::connect((Ipv4Addr::LOCALHOST, receipt.port().get()))
+                .await
+                .is_err()
+        );
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, receipt.port().get())).await?;
+        let (_, mut reply) = open_service(&connection, &requested.request(&grant)).await?;
+        reply.read_exact(&mut status).await?;
+        ensure!(status == [ReverseStatus::IN_USE]);
+        reply.expect_end().await?;
+        drop(occupied);
+        Ok(())
+    })
+    .await?
+}
+
 fn udp_port() -> Result<String> {
     let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok(port.local_addr()?.port().to_string())
