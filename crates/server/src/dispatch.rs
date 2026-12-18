@@ -350,4 +350,252 @@ impl Server {
         trace_placement(request_id, &placement);
         connection::json(stream, b't', placement)
     }
+
+    fn block_request(
+        &self,
+        stream: &mut Stream,
+        access: &Admission,
+        request: BlockRequest,
+    ) -> Result<()> {
+        match request {
+            BlockRequest::Types => connection::rows(stream, b'm', self.providers.types(access)),
+            BlockRequest::List { session } => {
+                connection::rows(stream, b'm', self.sessions.list_blocks(access, session)?)
+            }
+            BlockRequest::Inspect { block } => {
+                connection::json(stream, b'm', self.sessions.inspect_block(access, block)?)
+            }
+            BlockRequest::Create {
+                request_id,
+                session,
+                provider,
+            } => connection::json(
+                stream,
+                b't',
+                self.sessions.create_service(
+                    access,
+                    CreateService {
+                        request_id,
+                        session,
+                        provider,
+                    },
+                    |caller, spec| self.providers.acquire(caller, spec),
+                )?,
+            ),
+            BlockRequest::Assign { block, session } => connection::json(
+                stream,
+                b't',
+                self.sessions.assign_service(access, block, session)?,
+            ),
+            BlockRequest::Method { block, request } => {
+                self.block_method(access, stream, block, request)
+            }
+            BlockRequest::Stream { block, request } => {
+                return self.block_stream(access, stream, block, request);
+            }
+            BlockRequest::Event { process, event } => {
+                let shell = self.sessions.visible_terminal(process)?;
+                match event {
+                    BlockEvent::Text(text) => shell.send(text.into_bytes()),
+                    BlockEvent::Key(key) => shell.send_key(key),
+                }
+                .map_err(Into::into)
+            }
+            BlockRequest::Focus { window, block } => {
+                reply_edit(stream, self.sessions.focus(window, Focus::Block(block)))
+            }
+            BlockRequest::Zoom { window, block } => {
+                reply_edit(stream, self.sessions.focus(window, Focus::Zoom(block)))
+            }
+            BlockRequest::Detach { block, from } => self.sessions.detach_block(block, from),
+            BlockRequest::Place { block, to, axis } => {
+                reply_edit(stream, self.sessions.place_block(block, to, axis))
+            }
+            BlockRequest::Close { block } => self.sessions.close_block(access, block),
+            BlockRequest::Move {
+                request_id,
+                pane,
+                from,
+                focus,
+                to,
+            } => reply_edit(
+                stream,
+                self.sessions.move_pane(
+                    access.caller(),
+                    request_id,
+                    MovePane {
+                        pane,
+                        from,
+                        focus,
+                        to,
+                    },
+                ),
+            ),
+            BlockRequest::Swap {
+                request_id,
+                at,
+                first,
+                second,
+            } => reply_edit(
+                stream,
+                self.sessions.swap_panes(
+                    access.caller(),
+                    request_id,
+                    SwapPanes { at, first, second },
+                ),
+            ),
+            BlockRequest::Rename { terminal, label } => {
+                reply_edit(stream, self.sessions.rename_pane(&terminal, label))
+            }
+        }?;
+        Ok(frame::write_frame(stream, b'x', &[])?)
+    }
+
+    fn client_request(
+        &self,
+        stream: &mut Stream,
+        caller: Caller,
+        request: ClientRequest,
+    ) -> Result<()> {
+        match request {
+            ClientRequest::Subscribe {
+                client,
+                subscription,
+            } => {
+                return self
+                    .clients
+                    .subscribe(stream, &client, self, subscription)
+                    .map_err(Into::into);
+            }
+            ClientRequest::List => connection::rows(stream, b'm', self.clients.names()),
+            ClientRequest::Prompt { client, prompt } => {
+                return self
+                    .clients
+                    .prompt(stream, client.as_deref(), prompt, &self.stopping)
+                    .map_err(Into::into);
+            }
+            ClientRequest::Action { client, request } => self
+                .clients
+                .send(client.as_deref(), request)
+                .map_err(Into::into),
+            ClientRequest::ResolveUndo { client, selector } => connection::json(
+                stream,
+                b'm',
+                self.sessions
+                    .resolve_undo(UndoOwner { caller, client }, selector)?,
+            ),
+            ClientRequest::UndoClose { client, target } => reply_edit(
+                stream,
+                self.sessions
+                    .undo_close(UndoOwner { caller, client }, target),
+            ),
+        }?;
+        Ok(frame::write_frame(stream, b'x', &[])?)
+    }
+
+    fn terminal_request(
+        self: &Arc<Self>,
+        stream: &mut Stream,
+        caller: Caller,
+        request: TerminalRequest,
+    ) -> Result<()> {
+        match request {
+            TerminalRequest::List => connection::json(stream, b'm', self.sessions.terminals()),
+            TerminalRequest::Ports { terminal } => {
+                let shell = self.sessions.visible_terminal(terminal)?;
+                connection::json(stream, b'm', ports::list(&shell))
+            }
+            TerminalRequest::Run {
+                request_id,
+                session,
+                argv,
+                cwd,
+                wait,
+                options,
+            } => {
+                let program = self.sessions.run_program(
+                    session,
+                    Launch {
+                        caller,
+                        id: request_id,
+                        argv,
+                        cwd: cwd.map(Directory::check),
+                        options,
+                    },
+                )?;
+                tracing::debug!(
+                    %request_id,
+                    block = %program.binding.process.block, "Terminal started"
+                );
+                connection::json(stream, b'm', &program.binding)?;
+
+                if wait {
+                    return self.wait_for_exit(stream, &program.exit, None);
+                }
+
+                Ok(())
+            }
+            TerminalRequest::Resolve { name } => {
+                let binding = self.sessions.read().resolve_terminal(&name)?;
+                connection::json(stream, b'm', binding)
+            }
+            TerminalRequest::Control { terminal } => connection::json(
+                stream,
+                b'm',
+                self.sessions.visible_terminal(terminal)?.control_status()?,
+            ),
+            TerminalRequest::Capture {
+                terminal,
+                format,
+                range,
+            } => self.reply_capture(stream, terminal, format, range),
+        }?;
+        Ok(frame::write_frame(stream, b'x', &[])?)
+    }
+
+    fn filesystem_request(&self, stream: &mut Stream, request: FilesystemRequest) -> Result<()> {
+        match request {
+            FilesystemRequest::Resolve {
+                terminal,
+                paths,
+                pointed,
+            } => {
+                let cwd = terminal::working_directory(&*self.sessions.visible_terminal(terminal)?);
+                let files = directories::resolve_files(
+                    cwd.as_deref(),
+                    &paths,
+                    pointed,
+                    MAX_FILE_CANDIDATES,
+                )?;
+                connection::rows(stream, b'm', files)
+            }
+            FilesystemRequest::Worktrees { terminal } => {
+                let cwd = terminal::working_directory(&*self.sessions.visible_terminal(terminal)?)
+                    .ok_or(Error::NoWorkingDirectory)?;
+                connection::json(stream, b'm', directories::worktrees(&cwd)?)
+            }
+            FilesystemRequest::Preview { path } => preview(stream, &path),
+            FilesystemRequest::List {
+                path,
+                include_files,
+            } => connection::json(stream, b'm', directories::list(&path, include_files)?),
+        }?;
+        Ok(frame::write_frame(stream, b'x', &[])?)
+    }
+
+    pub(super) fn reply_capture(
+        &self,
+        stream: &mut Stream,
+        terminal: ProcessRef,
+        format: CaptureFormat,
+        range: CaptureRange,
+    ) -> Result<()> {
+        let capture = self.sessions.capture_terminal(terminal, format, range)?;
+
+        for bytes in capture.chunks(FRAME_LIMIT) {
+            frame::write_frame(stream, b'o', bytes)?;
+        }
+
+        Ok(())
+    }
 }
