@@ -234,3 +234,6 @@ impl Filter {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod reports;
