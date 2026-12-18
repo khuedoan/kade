@@ -564,6 +564,218 @@ async fn check_workspace_shell(root: &Path, ticket: &str, block: &str) -> Result
     Ok(())
 }
 
+#[tokio::test]
+async fn foreground_forward_list_and_close_track_individual_listeners() -> Result<()> {
+    time::timeout(Duration::from_secs(40), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let client = output(run(root, "client", &["id"], "").await?)?;
+        let backend = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let destination = backend.local_addr()?.to_string();
+        let reserved = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let reverse_bind = reserved.local_addr()?.to_string();
+        drop(reserved);
+        let host = Publisher::serve(
+            root,
+            &[
+                "--allow",
+                &client,
+                "--forward-endpoint",
+                &destination,
+                "--reverse-listen",
+                &reverse_bind,
+            ],
+        )
+        .await?;
+        let mapping = format!("0:{destination}");
+        let reverse = format!("{reverse_bind}:{destination}");
+        let (mut group, bound) =
+            start(root, &["-L", &mapping, "-R", &reverse], &host.ticket).await?;
+        let (mut other, other_bound) = start(root, &["-L", &mapping], &host.ticket).await?;
+        let local = tcp_bound(&bound[0], "Local ")?;
+        let remote = tcp_bound(&bound[1], "Host ")?;
+        let other_address = tcp_bound(&other_bound[0], "Local ")?;
+
+        let listed = output(cli(root, "client", "forward", &["list"]).output().await?)?;
+        let id = |address: SocketAddr| -> Result<&str> {
+            let address = address.to_string();
+            listed
+                .lines()
+                .find_map(|line| {
+                    let mut fields = line.split('\t');
+                    let id = fields.next()?;
+                    (fields.nth(1)? == address).then_some(id)
+                })
+                .context("No listed forward for address")
+        };
+        ensure!(listed.lines().count() == 3, "{listed}");
+        let bad_id = uuid::Uuid::new_v4().to_string();
+        let denied = cli(root, "client", "forward", &["close", id(remote)?, &bad_id])
+            .output()
+            .await?;
+        ensure!(!denied.status.success());
+        exchange(
+            TcpStream::connect(remote).await?,
+            backend.accept(),
+            b"preflight",
+        )
+        .await?;
+
+        output(
+            cli(root, "client", "forward", &["close", id(remote)?])
+                .output()
+                .await?,
+        )?;
+        ensure!(TcpStream::connect(remote).await.is_err());
+        ensure!(group.try_wait()?.is_none());
+        exchange(
+            TcpStream::connect(local).await?,
+            backend.accept(),
+            b"sibling",
+        )
+        .await?;
+
+        output(
+            cli(root, "client", "forward", &["close", id(local)?])
+                .output()
+                .await?,
+        )?;
+        output(group.wait_with_output().await?)?;
+        ensure!(other.try_wait()?.is_none());
+        exchange(
+            TcpStream::connect(other_address).await?,
+            backend.accept(),
+            b"other process",
+        )
+        .await?;
+
+        other.kill().await?;
+        ensure!(TcpStream::connect(other_address).await.is_err());
+        ensure!(output(cli(root, "client", "forward", &["list"]).output().await?)?.is_empty());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn foreground_forwards_stop_when_the_paired_device_loses_access() -> Result<()> {
+    time::timeout(Duration::from_secs(40), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let client = output(run(root, "client", &["id"], "").await?)?;
+        let backend = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let destination = backend.local_addr()?.to_string();
+        let mut host = Publisher::serve(
+            root,
+            &[
+                "--pair-confirm",
+                "--forward-endpoint",
+                &destination,
+                "--reverse-listen",
+                "0",
+            ],
+        )
+        .await?;
+        let (pairing, code) = request(root, "client", &host.ticket).await?;
+        host.command(&format!("accept {code}")).await?;
+        let ticket = output(pairing.wait_with_output().await?)?;
+        let socket = root.join("client.sock");
+        let (child, bound) = start(
+            root,
+            &[
+                "-L",
+                &format!("{}:{destination}", socket.display()),
+                "-R",
+                &format!("0:{destination}"),
+            ],
+            &ticket,
+        )
+        .await?;
+        let reverse = tcp_bound(&bound[1], "Host ")?;
+        exchange(
+            TcpStream::connect(reverse).await?,
+            backend.accept(),
+            b"before revoke",
+        )
+        .await?;
+
+        output(run(root, "owner", &["revoke", &client], "").await?)?;
+        let result = child.wait_with_output().await?;
+        ensure!(!result.status.success());
+        ensure!(
+            String::from_utf8_lossy(&result.stderr).contains("Access denied"),
+            "{result:?}"
+        );
+        ensure!(!socket.exists());
+        ensure!(TcpStream::connect(reverse).await.is_err());
+        ensure!(host.child.try_wait()?.is_none());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn foreground_forwards_stop_when_the_publisher_removes_an_endpoint_grant() -> Result<()> {
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let client = output(run(root, "client", &["id"], "").await?)?;
+        let port = udp_port()?;
+        let backend = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let destination = backend.local_addr()?.to_string();
+        let mut host = Publisher::serve(
+            root,
+            &[
+                "--allow",
+                &client,
+                "--port",
+                &port,
+                "--reverse-listen",
+                "0",
+                "--forward-endpoint",
+                &destination,
+            ],
+        )
+        .await?;
+        let mapping = format!("0:{destination}");
+        let (child, bound) = start(root, &["-L", &mapping, "-R", &mapping], &host.ticket).await?;
+        let local = tcp_bound(&bound[0], "Local ")?;
+        let remote = tcp_bound(&bound[1], "Host ")?;
+        exchange(
+            TcpStream::connect(remote).await?,
+            backend.accept(),
+            b"before removal",
+        )
+        .await?;
+
+        signal(&host.child).await?;
+        ensure!(host.child.wait().await?.success());
+        let _host = Publisher::serve(
+            root,
+            &[
+                "--allow",
+                &client,
+                "--port",
+                &port,
+                "--forward-endpoint",
+                &destination,
+            ],
+        )
+        .await?;
+        let result = child.wait_with_output().await?;
+        ensure!(!result.status.success());
+        ensure!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("Host could not open the requested service"),
+            "{result:?}"
+        );
+        ensure!(TcpStream::connect(local).await.is_err());
+        ensure!(TcpStream::connect(remote).await.is_err());
+        Ok(())
+    })
+    .await?
+}
+
 fn udp_port() -> Result<String> {
     let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok(port.local_addr()?.port().to_string())
