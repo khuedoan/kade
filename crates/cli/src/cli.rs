@@ -9,6 +9,7 @@ mod destination;
 mod edit;
 mod events;
 mod focus;
+mod hosts;
 mod inspect;
 mod launch;
 mod list;
@@ -47,6 +48,8 @@ pub(crate) enum Activity {
 
 #[derive(Subcommand)]
 pub(super) enum Command {
+    /// List and manage saved hosts.
+    Hosts(hosts::Hosts),
     /// Start the workspace server.
     Host {
         /// Start the first shell without a session or window.
@@ -114,6 +117,10 @@ pub(super) enum WorkspaceCommand {
 impl Command {
     pub(super) fn run(self, server: Option<Selector>) -> Result<()> {
         match self {
+            Self::Hosts(action) => {
+                require_local(server.as_ref(), "hosts")?;
+                action.run()
+            }
             Self::Host {
                 bare,
                 detach,
