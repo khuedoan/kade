@@ -4,6 +4,7 @@
 
 mod catalog;
 mod copy;
+mod copy_destinations;
 mod copy_directory_modes;
 mod copy_modes;
 mod endpoints;
