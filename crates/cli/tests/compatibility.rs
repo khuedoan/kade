@@ -1,0 +1,257 @@
+//! Exercise protocol checks over real local sockets.
+
+#![cfg(test)]
+
+mod support;
+
+use kade_protocol::api::catalog::WorkspaceSnapshot;
+use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
+use kade_protocol::api::framing::{CATALOG_SUBSCRIBE, COMMAND, PROBE, WORKSPACE_CATALOG};
+use kade_protocol::terminal::Address;
+use kade_protocol::{ErrorCode, Rejection, frame};
+use rustix::net;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use support::{HOST, Process};
+
+const SECRET: &str = "kade-private-value-5988";
+
+fn catalog(protocol: u16, epoch: &str, revision: u64) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "protocol": protocol, "epoch": epoch, "revision": revision, "terminals": [], "sessions": [], "windows": [],
+        "host_build": {"version": "test"}, "split_policy": "auto_balance", "undo_seconds": 60,
+    }))
+    .unwrap()
+}
+
+fn serve(binary: &Path, socket: &Path) -> Process {
+    let dir = socket.parent().unwrap();
+    support::ready_host(
+        Command::new(binary)
+            .current_dir(dir)
+            .env("SHELL", "/bin/sh")
+            .env("ENV", "/dev/null")
+            .env_remove("KADE_RESUME")
+            .env("XDG_CONFIG_HOME", dir)
+            .env("XDG_STATE_HOME", dir)
+            .env("KADE_HOST_NAME", SECRET)
+            .env("RUST_LOG", "trace")
+            .stderr(fs::File::create(dir.join("server.log")).unwrap()),
+        socket,
+    )
+}
+
+fn client(binary: &Path, socket: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .env("KADE_SOCKET", socket)
+        .env("OSC7577_TOKEN", SECRET)
+        .env_remove("KADE_TERMINAL")
+        .env_remove("KADE_BLOCK")
+        .args(args);
+    command
+}
+
+fn run(binary: &Path, socket: &Path, args: &[&str]) -> Vec<u8> {
+    let output = client(binary, socket, args).output().expect("run CLI");
+    assert!(
+        output.status.success(),
+        "{args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    output.stdout
+}
+
+fn api(socket: &Path, args: &[&str]) -> Value {
+    serde_json::from_slice(&run(Path::new(HOST), socket, args)).expect("CLI JSON")
+}
+
+fn observe_client(args: &[&str], exchange: impl FnOnce(&UnixListener)) -> Output {
+    let dir = support::private_runtime();
+    let socket = dir.path().join("host.sock");
+    let listener = support::listen(&socket);
+
+    let mut child = client(Path::new(HOST), &socket, args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    exchange(&listener);
+    support::wait_for("CLI shutdown", || child.try_wait().unwrap());
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+
+    child.wait_with_output().unwrap()
+}
+
+fn scripted_host(args: &[&str], reply: &(u8, Vec<u8>), expected_command: Option<&str>) -> Output {
+    observe_client(args, |listener| {
+        let mut stream = support::accept_probe(listener);
+        frame::write_frame(&mut stream, reply.0, &reply.1).unwrap();
+        if let Some(operation) = expected_command {
+            let (kind, bytes) = frame::read_frame(&mut stream).unwrap();
+            assert_eq!(kind, COMMAND);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap()["op"],
+                operation
+            );
+            frame::write_frame(&mut stream, b'x', &[]).unwrap();
+        }
+
+        support::expect_eof(&mut stream);
+    })
+}
+
+#[test]
+fn incompatible_catalog_stops_cli_before_publishing_a_record() {
+    let catalog = catalog(WORKSPACE_PROTOCOL + 1, SECRET, 1);
+
+    for (args, scope) in [
+        (&["api", "catalog"][..], WORKSPACE_CATALOG),
+        (&["api", "watch"][..], WORKSPACE_CATALOG),
+        (
+            &["focus", "next", "-s", "11111111111111111111111111111111"][..],
+            WORKSPACE_CATALOG,
+        ),
+        (
+            &[
+                "block", "move", "main", "1", "1", "left", "--anchor", "logs",
+            ][..],
+            WORKSPACE_CATALOG,
+        ),
+    ] {
+        let output = observe_client(args, |listener| {
+            let mut stream = support::accept(listener);
+            assert_eq!(
+                frame::read_frame(&mut stream).unwrap(),
+                (CATALOG_SUBSCRIBE, scope.to_vec())
+            );
+            frame::write_frame(&mut stream, b'm', &catalog).unwrap();
+            support::expect_eof(&mut stream);
+        });
+
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains("Incompatible workspace protocol"),
+            "{args:?}: {error}"
+        );
+        assert!(!error.contains(SECRET), "{args:?}");
+    }
+}
+
+#[test]
+fn catalog_exits_after_one_update_and_watch_follows() {
+    for (protocol, args, snapshots) in [
+        (WORKSPACE_PROTOCOL, ["api", "catalog"], 1_u8),
+        (WORKSPACE_PROTOCOL, ["api", "watch"], 2),
+        (26, ["api", "watch"], 2),
+        (23, ["api", "watch"], 2),
+    ] {
+        let output = observe_client(&args, |listener| {
+            let mut stream = support::accept(listener);
+            assert_eq!(
+                frame::read_frame(&mut stream).unwrap(),
+                (CATALOG_SUBSCRIBE, WORKSPACE_CATALOG.to_vec())
+            );
+
+            frame::write_frame(
+                &mut stream,
+                b'm',
+                &catalog(protocol, "00000000000000000000000000000001", 1),
+            )
+            .unwrap();
+            if snapshots > 1 {
+                let delta = json!({"base":{"epoch":"00000000000000000000000000000001","revision":1}, "revision":2,"focus":null});
+                frame::write_frame(&mut stream, b'd', &serde_json::to_vec(&delta).unwrap())
+                    .unwrap();
+                ErrorCode::Rejected
+                    .write(&mut stream, "end of test")
+                    .unwrap();
+            }
+
+            support::expect_eof(&mut stream);
+        });
+
+        let values = serde_json::Deserializer::from_slice(&output.stdout)
+            .into_iter::<Value>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(values.len(), usize::from(snapshots), "{args:?}");
+        assert!(
+            values
+                .iter()
+                .all(|snapshot| snapshot["protocol"] == protocol)
+        );
+        assert_eq!(output.status.success(), snapshots == 1, "{args:?}");
+    }
+}
+
+fn advertised(protocol: u16) -> (u8, Vec<u8>) {
+    let info = json!({
+        "protocol": protocol, "epoch": "00000000000000000000000000000001", "host_name": SECRET, "host_build": {"version":"1.2.3","source":SECRET},
+        "credentials": SECRET,
+    });
+    (PROBE, serde_json::to_vec(&info).unwrap())
+}
+
+#[test]
+fn compatibility_matches_lean() {
+    let traces = include_str!("fixtures/compatibility.tsv");
+    assert_eq!(traces.lines().count(), 24);
+
+    for line in traces.lines() {
+        let [discovery, operation, writes]: [&str; 3] =
+            line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+
+        let reply = match discovery {
+            "failed" => (b'e', ErrorCode::Rejected.encode("Access denied")),
+            version => advertised(version.parse().unwrap()),
+        };
+
+        let command = match operation {
+            "block.rename" => &json!({"op":"block.rename","terminal":Address::decode(&[1;48]).unwrap(),"label":"test"}).to_string(),
+            "server.info" => r#"{"op":"server.info"}"#,
+            "client.resolve_undo" => r#"{"op":"client.resolve_undo","selector":"latest"}"#,
+            _ => panic!("unknown model operation"),
+        };
+
+        let permitted = writes == "1";
+        let args = ["api", "request", command];
+        let output = match (discovery, permitted) {
+            ("23" | "26", true) => observe_client(&args, |listener| {
+                let mut first = support::accept_probe(listener);
+                frame::write_frame(&mut first, reply.0, &reply.1).unwrap();
+                support::expect_eof(&mut first);
+
+                let mut confirmed = accept_old_probe(listener, discovery.parse().unwrap());
+                frame::write_frame(&mut confirmed, reply.0, &reply.1).unwrap();
+                let (kind, actual) = frame::read_frame(&mut confirmed).unwrap();
+                assert_eq!(kind, COMMAND);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&actual).unwrap(),
+                    serde_json::from_str::<Value>(command).unwrap(),
+                );
+                frame::write_frame(&mut confirmed, b'x', &[]).unwrap();
+                support::expect_eof(&mut confirmed);
+            }),
+            _ => scripted_host(&args, &reply, permitted.then_some(operation)),
+        };
+        assert_eq!(output.status.success(), permitted, "{line}");
+    }
+}
+
+fn accept_old_probe(listener: &UnixListener, protocol: u16) -> UnixStream {
+    let mut stream = support::accept(listener);
+    assert_eq!(
+        frame::read_frame(&mut stream).unwrap(),
+        (PROBE, protocol.to_be_bytes().to_vec())
+    );
+    stream
+}
