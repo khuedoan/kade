@@ -2,8 +2,11 @@
 
 mod action;
 mod automation;
+mod blocks;
 mod client;
+mod control;
 mod destination;
+mod edit;
 mod focus;
 mod inspect;
 mod launch;
@@ -83,6 +86,9 @@ pub(super) enum WorkspaceCommand {
     Desktop(client::Desktop),
     /// Move focus by pane, direction or window.
     Focus(focus::Focus),
+    /// Manage named sessions.
+    #[command(subcommand)]
+    Session(edit::Session),
     /// Run a job and print its terminal handle.
     Run(launch::Run),
 }
@@ -123,6 +129,7 @@ impl WorkspaceCommand {
             Self::Tty { name } => tty::attach(destination, &stream::binding(destination, &name)?),
             Self::Desktop(action) => action.run(destination),
             Self::Focus(action) => action.run(destination),
+            Self::Session(action) => action.run(destination),
             Self::Run(job) => job.start(destination),
             Self::Automation(action) => stream::request(destination, &action.command(destination)?),
         }
