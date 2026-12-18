@@ -245,3 +245,186 @@ fn executable_provider_requests_match_the_decoder() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn divider_ratios_match_the_decoder() -> Result<()> {
+    let schema = jsonschema::validator_for(&api(&["schema", "window.resize"])?)?;
+    let id = "11111111111111111111111111111111";
+    let second = "22222222222222222222222222222222";
+    for ratio in [0.0, 0.009_999, 0.01, 0.503_29, 0.99, 0.990_001, 1.0, 50.0] {
+        let request = json!({"op":"window.resize","id":id,"resize":{
+            "mode":"divider","first":{"boot":id,"block":id,"process":id},"second":{"boot":id,"block":second,"process":second},"ratio":ratio
+        }});
+        let valid = (0.01..=0.99).contains(&ratio);
+        assert_eq!(schema.is_valid(&request), valid, "{request}");
+        assert_eq!(serde_json::from_value::<ApiRequest>(request).is_ok(), valid);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_detached_move_requires_an_explicit_source_and_request_id() -> Result<()> {
+    let schema = jsonschema::validator_for(&api(&["schema", "block.move"])?)?;
+    let id = "1".repeat(32);
+    let input = json!({
+        "op":"block.move","request_id":id,"from":null,
+        "pane":{"boot":id,"block":id,"process":id},
+        "to":{"kind":"split","id":id,"axis":"x"}
+    });
+    assert!(schema.is_valid(&input));
+    let request = serde_json::from_value::<ApiRequest>(input.clone())?;
+    assert_eq!(
+        serde_json::to_value(request)?.get("from"),
+        Some(&json!(null))
+    );
+    for field in ["request_id", "from"] {
+        let mut incomplete = input.clone();
+        incomplete.as_object_mut().unwrap().remove(field);
+        assert!(!schema.is_valid(&incomplete), "{incomplete}");
+        assert!(serde_json::from_value::<ApiRequest>(incomplete).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn split_moves_accept_one_exact_anchor_and_a_bounded_ratio() -> Result<()> {
+    let schema = jsonschema::validator_for(&api(&["schema", "block.move"])?)?;
+    let id = "1".repeat(32);
+    let pane = json!({"boot":id,"block":"2".repeat(32),"process":"3".repeat(32)});
+    let anchor = json!({"boot":id,"block":"4".repeat(32),"process":"5".repeat(32)});
+    for (fields, valid) in [
+        (json!({}), true),
+        (json!({"after":anchor}), true),
+        (json!({"anchor":anchor,"side":"before","ratio":0.01}), true),
+        (json!({"anchor":anchor,"side":"after","ratio":0.99}), true),
+        (json!({"anchor":anchor,"ratio":0.345_678}), true),
+        (json!({"anchor":anchor,"after":anchor}), false),
+        (json!({"anchor":anchor["block"]}), false),
+        (json!({"anchor":{"block":id,"boot":id}}), false),
+        (json!({"side":"leading"}), false),
+        (json!({"axis":"left"}), false),
+        (json!({"ratio":0.009_999}), false),
+        (json!({"ratio":0.990_001}), false),
+        (json!({"ratio":"30"}), false),
+        (json!({"kind":"new_window","side":"before"}), false),
+    ] {
+        let mut to = json!({"kind":"split","id":id,"axis":"y"});
+        to.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        let input = json!({"op":"block.move","request_id":id,"pane":pane,"from":id,"to":to});
+        let decoded = serde_json::from_value::<ApiRequest>(input.clone());
+        assert_eq!(decoded.is_ok(), valid, "{input}");
+        assert_eq!(schema.is_valid(&input), valid, "{input}");
+        if let Ok(request) = decoded {
+            let output = serde_json::to_value(request)?;
+            assert!(schema.is_valid(&output), "{output}");
+            assert_eq!(
+                output["to"]["side"],
+                fields["side"].as_str().unwrap_or("after")
+            );
+            assert_eq!(output["to"]["ratio"], fields["ratio"]);
+            if fields.get("after").is_some() || fields.get("anchor").is_some() {
+                assert_eq!(output["to"]["anchor"], anchor);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn workspace_keys_match_the_decoder() -> Result<()> {
+    let all = jsonschema::validator_for(&api(&["schema"])?)?;
+    let key = "11111111111111111111111111111111";
+    for id in [
+        key,
+        "00000000000000000000000000000000",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "Release",
+    ] {
+        let canonical = id == key;
+        for (request, valid) in [
+            (json!({"op":"window.rename","id":id}), canonical),
+            (
+                json!({"op":"window.rename","id":id,"name":"Review"}),
+                canonical,
+            ),
+            (
+                json!({"op":"block.move","request_id":key,"pane":{"boot":key,"block":key,"process":key},"from":key,"to":{"kind":"new_window","id":id}}),
+                canonical,
+            ),
+            (
+                json!({"op":"block.move","request_id":key,"pane":{"boot":key,"block":key,"process":key},"from":key,"to":{"kind":"split","id":id,"axis":"x"}}),
+                canonical,
+            ),
+            (
+                json!({"op":"block.move","request_id":key,"pane":{"boot":key,"block":key,"process":key},"from":key,"to":{"kind":"new_window","id":id,"axis":"x"}}),
+                false,
+            ),
+            (
+                json!({"op":"client.resolve_undo","selector":{"window":id}}),
+                canonical,
+            ),
+            (
+                json!({"op":"window.move","selection":[id],"before":key}),
+                canonical,
+            ),
+            (
+                json!({"op":"window.move","selection":[key],"before":id}),
+                canonical,
+            ),
+            (json!({"op":"session.create","id":id}), canonical),
+            (
+                json!({"op":"session.rename","id":id,"name":"Build"}),
+                canonical,
+            ),
+            (json!({"op":"session.delete","id":id}), canonical),
+            (json!({"op":"session.move","id":id}), canonical),
+            (json!({"op":"session.move","id":key,"before":id}), canonical),
+            (
+                json!({"op":"server.wait","target":{"kind":"session","id":id}}),
+                canonical,
+            ),
+            (
+                json!({"op":"terminal.run","request_id":key,"session":id,"wait":false}),
+                canonical,
+            ),
+            (
+                json!({"op":"window.launch","request_id":key,"target":{"kind":"new_window","id":key,"session":id}}),
+                canonical,
+            ),
+            (
+                json!({"op":"window.transfer","selection":[key],"session":id}),
+                canonical,
+            ),
+            (
+                json!({"op":"window.close_blocks","at":{"epoch":"1".repeat(32),"revision":1},"source":key,"terminals":[{"boot":key,"block":key,"process":key}],"close":id}),
+                canonical,
+            ),
+            (
+                json!({"op":"window.close","at":{"epoch":"1".repeat(32),"revision":1},"selection":[key],"close":id}),
+                canonical,
+            ),
+            (
+                json!({"op":"client.undo_close","target":{"blocks":id}}),
+                canonical,
+            ),
+            (
+                json!({"op":"client.undo_close","target":{"selection":id}}),
+                canonical,
+            ),
+        ] {
+            assert_eq!(
+                all.is_valid(&request),
+                valid,
+                "schema accepted the wrong target in {request}"
+            );
+            assert_eq!(
+                serde_json::from_value::<ApiRequest>(request.clone()).is_ok(),
+                valid,
+                "wire target in {request}"
+            );
+        }
+    }
+    Ok(())
+}
