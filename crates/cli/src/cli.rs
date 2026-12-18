@@ -7,6 +7,7 @@ mod client;
 mod control;
 mod destination;
 mod edit;
+mod events;
 mod focus;
 mod inspect;
 mod launch;
@@ -57,6 +58,14 @@ pub(super) enum Command {
         #[arg(long, hide = true, conflicts_with_all = ["bare", "detach"])]
         desktop: bool,
     },
+    /// Stream workspace events as they occur.
+    ///
+    /// By default, follow session lifecycle events. Use --session to include pane
+    /// events for one session. Use --all to include every host event.
+    ///
+    /// The command flushes each line as it writes the event. The stream ends when
+    /// you interrupt the command or the host disconnects.
+    Events(events::Events),
     #[command(flatten)]
     Workspace(WorkspaceCommand),
 }
@@ -123,6 +132,7 @@ impl Command {
                 };
                 Ok(kade_server::serve(&socket_path()?, mode)?)
             }
+            Self::Events(events) => events.run(server),
             Self::Workspace(command) => command.on(&Destination::resolve(server)?),
         }
     }
