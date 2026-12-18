@@ -428,4 +428,190 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn only_recognized_agent_commands_can_resume() {
+        for prefix in [
+            "claude",
+            "/bin/bash\0/bin/claude",
+            "/bin/node\0/x/@anthropic-ai/claude-code/cli.js",
+        ] {
+            let command = format!("{prefix}\0--model\0provider:family-v1\0-r\0");
+            assert!(
+                launch(HookAgent::Claude, command.as_bytes()).is_some(),
+                "{prefix}"
+            );
+        }
+
+        for command in [
+            "other\0claude\0",
+            "claude\0\0",
+            "claude\0--model=op\nus\0",
+            "claude\0--model\0",
+            "claude\0--resume\0broken\0",
+            "claude\0--model\0--continue\0",
+            "claude\0--print\0prompt\0",
+            "claude\0--verbose\0-p\0",
+            "claude\0--model=sonnet\0--print\0",
+            "claude\0--permission-mode\0unknown\0",
+            "claude\0--permission-mode=manual\0--permission-mode=plan\0",
+            "claude\0--name\0",
+            "claude\0--name=\0",
+            "claude\0-n\0--print\0",
+            "claude\0--name\0Private\0-p\0prompt\0",
+            "claude\0--name=Private\0mcp\0",
+            "claude\0--name\0bad\nname\0",
+            "claude\0--effort=invalid\0",
+            "claude\0--effort\0high\0--print\0",
+            "claude\0--mcp-config\0--verbose\0",
+            "claude\0--mcp-config\0project.json\0local.json\0-p\0",
+            "claude\0--mcp-config=\0",
+            "claude\0--allowedTools\0",
+            "claude\0--allowed-tools\0Read\0Glob\0-p\0hello\0",
+            "claude\0--effort\0high\0--mcp-config\0project.json\0local.json\0",
+            "claude\0--effort=xhigh\0--strict-mcp-config\0--mcp-config={}\0",
+            "claude\0--mcp-config\0{}\0--verbose\0fix the bug\0",
+            "claude\0--verbose\0--permission-mode=acceptEdits\0fix the bug\0",
+            "claude\0--append-system-prompt=Use short answers\0fix the bug\0",
+            "claude\0--settings\0local settings.json\0",
+            "claude\0--settings={}\0--append-system-prompt\0Use short answers\0",
+            "claude\0--settings\0--print\0",
+            "claude\0--settings\0{}\0--unknown\0",
+            "claude\0--append-system-prompt=\0",
+            "claude\0--append-system-prompt\0private text\0--print\0",
+            "claude\0--permission-mode\0--print\0",
+            "claude\0--dangerously-skip-permissions=yes\0",
+            "claude\0--no-session-persistence\0",
+            "claude\0--verbose\0auth\0",
+            "claude\0plugin\0",
+            "claude\0doctor\0",
+            "claude\0--model\0opus",
+        ] {
+            assert!(
+                launch(HookAgent::Claude, command.as_bytes()).is_none(),
+                "{command:?}"
+            );
+        }
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+
+        for (agent, options) in [
+            ("pi", &["--session", "/tmp/missing", "--no-tools"][..]),
+            ("pi", &["--session", "relative"][..]),
+            ("pi", &["--session", "/dev/null"][..]),
+            (
+                "claude",
+                &[
+                    "--resume",
+                    "b36ef561-ac47-4be2-867a-c7086df02dcb",
+                    "--unsafe",
+                ][..],
+            ),
+        ] {
+            let words: Vec<_> = options.iter().map(|arg| (*arg).to_owned()).collect();
+            assert!(
+                transcript(
+                    Path::new(agent),
+                    &words,
+                    Path::new("/"),
+                    Some(file.path()),
+                    HookAgent::named(agent)
+                )
+                .is_err(),
+                "{options:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn hook_commands_require_a_source_and_exact_arguments() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cwd = file.path().parent().unwrap();
+
+        let check = |name: &str, source, args: &[&str], file, accepted| {
+            let words: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+            let result = transcript(Path::new(name), &words, cwd, file, source);
+            assert_eq!(result.is_ok(), accepted, "{name} {args:?}");
+        };
+
+        let claude = Some(HookAgent::Claude);
+        let codex = Some(HookAgent::Codex);
+        let transcript = Some(file.path());
+
+        check(
+            "claude",
+            claude,
+            &["--resume", SESSION, "--permission-mode", "manual"],
+            transcript,
+            true,
+        );
+        check(
+            "codex",
+            codex,
+            &[
+                "resume",
+                SESSION,
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "untrusted",
+            ],
+            transcript,
+            true,
+        );
+        check(
+            "codex",
+            None,
+            &["resume", SESSION, "--no-daemon"],
+            None,
+            true,
+        );
+        check("claude", None, &["--resume", SESSION], transcript, false);
+        check("codex", None, &["resume", SESSION], transcript, false);
+        check("claude", codex, &["resume", SESSION], transcript, false);
+        check("codex", codex, &["resume", SESSION], None, false);
+
+        for tail in [
+            &["--yolo"][..],
+            &["--sandbox=read-only"],
+            &["--sandbox", "read-only", "-a", "untrusted"],
+            &["--ask-for-approval", "untrusted", "--sandbox", "read-only"],
+            &["--sandbox", "read-only", "--sandbox", "read-only"],
+            &["private prompt"],
+        ] {
+            let mut args = vec!["resume", SESSION];
+            args.extend(tail);
+            check("codex", codex, &args, transcript, false);
+        }
+
+        for tail in [
+            ["--settings", "private.json"],
+            ["--permission-mode", "bypassPermissions"],
+        ] {
+            let mut args = vec!["--resume", SESSION];
+            args.extend(tail);
+            check("claude", claude, &args, transcript, false);
+        }
+    }
+
+    #[test]
+    fn recognized_but_unsupported_agent_commands_are_refused() {
+        for args in [
+            &b"claude\0--bare\0"[..],
+            b"claude\0--bg\0",
+            b"claude\0--verbose\0attach\0",
+            b"claude\0--strict-mcp-config\0",
+            b"/bin/sh\0/bin/claude\0--settings\0private.json\0",
+            b"claude\0--settings\0\xff\0",
+        ] {
+            assert!(matches!(
+                HookAgent::Claude.invocation(args),
+                AgentInvocation::Refused
+            ));
+        }
+        assert!(matches!(
+            HookAgent::Claude.invocation(b"codex\0"),
+            AgentInvocation::Unrelated
+        ));
+    }
 }
