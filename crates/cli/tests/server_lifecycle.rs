@@ -235,3 +235,138 @@ fn a_foreground_host_stops_only_after_the_idle_client_disconnects() -> Result<()
     assert!(host.wait()?.success());
     Ok(())
 }
+
+#[test]
+fn ssh_requires_confirmation_and_a_linux_target() -> Result<()> {
+    let home = Home::try_new()?;
+    home.tool(
+        "ssh",
+        r#"
+        printf '%s\n' "$@" >> "$MOCK_LOG"
+        for remote do :; done
+        exec /bin/sh -c "$remote"
+    "#,
+    )?;
+    home.tool("uname", r#"printf '%s\n' "$MOCK_REMOTE_OS""#)?;
+    home.tool("systemctl", "exit 1")?;
+    home.tool("kade", r#"printf '%s\n' "$*" >> "$MOCK_REMOTE_LOG""#)?;
+
+    let endpoint = "ssh://alice@[2001:db8::1]:2222";
+    rejected(
+        &home.cli().args(["server", "install", endpoint]).output()?,
+        "--yes",
+    );
+    rejected(
+        &home
+            .cli()
+            .args(["server", "install", "--yes", "ssh://host/path"])
+            .output()?,
+        "Enter an SSH host",
+    );
+    rejected(
+        &home.cli().args(["server", "install", "--yes"]).output()?,
+        "required",
+    );
+    assert!(!home.path("calls").exists());
+
+    home.call(&["server", "install", endpoint, "--yes", "--user"])?;
+    home.call(&["server", "uninstall", endpoint, "--yes"])?;
+    assert_eq!(
+        fs::read_to_string(home.path("remote"))?,
+        "server install --user\nserver uninstall\n"
+    );
+    let calls = fs::read_to_string(home.path("calls"))?;
+    assert!(calls.contains(&format!("--\n{endpoint}\n")));
+    assert!(calls.contains("ClearAllForwardings=yes\n"));
+    assert!(calls.contains("ForwardAgent=no\n"));
+    rejected(
+        &home
+            .cli()
+            .env("MOCK_REMOTE_OS", "Darwin")
+            .args(["server", "install", endpoint, "--yes"])
+            .output()?,
+        "Remote service setup requires Linux",
+    );
+    assert_eq!(fs::read_to_string(home.path("remote"))?.lines().count(), 2);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launchd_install_registers_a_login_job_and_removes_only_the_owned_agent() -> Result<()> {
+    let home = Home::try_new()?;
+    home.tool(
+        "launchctl",
+        r#"
+        printf '%s\n' "$*" >> "$MOCK_LOG"
+        case "$1 $2" in
+            print\ */com.khuedoan.kade.workspace)
+                test -f "$MOCK_JOB"
+                printf '  path = %s\n' "$(/bin/cat "$MOCK_JOB")"
+                ;;
+            bootstrap\ *) printf '%s\n' "$3" > "$MOCK_JOB" ;;
+            bootout\ *) /bin/rm "$MOCK_JOB" ;;
+        esac
+    "#,
+    )?;
+    let agent = home.path("Library/LaunchAgents/com.khuedoan.kade.workspace.plist");
+
+    home.call(&["server", "install"])?;
+    success(
+        Command::new("/usr/bin/plutil")
+            .arg("-lint")
+            .arg(&agent)
+            .output()?,
+    )?;
+    let plist = fs::read_to_string(&agent)?;
+    assert!(plist.contains("<string>host</string>"));
+    assert!(plist.contains("<key>RunAtLoad</key><true/>"));
+    assert!(plist.contains("runtime/kade/tty.sock"));
+    let report: Value =
+        serde_json::from_str(&home.call(&["server", "install", "--json", "--user"])?)?;
+    assert_eq!(
+        report,
+        serde_json::json!({
+            "status": "installed",
+            "target": "local",
+            "manager": "launchd",
+            "method": "local",
+            "startup_requested": "at_sign_in",
+            "completed": ["install_startup"],
+            "warnings": [],
+        })
+    );
+    assert_eq!(fs::read_to_string(&agent)?, plist);
+    assert_eq!(
+        fs::read_to_string(home.path("calls"))?
+            .matches("bootstrap gui/")
+            .count(),
+        1
+    );
+
+    home.call(&["server", "uninstall"])?;
+    assert!(!agent.exists());
+    assert!(!home.path("job").exists());
+    home.call(&["server", "uninstall"])?;
+
+    fs::write(&agent, "custom")?;
+    fs::set_permissions(&agent, fs::Permissions::from_mode(0o600))?;
+    let calls = fs::read_to_string(home.path("calls"))?;
+    rejected(
+        &home.cli().args(["server", "install"]).output()?,
+        "did not create it",
+    );
+    rejected(
+        &home.cli().args(["server", "uninstall"]).output()?,
+        "did not create it",
+    );
+    let result = home.cli().args(["server", "install", "--json"]).output()?;
+    assert!(!result.status.success());
+    let report: Value = serde_json::from_slice(&result.stdout)?;
+    assert_eq!(report["status"], "failed");
+    assert_eq!(report["stage"], "install_startup");
+    assert_eq!(report["completed"], serde_json::json!([]));
+    assert_eq!(fs::read_to_string(&agent)?, "custom");
+    assert_eq!(fs::read_to_string(home.path("calls"))?, calls);
+    Ok(())
+}
