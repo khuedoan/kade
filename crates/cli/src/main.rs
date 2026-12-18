@@ -3,7 +3,9 @@
 mod accounts;
 mod api;
 mod cli;
+mod peer;
 mod publish;
+mod tunnel;
 
 use anyhow::Result;
 use clap::{Arg, Command, CommandFactory as _, Parser, Subcommand};
@@ -20,6 +22,9 @@ use tracing_subscriber::layer::SubscriberExt as _;
 /// Run programs and manage Kade workspaces.
 #[derive(Parser)]
 #[command(name = "kade", version)]
+#[command(
+    after_help = "Run 'kade host' to start a workspace. Use 'kade peer --help' for remote access."
+)]
 struct Kade {
     /// Select a host, Unix socket, or `account:NAME@DIRECTORY_ADDRESS`. Defaults to `KADE_SERVER`.
     #[arg(short = 'S', long, global = true, value_name = "SERVER")]
@@ -35,6 +40,10 @@ enum Operation {
     /// Discover and call the workspace API.
     #[command(subcommand)]
     Api(api::WorkspaceApi),
+    /// Pair devices and forward connections.
+    #[command(subcommand)]
+    #[command(after_help = "Run 'kade peer serve --help' for access and network options.")]
+    Peer(peer::Peer),
     /// Publish an authorized directory of account routes.
     LoginServer(accounts::Serve),
     /// Print a shell completion script.
@@ -90,6 +99,10 @@ fn run() -> Result<ExitCode> {
     match command {
         Operation::Workspace(command) => command.run(server),
         Operation::Api(action) => action.run(server),
+        Operation::Peer(command) => {
+            cli::require_local(server.as_ref(), "peer")?;
+            peer::run(command)
+        }
         Operation::LoginServer(options) => {
             cli::require_local(server.as_ref(), "login-server")?;
             options.run()
@@ -129,6 +142,20 @@ fn public_commands(command: Command) -> Command {
         public = public.version(version.to_owned());
     }
     public
+}
+
+#[test]
+fn command_definitions_are_consistent() {
+    Kade::command().debug_assert();
+    let public = public_commands(Kade::command());
+    assert!(
+        public
+            .find_subcommand("peer")
+            .unwrap()
+            .find_subcommand("publisher")
+            .is_none()
+    );
+    public.debug_assert();
 }
 
 fn stop_signal() -> io::Result<impl Future<Output = ()>> {
