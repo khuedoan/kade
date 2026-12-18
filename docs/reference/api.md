@@ -342,3 +342,234 @@ For `window.move`, omit `before` to append the windows. For `window.transfer`, o
 ```
 
 The host can send empty `h` frames while it waits for a job.
+
+### Relative focus
+
+The host uses the active window and focused pane of the selected scope at the time of the edit.
+Set the required `id` field to a session ID for a named session or to `null` for ungrouped windows.
+An unknown session or a scope without windows causes an error.
+
+```json
+{"op":"session.focus_direction","id":"11111111111111111111111111111111","direction":"left","wrap":true}
+```
+
+This request selects the next ungrouped window.
+
+```json
+{"op":"session.focus_next_window","id":null}
+```
+
+Pane steps visit tiled panes first, then visible floating groups from back to front.
+Within each layer, the first child of a split comes before the second.
+Pane steps skip minimized groups and keep the order of floating groups.
+A directional step selects the nearest pane that overlaps the current row or column.
+If two panes are equally close, the pane in front wins.
+The host uses the initial window size of 1120 by 720 logical pixels and the saved positions of floating groups.
+Moving to a different pane clears zoom. Window steps follow the host display order within the scope.
+Each window keeps its own selection and zoom. Focus changes do not transfer terminal control.
+
+By default, focus stops at the edge. Set `wrap` to `true` to continue from the opposite edge.
+If no other target is available, the operation succeeds and the revision stays the same.
+A `t` record contains the resulting `epoch` and `revision`. An empty `x` frame ends the reply.
+Each request takes one step. If you lose a reply, check the selection before you send another request.
+
+### Session creation
+
+Omit `initial_windows` or pass an empty array to create a session with no windows.
+
+Each item in `initial_windows` creates one window. Omit `id` to let the host allocate a window ID. Omit `name` for an automatic window title.
+
+Use `cwd`, `argv`, and `options` at the window level to start a single terminal. These fields work as they do in `window.launch`. To start a tiled layout, put those fields inside each `pane` and set `layout` at the window level.
+
+```json
+{
+  "name": "Build",
+  "layout": {
+    "split": {
+      "axis": "x",
+      "ratio": 0.6,
+      "first": {"pane": {"argv": ["vi", "Makefile"]}},
+      "second": {"pane": {"options": {"label": "Shell"}}}
+    }
+  }
+}
+```
+
+Each child of a `split` can contain a `pane` or another `split`. Use axis `x` for left and right or axis `y` for top and bottom. The ratio gives the first child a share from 0.01 through 0.99. Omit `argv` in a pane to start the default shell.
+
+The last window becomes active by default. To keep an earlier window active, set `options.focus` to `false` on the first pane of each later window. A pane with `options.focus` set to `true` overrides that setting in its window. The first window is active if all windows opt out. In each window, the first pane has focus by default. If several panes request focus, the last such pane in layout order has focus.
+
+The host commits the session and all initial windows in one revision. If a launch or save fails, the host leaves the workspace as it was and stops the acquired processes. A program can still change files before it stops.
+
+The `t` record contains `id`, `name`, `version`, and `initial_windows`. For an empty session, `initial_windows` is an empty array. The version contains the host epoch and the committed revision. Each initial window record has a `window` ID, the first `terminal` binding, and `additional_terminals` for any remaining panes. The reply lists windows in request order. It lists bindings in layout order, with the first child of each split before the second. After a restart, default shells keep their block IDs. Explicit foreground jobs use the lifetime and recovery rules of `window.launch`.
+
+To retry, send the same session ID, name, and initial windows in the same order from the same authenticated caller. A matching retry can wait for an in-progress create or return its original receipt. The receipt describes the original commit, even after the session is renamed or closed. The retry changes no workspace state. The host rejects different arguments for the same caller and ID while the create is pending or its receipt is available.
+
+The host keeps up to 128 creation receipts for up to 60 seconds in the current host run. A different caller cannot read a receipt. If the host has no receipt for the caller, an ID that is open, in use by another create, or reserved for Undo causes a conflict. After the retry period or a restart, use the catalog to check the current state.
+
+### Window build
+
+Use `window.build` to start all terminals for a new window in one revision. Set `session` to an open session ID or to `null` for the ungrouped workspace. The `window` object uses the same [terminal and split layout fields](#session-creation) as one item in `initial_windows`.
+
+Set `inherit_from` to a live process reference to use that terminal's directory for panes without a `cwd`. The source and destination must be in the same session for directory inheritance.
+
+The window becomes active by default. Set `options.focus` to `false` on its first pane to keep the active window, or set it to `true` on a pane to select that pane and activate its window. The last explicit focus request in layout order takes effect. The window always becomes active if its scope has no active window.
+
+Use `window.split` to start all terminals beside an existing pane or group in one revision. Use the split target fields from `window.launch`. The `pane` field gives the first new terminal its name. The host adds a numeric suffix to this name for each following terminal. The `layout` object uses the same `pane` and `split` fields as an initial window layout. The `percent` field sets the share for the whole new layout. Each pane without a `cwd` uses the working directory of the primary anchor. The split keeps the current selection unless a pane explicitly requests focus.
+
+The `t` record contains `session`, the committed `version`, and `window`. The window record contains its `window` ID, the first `terminal` binding, and `additional_terminals` when there are more panes. The bindings follow layout order. If a launch or save fails, the host stops the acquired processes and publishes no change. A program can change files before it stops.
+
+After a lost reply, send the same request from the same authenticated caller. A matching retry waits for an in-progress build or returns its original receipt, even if the window closed. The host rejects changed arguments for that key while the request is pending or the receipt is available. The host keeps up to 128 build receipts for up to 60 seconds in the current host run. Check the catalog after that period or a host restart.
+
+### Error codes
+
+An `e` frame starts with one unsigned byte. The remaining bytes are an optional UTF-8 message for display. Use the code to select the action. The message can change. Reject missing or unknown codes and invalid UTF-8.
+
+| Code | Meaning |
+| --- | --- |
+| 1 | The operation failed. |
+| 2 | The request is invalid. |
+| 3 | The wait reached its deadline. The target stays open. |
+| 4 | The terminal does not exist. |
+| 5 | The workspace or terminal does not support this operation. |
+| 6 | The terminal attachment closed. |
+| 7 | The process identity changed. Stop sending input. |
+| 8 | The host restarted. Read the new catalog. |
+
+A child exit status of 124 in an `x` frame is a completed wait. Only code 3 in an `e` frame indicates a wait timeout.
+
+A negative launch receipt uses the same payload in a `-` frame. Only a complete, valid negative receipt proves that the launch did not commit. If the reply is missing or damaged, look up the original request ID.
+
+### Placement replies
+
+A launch or move returns one `t` record and an empty `x` frame. The record contains the destination tab, the `terminal` binding (`name` and `process`) and the catalog `version` (`epoch` and `revision`). Use the version to tell when the catalog includes the change.
+
+For `block.move`, supply a new `request_id` and the exact process in `pane`. Set `from` to its tab ID or to `null` for a detached block. A split can use the same tab ID or another tab in the same session. Set `to.anchor` to another process or a group of two processes in the destination tab. Use `{"boot":"…","block":"…","process":"…"}` for each process. The host also accepts `after` for `anchor`. Supply only one of these fields. The default is the first other block in `layout.blocks`.
+
+| `to.axis` | `to.side` of `before` | `to.side` of `after` (default) | `to.ratio` |
+| --- | --- | --- | --- |
+| `x` | Move left | Move right | Share of the left block |
+| `y` | Move up | Move down | Share of the upper block |
+
+Use a ratio from `0.01` to `0.99`, or omit it to use the host split policy. For example, `"axis":"y","side":"after","ratio":0.6` gives the moved block the bottom 40 percent. The host changes the layout and size in one revision. The process stays live. The host closes an empty source tab.
+
+The block joins the anchor's layer. If the block had focus, the host activates the destination tab and raises the destination group. To keep the existing selection when moving between tabs, set `focus` to `keep`. The default is `follow`. A change of tab or layer clears zoom on the moved block. An unfocused block can join a minimized group without making it visible.
+
+### Swap two blocks
+
+Use the catalog's `epoch` and `revision` in `at`. For `first` and `second`, give a `window` ID and a `process` object with `boot`, `block`, and `process` IDs. Both blocks must be placed in their specified windows. The two windows must belong to the same session or both be ungrouped.
+
+The host exchanges the two positions in one revision. Window IDs, window order, split sizes, floating group bounds, and processes stay the same. If the focused block in the active window moves, focus follows it and reveals its destination group if minimized. Moving a zoomed block to a different window or between docked and floating positions clears its zoom.
+
+Use a new `request_id` for each swap. After a lost reply, send the same request with the same caller, ID, and arguments. The host keeps the last 128 successful swap replies for up to 60 seconds. An exact retry returns the original revision during that interval.
+
+For a new request, the host swaps the current positions of the two processes. Each process must still be in its specified window. The host accepts changes to other panes, dividers, and floating groups since `at`. A failed save leaves both placements and the revision intact.
+
+The host keeps up to 128 successful move receipts for up to 60 seconds. To retry a lost reply, send the same request ID and arguments from the same caller on the same host run. The host returns the original record even if the pane moved again. It rejects changed arguments for a retained ID. Check the catalog for the current placement. Use a new ID for each new move.
+
+The desktop can start and attach to a terminal in one operation. It sends an `@` frame with `protocol`, `epoch`, `request_id` and an `action`. For `mode: "create"`, the action contains `target`, `cwd` and the initial `grid` as an array of eight bytes. The host returns an `@` message with the same `request_id` and the placement record in `placement`. The next frame is the terminal cursor. Check both before sending input.
+
+A `-` reply means the host refused the launch. If the reply is incomplete, use `mode: "resolve"` with the original `tab` ID and `pane` name and the same request ID. The host checks the caller, the process and its current placement. A successful lookup attaches a viewer. A failed lookup never starts a new shell.
+
+### Wait targets
+
+Send `server.wait` to wait for a pane process, tab, or session. Choose one target.
+
+| Target object | Completion |
+| --- | --- |
+| `{"kind":"terminal","terminal":{"boot":"…","block":"…","process":"…"}}` | Kade returns the direct child's exit code. If no other process holds the terminal open, Kade processes the final output first. Otherwise, a descendant can still write after the wait ends. |
+| `{"kind":"window","id":"WINDOW_ID"}` | The tab leaves the catalog, including when its last visible pane closes in another tab. The status is zero. |
+| `{"kind":"session","id":"11111111111111111111111111111111"}` | The host closes or deletes the session. The status is zero. Use the ID from `session.list`. |
+
+Omit `timeout_ms` to wait without a time limit. An unsigned whole number sets the time limit in milliseconds. Zero checks for completion immediately. A timeout leaves the target open. A tab or session must be open when the wait starts. A close ends the wait even if another client uses Undo. A tab or session wait sends an empty `h` frame after registration. Clients can ignore all heartbeat frames.
+
+```sh
+kade api request '{"op":"server.wait","target":{"kind":"session","id":"11111111111111111111111111111111"},"timeout_ms":30000}'
+kade api request "$(jq -nc --argjson terminal "$process" '{op:"terminal.capture",$terminal,range:{to_cursor:{screen_only:true}}}')"
+```
+
+## Addressed terminal attachment
+
+Each terminal stream starts with operation `0xe1`. Send the operation byte, an address flag, the IDs for that flag and the request body. The host rejects a bare operation. Each ID is a nonzero 128-bit integer in network byte order.
+
+| Flag | IDs | Allowed operations |
+| --- | --- | --- |
+| 0 | None | First lookup with `D`, `F` or `a` |
+| 1 | Boot, block, process | Exact attachment with `D`, `F`, `R` or `a` |
+
+Use `a` to attach a plain terminal. Resume (`R`) always requires all three IDs.
+
+The host replies with `0xe1` and all three IDs before the usual stream. Check the IDs before sending input. If the host rejects the lookup or the reply is lost, the desktop stops. It does not repeat the request by terminal name.
+
+After a host restart, read the new `epoch` and `process_id` from the live [catalog](#catalog). Check that the epoch changed and the `block_id` is the same. Use flag 1 with all three IDs. A block ID alone cannot identify a running shell.
+
+## Terminal size
+
+The desktop and interactive CLI send an `S` frame to fit the terminal to the input controller. When no viewer controls input, the first ready desktop split can set the size. An explicit input observer stays passive. A viewer that receives a snapshot must acknowledge it with `g` before its size takes effect.
+
+To size a terminal independently, report the grid with `s` and send a `Z` frame with one action byte. Use 0 to request size control, 1 to take it or 2 to release it. The host replies with a `z` frame. State 0 means released, 1 means waiting and 2 means in control. The host sends another state when ownership changes. A size claim applies only to this attachment and never grants input control.
+
+A request waits while another viewer owns the size. On release or disconnect, the most recent remaining take has priority, followed by the most recent request. Send `S` to return to automatic sizing.
+
+Both `s` and `S` carry eight bytes. Send rows, columns, cell width in pixels and cell height in pixels as unsigned 16-bit integers in network byte order. The host reports applied size changes with `s`.
+
+## Pane control
+
+The `terminal.control` record contains `controller` and `waiting`. The `controller` is null when there is no controller. Otherwise it contains `kind`, either `automatic` or `explicit`, and `attachment`. The numeric `attachment` identifies a connection within the current lifetime of the pane terminal. The `waiting` array lists attachment identifiers in the order in which they can receive control.
+
+Attach to the pane with `F` to watch it without taking control. On that connection, send `C` with a one-byte action followed by a 16-byte client key. Action 0 requests control, 1 takes control, and 2 releases the claim. Keep the attachment open to hold a claim.
+
+Use the same client key for all claims on an attachment. The host ignores a change of key. If you repeat a request, you keep your place in the queue. Reuse the key when reconnecting. The newer attachment replaces the older one, even if the old connection is still open.
+
+A disconnected waiter keeps its place during a reconnect. The host skips absent waiters when it transfers control. When the last waiter leaves or cancels, automatic control follows focus again. An explicit controller keeps control until release, disconnect, or a new take.
+
+The host keeps up to 32 waiting entries per pane. If the queue fills, the host drops the oldest disconnected entry first. The host also keeps up to 32 recent client identities to reject late claims. If the host can no longer check the first claim from an old connection, it closes that attachment. Reconnect and repeat the claim with the same key.
+
+If the original controller disconnects and the temporary controller also disconnects, the original controller has priority when both return. A new explicit take or a release by the current controller cancels the saved claims. A returning controller must then wait or take control explicitly.
+
+The host sends `c` frames with a one-byte state. State 0 means the attachment watches the pane. State 1 means it waits for control. State 2 means it controls the pane. These updates report the state of the attachment that sent the claim.
+
+To watch the pane-wide state, send an empty `W` frame on an attachment. The host sends a `G` frame with the same JSON as `terminal.control`. The host sends the current state first, then sends a new frame when the controller or the queue changes. A slow attachment can miss intermediate states. Watching control does not claim it.
+
+## Tab layout
+
+The reply to a layout edit contains a `t` record with the saved `epoch` and `revision`. An edit that keeps the same layout returns the current revision.
+
+Use `window.create` to place detached terminals in one tab. Send a new 32-digit lowercase hexadecimal ID and a complete layout. All terminals must belong to the same session. Each terminal can belong to only one tab. If a tab already owns the exact set, the host returns that tab. The host rejects an overlap with part of a tab.
+
+A window layout has a `name`, an ordered `blocks` array and a split `tree`. Use terminal addresses in the request. The host returns persistent block IDs in each window reply and catalog. Match these IDs with `terminals[].block_id` to get the current name and process. A pane node uses `{"k":"p","i":0}`. The index starts at zero. A split node uses `k: "s"`, direction `d`, first-child ratio `r`, first child `a`, and second child `b`. The `floating` array lists groups from back to front. Each has a pane index `i`, optional additional pane indices `s`, bounds `b` and an optional minimized flag `m`. Up to 12 panes can float across all groups.
+
+Direction `x` arranges the children side by side. Direction `y` stacks them. The ratio ranges from 0.01 to 0.99. Every pane index must occur exactly once.
+
+A split with `"e": true` keeps adjacent rows or columns equal as panes open and close. In this case, Kade uses the pane counts to calculate the exact ratio. For example, the first of three equal columns takes one third of the width. A manual split with `"r": 0.33` and no `e` uses exactly 33 percent.
+
+```json
+{
+  "op": "window.create",
+  "id": "12345678123456781234567812345678",
+  "layout": {
+    "name": "Work",
+    "blocks": [
+      {
+        "boot": "11111111111111111111111111111111",
+        "block": "22222222222222222222222222222222",
+        "process": "33333333333333333333333333333333"
+      },
+      {
+        "boot": "11111111111111111111111111111111",
+        "block": "44444444444444444444444444444444",
+        "process": "55555555555555555555555555555555"
+      }
+    ],
+    "tree": {
+      "k": "s",
+      "d": "x",
+      "r": 0.65,
+      "a": {"k": "p", "i": 0},
+      "b": {"k": "p", "i": 1}
+    }
+  }
+}
+```
+
+[Architecture and terminal streams](architecture.md)
