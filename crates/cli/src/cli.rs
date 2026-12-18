@@ -1,6 +1,8 @@
 //! Commands for the workspace socket.
 
+mod action;
 mod automation;
+mod client;
 mod destination;
 mod inspect;
 mod list;
@@ -75,6 +77,8 @@ pub(super) enum WorkspaceCommand {
     },
     #[command(flatten)]
     Automation(automation::Automation),
+    #[command(flatten)]
+    Desktop(client::Desktop),
 }
 
 impl Command {
@@ -111,6 +115,7 @@ impl WorkspaceCommand {
             Self::Terminals => stream::list_terminals(destination),
             Self::Activity(Activity::Watch) => stream::activity(destination),
             Self::Tty { name } => tty::attach(destination, &stream::binding(destination, &name)?),
+            Self::Desktop(action) => action.run(destination),
             Self::Automation(action) => stream::request(destination, &action.command(destination)?),
         }
     }
