@@ -18,6 +18,7 @@ mod list;
 mod lua;
 mod server;
 mod setup;
+mod skill;
 mod stream;
 mod targets;
 mod terminfo;
@@ -90,6 +91,9 @@ pub(super) enum Command {
     /// Inspect the local server.
     #[command(subcommand)]
     Server(server::Server),
+    /// Install or remove agent integrations.
+    #[command(subcommand)]
+    Skill(skill::Skill),
     #[command(flatten)]
     Workspace(WorkspaceCommand),
 }
@@ -156,6 +160,10 @@ impl Command {
             Self::Terminfo(action) => {
                 require_local(server.as_ref(), "terminfo")?;
                 action.run()
+            }
+            Self::Skill(action) => {
+                require_local(server.as_ref(), "skill")?;
+                skill::run(action)
             }
             Self::Server(action) => server::run(action, server),
             Self::Host {
