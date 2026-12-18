@@ -4,6 +4,7 @@ mod action;
 mod automation;
 mod blocks;
 mod client;
+mod config;
 mod control;
 mod destination;
 mod edit;
@@ -59,6 +60,9 @@ pub(super) enum Command {
     Actions,
     /// Show the effective keyboard shortcuts and modes.
     Keymap { file: Option<PathBuf> },
+    /// Check a local file or reload the local host configuration.
+    #[command(subcommand)]
+    Config(config::ConfigCommand),
     /// Start the workspace server.
     Host {
         /// Start the first shell without a session or window.
@@ -143,6 +147,7 @@ impl Command {
                 require_local(server.as_ref(), "keymap")?;
                 keymap::show(file.as_deref())
             }
+            Self::Config(action) => action.run(server),
             Self::Server(action) => server::run(action, server),
             Self::Host {
                 bare,
