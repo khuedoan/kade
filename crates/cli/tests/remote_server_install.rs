@@ -344,3 +344,224 @@ fn reports_ssh_install_results_as_one_json_object() -> Result<()> {
     assert_eq!(report["completed"], json!(["install_startup"]));
     account.assert_clean_upload(&["kade"])
 }
+
+#[test]
+fn diagnoses_local_ssh_install_errors_in_json_mode() -> Result<()> {
+    let account = Account::try_new()?;
+    if matches!(kade_release::Feed::packaged(), Ok(None)) {
+        let output = account
+            .cli()?
+            .args([
+                "server",
+                "install",
+                URI,
+                "--channel",
+                "stable",
+                "--yes",
+                "--json",
+            ])
+            .output()?;
+        rejected(&output, "This package has no signed release feed");
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(report["status"], "failed");
+        assert_eq!(report["stage"], "inspect_release");
+        assert_eq!(report["code"], "operation_failed");
+        assert_eq!(report["completed"], json!([]));
+    }
+
+    fs::write(&account.artifact, b"not a linux elf")?;
+    let output = account.install()?.args(["--yes", "--json"]).output()?;
+    rejected(&output, "Expected a 64-bit Linux ELF executable");
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["status"], "refused");
+    assert_eq!(report["stage"], "read_executable");
+    assert_eq!(report["code"], "validation_failed");
+    assert_eq!(report["completed"], json!([]));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("trusted kade"));
+
+    fs::remove_file(&account.artifact)?;
+    let output = account.install()?.args(["--yes", "--json"]).output()?;
+    rejected(&output, "Cannot read the local Kade executable");
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(report["status"], "refused");
+    assert_eq!(report["stage"], "read_executable");
+    assert_eq!(report["code"], "validation_failed");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("trusted kade"));
+
+    for args in [
+        &["--write-dir", "/home/alice/private-incoming"][..],
+        &["--clear-write-dirs"],
+    ] {
+        let output = account
+            .cli()?
+            .args(["server", "install", URI, "--yes", "--json"])
+            .args(args)
+            .output()?;
+        rejected(
+            &output,
+            "Use --label with --write-dir or --clear-write-dirs",
+        );
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(report["status"], "refused");
+        assert_eq!(report["stage"], "validate");
+        assert_eq!(report["code"], "validation_failed");
+        assert_eq!(report["completed"], json!([]));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-incoming"));
+    }
+    assert!(!account.root.path().join("ssh.log").exists());
+    Ok(())
+}
+
+fn check_remote_failure(
+    output: &Output,
+    stage: &str,
+    completed: &[&str],
+    reason: &str,
+    diagnostic: &str,
+) -> Result<()> {
+    rejected(output, diagnostic);
+    let report = serde_json::from_slice::<Value>(&output.stdout)?;
+    assert_eq!(report["status"], "failed", "{report}");
+    assert_eq!(report["stage"], stage, "wrong failure stage in {report}");
+    assert_eq!(report["code"], "operation_failed", "{report}");
+    assert_eq!(report["reason"], reason, "wrong remote reason in {report}");
+    assert_eq!(report["completed"], json!(completed), "{report}");
+    for stream in [&output.stdout, &output.stderr] {
+        let stream = str::from_utf8(stream)?;
+        for private in [URI, "token=not_for_scripts", "private-host", "private-file"] {
+            assert!(!stream.contains(private), "{stream}");
+        }
+    }
+    assert_eq!(
+        str::from_utf8(&output.stderr)?.matches(diagnostic).count(),
+        1,
+        "the diagnosis must be printed once"
+    );
+    Ok(())
+}
+
+#[test]
+fn reports_remote_executable_and_host_validation_failures() -> Result<()> {
+    let account = Account::try_new()?;
+    let missing = account
+        .cli()?
+        .env("MOCK_REMOTE_PATH", account.root.path().join("tools"))
+        .args(["server", "install", URI, "--yes", "--json"])
+        .output()?;
+    check_remote_failure(
+        &missing,
+        "install_startup",
+        &[],
+        "missing_executable",
+        "Kade is missing from the remote PATH",
+    )?;
+
+    for (setting, value, reason, diagnostic) in [
+        ("MOCK_OS", "Darwin", "unsupported_host", "requires Linux"),
+        (
+            "MOCK_ARCH",
+            "x86_64",
+            "wrong_architecture",
+            "different CPU architecture",
+        ),
+        (
+            "MOCK_MANAGER",
+            "0",
+            "user_manager_unavailable",
+            "running systemd user manager",
+        ),
+        (
+            "MOCK_TRUNCATE",
+            "1",
+            "incomplete_upload",
+            "Incomplete Kade executable transfer",
+        ),
+        (
+            "MOCK_CORRUPT",
+            "1",
+            "upload_digest_mismatch",
+            "does not match the local file",
+        ),
+    ] {
+        let output = account
+            .install()?
+            .env(setting, value)
+            .args(["--yes", "--json"])
+            .output()?;
+        check_remote_failure(
+            &output,
+            "upload_executable",
+            &["read_executable"],
+            reason,
+            diagnostic,
+        )?;
+        account.assert_clean_upload(&[])?;
+    }
+    let directory = account.home.join(".kade-ssh");
+    fs::create_dir_all(&directory)?;
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755))?;
+    let output = account.install()?.args(["--yes", "--json"]).output()?;
+    check_remote_failure(
+        &output,
+        "upload_executable",
+        &["read_executable"],
+        "unsafe_upload_directory",
+        "must be owned by the SSH user and have mode 0700",
+    )?;
+    account.assert_clean_upload(&[])
+}
+
+#[test]
+fn reports_missing_systemctl_and_full_storage_in_the_shell() -> Result<()> {
+    let account = Account::try_new()?;
+    let tools = account.root.path().join("tools");
+    let remote_path = account.root.path().join("no-systemctl");
+    fs::create_dir(&remote_path)?;
+    account.tool("kade", "exit 0")?;
+    symlink(tools.join("kade"), remote_path.join("kade"))?;
+    symlink(tools.join("uname"), remote_path.join("uname"))?;
+
+    for (mut command, stage, completed) in [
+        (
+            account.install()?,
+            "upload_executable",
+            ["read_executable"].as_slice(),
+        ),
+        (
+            {
+                let mut command = account.cli()?;
+                command.args(["server", "install", URI]);
+                command
+            },
+            "install_startup",
+            [].as_slice(),
+        ),
+    ] {
+        let output = command
+            .env("MOCK_REMOTE_PATH", &remote_path)
+            .args(["--yes", "--json"])
+            .output()?;
+        check_remote_failure(
+            &output,
+            stage,
+            completed,
+            "systemctl_missing",
+            "The Linux host needs the systemctl command",
+        )?;
+    }
+
+    account.tool(
+        "mkdir",
+        "printf \"mkdir: cannot create directory '/private-file': No space left on device\\n\" >&2; exit 1",
+    )?;
+    let output = account.install()?.args(["--yes", "--json"]).output()?;
+    check_remote_failure(
+        &output,
+        "upload_executable",
+        &["read_executable"],
+        "remote_storage_full",
+        "The Linux host has no free space for the Kade install",
+    )?;
+    assert!(!account.service_log().exists());
+    account.assert_clean_upload(&[])
+}
