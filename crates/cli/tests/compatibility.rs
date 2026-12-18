@@ -688,6 +688,115 @@ fn check_capture_diagnostics(host: &Path, socket: &Path) {
 }
 
 #[test]
+fn host_reports_only_request_metadata_and_rejects_unknown_commands() {
+    let dir = support::private_runtime();
+    let socket = dir.path().join("host.sock");
+    let host = Path::new(HOST);
+    let _server = serve(host, &socket);
+
+    let status = api(&socket, &["server", "status"]);
+    assert_eq!(status["state"], "connected");
+    assert_eq!(status["host_name"], SECRET);
+    assert_eq!(status["host_version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(api(&socket, &["server", "check"])["state"], "connected");
+
+    let info = api(&socket, &["api", "request", r#"{"op":"server.info"}"#]);
+    let methods = api(&socket, &["api", "methods"]);
+    let before = api(&socket, &["api", "catalog"]);
+
+    assert_eq!(status["epoch"], before["epoch"]);
+    assert_eq!(before["protocol"], info["records"][0]["protocol"]);
+    assert_eq!(methods["protocol"], before["protocol"]);
+
+    for op in [
+        "block.event",
+        "server.info",
+        "server.logs",
+        "block.rename",
+        "server.wait",
+        "terminal.capture",
+        "terminal.resolve",
+    ] {
+        assert!(
+            methods["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(op))
+        );
+    }
+
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    frame::write_frame(
+        &mut stream,
+        COMMAND,
+        br#"{"op":"future","pane":"main","label":"new"}"#,
+    )
+    .unwrap();
+
+    let (kind, error) = frame::read_frame(&mut stream).unwrap();
+    assert_eq!(kind, b'e');
+    assert_eq!(
+        Rejection::decode(&error).unwrap().code,
+        ErrorCode::UnknownOperation
+    );
+
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    frame::write_frame(&mut stream, PROBE, &(WORKSPACE_PROTOCOL + 1).to_be_bytes()).unwrap();
+    let (kind, _) = frame::read_frame(&mut stream).unwrap();
+    assert_eq!(kind, PROBE);
+    support::expect_eof(&mut stream);
+    assert_eq!(before, api(&socket, &["api", "catalog"]));
+
+    run(
+        host,
+        &socket,
+        &["send", "--submit", "main", &format!("echo {SECRET}")],
+    );
+    support::wait_for("a command to reach the pane", || {
+        let capture = run(host, &socket, &["capture", "main"]);
+        String::from_utf8_lossy(&capture)
+            .lines()
+            .any(|line| line == SECRET)
+            .then_some(())
+    });
+
+    check_capture_diagnostics(host, &socket);
+
+    let failed = client(host, &socket, &["capture", SECRET])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+
+    let logs = api(&socket, &["server", "logs"]);
+    assert!(!logs.to_string().contains(SECRET));
+    let logs = logs.as_array().unwrap();
+    assert!(
+        logs.iter()
+            .any(|r| r["operation"] == "block.event" && r["success"] == true)
+    );
+    assert!(
+        logs.iter()
+            .any(|r| r["operation"] == "terminal.resolve" && r["success"] == false)
+    );
+
+    let report = api(&socket, &["server", "diagnose"]);
+    assert_eq!(report["state"], "connected");
+    assert!(
+        report["logs"]
+            .as_array()
+            .is_some_and(|logs| !logs.is_empty())
+    );
+    assert!(!report.to_string().contains(SECRET));
+    let trace = fs::read_to_string(dir.path().join("server.log")).unwrap();
+    assert!(
+        trace.contains("block.event") && trace.contains("terminal.capture"),
+        "{trace}"
+    );
+    assert!(trace.contains(info["records"][0]["epoch"].as_str().unwrap()));
+    assert!(!trace.contains(SECRET), "{trace}");
+}
+
+#[test]
 fn rename_receipts_follow_only_actual_changes() {
     let dir = support::private_runtime();
     let path = dir.path().join("host.sock");
