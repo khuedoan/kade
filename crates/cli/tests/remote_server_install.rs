@@ -1258,3 +1258,175 @@ fn check_saved_host(account: &Account, ticket: &str, label: &str) -> Result<()> 
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn named_upload_grants_require_publisher_consent() -> Result<()> {
+    for write_dir in [None, Some("/home/alice/incoming")] {
+        let account = Account::try_new()?;
+        let mut command = account.install()?;
+        command.args(["--label", "Studio", "--json"]);
+        if let Some(path) = write_dir {
+            command.args(["--write-dir", path]);
+        }
+        decline_pairing(&account, command, write_dir).await?;
+    }
+    Ok(())
+}
+
+async fn decline_pairing(
+    account: &Account,
+    command: Command,
+    write_dir: Option<&str>,
+) -> Result<()> {
+    let pty = native_pty_system().openpty(PtySize::default())?;
+    let tty = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(pty.master.tty_name().context("PTY name")?)?;
+    let mut writer = pty.master.take_writer()?;
+    let mut child = process::Command::from(command)
+        .stdin(tty)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut output = child.stderr.take().context("Kade stderr")?;
+
+    let prompt = read_prompt(&mut output).await?;
+    assert!(prompt.contains("Upload and verify"), "{prompt}");
+    writer.write_all(b"yes\n")?;
+    let prompt = read_prompt(&mut output).await?;
+    assert!(prompt.contains("Install and start"), "{prompt}");
+    writer.write_all(b"yes\n")?;
+    let scope = read_prompt(&mut output).await?;
+    assert!(
+        scope.contains("persistent access")
+            && scope.contains("current account")
+            && scope.contains("network addresses"),
+        "{scope}"
+    );
+    if let Some(path) = write_dir {
+        assert!(scope.contains(path), "{scope}");
+    }
+    assert!(
+        account.service_log().exists(),
+        "service setup precedes pairing"
+    );
+    writer.write_all(b"no\n")?;
+    child.stderr = Some(output);
+    let refused = child.wait_with_output().await?;
+    rejected(&refused, "Canceled");
+    let report = serde_json::from_slice::<Value>(&refused.stdout)?;
+    assert_eq!(report["status"], "refused", "the operator refused approval");
+    assert_eq!(
+        report["stage"], "enable_publisher",
+        "the approval applies to publisher setup"
+    );
+    assert_eq!(
+        report["code"], "canceled",
+        "the operator declined the prompt"
+    );
+    assert_eq!(
+        report["completed"],
+        json!(["read_executable", "upload_executable", "install_startup"]),
+        "startup remains installed after publisher approval is refused"
+    );
+    assert!(
+        report.get("saved_label").is_none(),
+        "no label after refusal"
+    );
+    assert!(
+        !fs::read_to_string(account.service_log())?.contains("\ninstall-stage\npublisher\n"),
+        "declining access must leave the publisher disabled"
+    );
+    assert!(
+        !account.root.path().join("bootstrap.log").exists(),
+        "no device grant after refusal"
+    );
+    let result = account.cli()?.args(["hosts", "--json"]).output()?;
+    succeeded(&result);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout)?,
+        json!([]),
+        "no label after refusal"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn asks_for_each_remote_step() -> Result<()> {
+    let account = Account::try_new()?;
+    decline_service_change(&account, account.install()?, false).await
+}
+
+#[tokio::test]
+async fn declining_the_replacement_leaves_ssh_unused() -> Result<()> {
+    let account = Account::try_new()?;
+    let mut command = account.install()?;
+    command.arg("--replace-binary").arg(&account.artifact);
+    decline_service_change(&account, command, true).await
+}
+
+async fn decline_service_change(account: &Account, command: Command, replace: bool) -> Result<()> {
+    let pty = native_pty_system().openpty(PtySize::default())?;
+    let tty = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(pty.master.tty_name().context("PTY name")?)?;
+    let mut writer = pty.master.take_writer()?;
+    let mut command = process::Command::from(command);
+    let mut child = command
+        .stdin(tty)
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut output = child.stderr.take().context("Kade stderr")?;
+
+    time::timeout(Duration::from_secs(10), async {
+        let first = read_prompt(&mut output).await?;
+        assert!(first.contains("Upload and verify"), "{first}");
+        assert!(
+            !account.root.path().join("ssh.log").exists(),
+            "SSH ran before confirmation"
+        );
+        writer.write_all(b"yes\n")?;
+
+        let second = read_prompt(&mut output).await?;
+        if replace {
+            assert!(
+                second.contains("Replace the matching installed executable"),
+                "{second}"
+            );
+            assert!(
+                !account.root.path().join("ssh.log").exists(),
+                "SSH ran before replacement confirmation"
+            );
+        } else {
+            assert!(second.contains("Install and start"), "{second}");
+            assert_eq!(
+                fs::read(account.binary())?,
+                fs::read(&account.artifact)?,
+                "upload did not complete before the second prompt"
+            );
+        }
+        writer.write_all(b"no\n")?;
+        assert!(
+            !child.wait().await?.success(),
+            "declined install reported success"
+        );
+        assert!(
+            !account.service_log().exists(),
+            "service setup ran after the operator declined"
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await?
+}
+
+async fn read_prompt(output: &mut ChildStderr) -> Result<String> {
+    let mut bytes = Vec::new();
+    while !bytes.ends_with(b"Continue? [y/N] ") {
+        bytes.push(output.read_u8().await?);
+    }
+    Ok(String::from_utf8(bytes)?)
+}
