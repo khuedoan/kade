@@ -237,3 +237,121 @@ impl Records {
         headline
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_text_checks_the_decoded_size_and_content() -> Result<()> {
+        for input in ["QUI", "QUI="] {
+            assert_eq!(decode(input, 2)?, "AB");
+            assert!(matches!(decode(input, 1), Err(ReportError::Limit)));
+        }
+        assert!(matches!(decode("AA", 1), Err(ReportError::Control)));
+        assert!(matches!(decode("/w==", 1), Err(ReportError::Text(_))));
+        assert!(matches!(decode("%%", 1), Err(ReportError::Encoding(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn reports_follow_priority_prompt_and_subtree_clear() -> Result<()> {
+        let mut status = Records::default();
+        status.report(b"state=done:app=editor")?;
+        status.report(b"state=blocked:id=job/test:progress=32:kind=question:msg=d2hhdD8")?;
+
+        let headline = status.headline();
+        assert_eq!(headline["app"], "editor");
+        assert_eq!(headline["msg"], "what?");
+
+        assert!(status.report(b"state=error:id=job/test:msg=AA==").is_err());
+        assert_eq!(status.headline()["state"], "blocked");
+
+        status.prompt();
+        assert_eq!(status.headline()["state"], "done");
+
+        status.report(b"state=working:id=job/test")?;
+        status.report(b"state=clear:id=job")?;
+        assert_eq!(status.0.len(), 1);
+
+        Ok(())
+    }
+
+    #[test]
+    fn headline_prefers_higher_priority_then_the_most_recent_report() -> Result<()> {
+        let order = ["idle", "done", "working", "error", "blocked"];
+        for (i, first) in order.iter().enumerate() {
+            for (j, second) in order.iter().enumerate() {
+                let mut records = Records::default();
+                records.report(format!("id=old:state={first}").as_bytes())?;
+                records.report(format!("id=new:state={second}").as_bytes())?;
+
+                let expected = if i > j { "old" } else { "new" };
+                assert_eq!(records.headline()["id"], expected, "{first} then {second}");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn update_moves_a_record_to_the_end_and_preserves_the_nearest_app() -> Result<()> {
+        let mut records = Records::default();
+        records.report(b"state=idle:app=shell")?;
+        records.report(b"id=job:state=done:app=compiler")?;
+        records.report(b"id=job/task:state=working")?;
+        records.report(b"id=other:state=working")?;
+        assert_eq!(records.headline()["id"], "other");
+
+        records.report(b"id=job/task:state=working:progress=010")?;
+        let headline = records.headline();
+        assert_eq!(headline["id"], "job/task");
+        assert_eq!(headline["app"], "compiler");
+        assert_eq!(headline["progress"], 10);
+
+        assert!(records.report(b"id=job:state=clear:msg=AA==").is_err());
+        records.report(b"id=job/task:state=unknown")?;
+        assert_eq!(records.headline(), headline);
+
+        records.report(b"id=job:state=clear")?;
+        assert_eq!(records.headline()["app"], "shell");
+
+        records.report(b"state=clear")?;
+        assert!(records.headline().is_empty());
+
+        Ok(())
+    }
+
+    #[test]
+    fn progress_must_be_a_short_unsigned_percentage_for_an_active_task() -> Result<()> {
+        let mut records = Records::default();
+
+        for invalid in ["", "101", "+1", "-1", "0001", "1.0"] {
+            records.report(format!("state=working:progress={invalid}").as_bytes())?;
+            assert!(!records.headline().contains_key("progress"), "{invalid}");
+        }
+
+        records.report(b"state=blocked:progress=100")?;
+        assert_eq!(records.headline()["progress"], 100);
+
+        records.report(b"state=done:progress=100")?;
+        assert!(!records.headline().contains_key("progress"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_record_evicts_the_oldest_even_if_it_has_higher_priority() -> Result<()> {
+        let mut records = Records::default();
+        records.report(b"id=first:state=error")?;
+        for i in 1..256 {
+            records.report(format!("id=job{i}:state=idle").as_bytes())?;
+        }
+        assert_eq!(records.headline()["id"], "first");
+
+        records.report(b"id=last:state=idle")?;
+        assert_eq!(records.headline()["id"], "last");
+
+        Ok(())
+    }
+}
