@@ -2,6 +2,8 @@
 
 #![cfg(test)]
 
+mod catalog;
+
 use anyhow::{Context as _, Result, ensure};
 use iroh::endpoint::Connection;
 use kade_transport::iroh::address;
