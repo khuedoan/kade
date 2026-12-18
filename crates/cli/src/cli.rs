@@ -1,0 +1,66 @@
+//! Commands for the workspace socket.
+
+mod destination;
+mod targets;
+
+use crate::api::print_api;
+use anyhow::{Context as _, Result};
+use clap::Subcommand;
+use kade_server::StartMode;
+use rustix::process;
+use std::env;
+use std::path::PathBuf;
+
+pub(super) fn socket_path() -> Result<PathBuf> {
+    if let Some(socket) = env::var_os("KADE_SOCKET").filter(|path| !path.is_empty()) {
+        return Ok(PathBuf::from(socket));
+    }
+
+    let directory =
+        kade_paths::workspace_dir().context("Cannot find the private workspace directory")?;
+    kade_paths::private_directory(&directory)?;
+    Ok(directory.join("tty.sock"))
+}
+
+pub(super) use destination::{Destination, PeerLookup, Selector, require_local};
+pub(crate) use targets::TargetError;
+
+#[derive(Subcommand)]
+pub(super) enum Command {
+    /// Start the workspace server.
+    Host {
+        /// Start the first shell without a session or window.
+        #[arg(long)]
+        bare: bool,
+        /// Start a new OS session without a controlling terminal.
+        #[arg(long)]
+        detach: bool,
+        #[arg(long, hide = true, conflicts_with_all = ["bare", "detach"])]
+        desktop: bool,
+    },
+}
+
+impl Command {
+    pub(super) fn run(self, server: Option<Selector>) -> Result<()> {
+        match self {
+            Self::Host {
+                bare,
+                detach,
+                desktop,
+            } => {
+                require_local(Selector::selected(server)?.as_ref(), "host")?;
+                if detach || desktop {
+                    process::setsid().context("Cannot detach the workspace server")?;
+                }
+                let mode = if desktop {
+                    StartMode::Desktop
+                } else if bare {
+                    StartMode::Bare
+                } else {
+                    StartMode::Session
+                };
+                Ok(kade_server::serve(&socket_path()?, mode)?)
+            }
+        }
+    }
+}
