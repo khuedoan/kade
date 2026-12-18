@@ -1,3 +1,4 @@
+mod admission;
 mod rig;
 
 use super::{ATTACHMENT_LIMIT, OUTPUT_QUEUE, Output, Request};
