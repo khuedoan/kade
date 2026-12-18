@@ -89,6 +89,9 @@ pub(super) enum WorkspaceCommand {
     /// Manage named sessions.
     #[command(subcommand)]
     Session(edit::Session),
+    /// Create and arrange windows and their blocks.
+    #[command(subcommand)]
+    Window(edit::Window),
     /// Run a job and print its terminal handle.
     Run(launch::Run),
 }
@@ -130,6 +133,7 @@ impl WorkspaceCommand {
             Self::Desktop(action) => action.run(destination),
             Self::Focus(action) => action.run(destination),
             Self::Session(action) => action.run(destination),
+            Self::Window(action) => action.run(destination),
             Self::Run(job) => job.start(destination),
             Self::Automation(action) => stream::request(destination, &action.command(destination)?),
         }

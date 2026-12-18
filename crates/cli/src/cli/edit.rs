@@ -137,3 +137,287 @@ impl Session {
 fn initial_window(value: &str) -> Result<InitialWindow, serde_json::Error> {
     serde_json::from_str(value)
 }
+
+#[derive(Subcommand)]
+pub(crate) enum Window {
+    /// List all windows or the windows in a session.
+    List {
+        #[arg(long)]
+        session: Option<String>,
+        #[command(flatten)]
+        format: list::Format,
+    },
+    /// Show a window and its blocks. The default is the current window.
+    Inspect {
+        window: Option<String>,
+        #[arg(short, long)]
+        session: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a window with a shell, command or split layout.
+    New(Box<NewWindow>),
+    /// Split the current block or a specific block.
+    Split(launch::Split),
+    /// Select a window without changing its focused block or zoom.
+    Focus { id: String },
+    /// Set the title.
+    Rename { id: String, name: String },
+    /// Close one or more windows as a group.
+    Close {
+        #[arg(required = true, value_name = "WINDOW")]
+        ids: Vec<String>,
+    },
+    /// Reopen a closed window.
+    Undo { id: WindowId },
+    /// Assign windows to a session or use --none to remove the assignment.
+    Session {
+        #[arg(long)]
+        none: bool,
+        #[arg(required = true, value_name = "SESSION_OR_WINDOW")]
+        targets: Vec<String>,
+    },
+    /// Move windows before a window in a selected session or to the end.
+    Move {
+        #[arg(required = true, value_name = "WINDOW")]
+        ids: Vec<String>,
+        #[arg(long, value_name = "WINDOW")]
+        before: Option<String>,
+    },
+    /// Give each side of each split equal space.
+    Balance { id: String },
+    /// Adjust the size of a block by a signed number of percentage points.
+    Resize {
+        id: String,
+        block: String,
+        #[arg(allow_negative_numbers = true)]
+        amount: i8,
+    },
+    /// Set the divider between two blocks.
+    ResizeDivider {
+        id: String,
+        first: String,
+        second: String,
+        #[arg(value_parser = divider_percent)]
+        percent: SplitRatio,
+    },
+}
+
+impl Window {
+    pub(super) fn run(self, destination: &Destination) -> Result<()> {
+        let mut names = Targets::new(destination);
+        let command = match self {
+            Self::Inspect {
+                window,
+                session,
+                json,
+            } => {
+                return super::inspect::window(
+                    destination,
+                    window.as_deref(),
+                    session.as_deref(),
+                    json,
+                );
+            }
+            Self::List { session, format } => {
+                return list::windows(destination, session.as_deref(), format);
+            }
+            Self::New(window) => return window.run(destination),
+            Self::Split(split) => return split.run(destination),
+            Self::Focus { id } => ApiRequest::Window(WindowRequest::Focus {
+                window: names.window(&id)?,
+            }),
+            Self::Rename { id, name } => ApiRequest::Window(WindowRequest::Rename {
+                id: names.window(&id)?,
+                name: (!name.is_empty()).then_some(name),
+            }),
+            Self::Close { ids } => {
+                let command = ApiRequest::Window(WindowRequest::Close {
+                    guard: WindowCloseGuard::Selection,
+                    selection: names.windows(ids)?,
+                    client: None,
+                    close: close_id(),
+                    at: names.snapshot()?.catalog.version,
+                });
+                destination.request(&command)?.closed()?;
+                return Ok(());
+            }
+            Self::Undo { id } => return destination.undo(UndoSelector::Window(id)),
+            Self::Session { none, targets } => {
+                let mut targets = targets.into_iter();
+                let session = if none {
+                    None
+                } else {
+                    targets
+                        .next()
+                        .map(|name| names.session(&name))
+                        .transpose()?
+                };
+                ensure!(targets.len() > 0, "Specify at least one window");
+                let ids = names.windows(targets)?;
+                ApiRequest::Window(WindowRequest::Transfer {
+                    selection: ids,
+                    session,
+                })
+            }
+            Self::Move { ids, before } => {
+                let selection = names.windows(ids)?;
+                let before = before
+                    .as_deref()
+                    .map(|id| names.move_anchor(&selection, id))
+                    .transpose()?;
+                ApiRequest::Window(WindowRequest::Move { selection, before })
+            }
+            Self::Balance { id } => ApiRequest::Window(WindowRequest::Resize {
+                id: names.window(&id)?,
+                resize: SplitResize::Balance,
+            }),
+            Self::Resize { id, block, amount } => ApiRequest::Window(WindowRequest::Resize {
+                id: names.window(&id)?,
+                resize: SplitResize::Pane {
+                    pane: names.terminal(&block)?,
+                    amount,
+                },
+            }),
+            Self::ResizeDivider {
+                id,
+                first,
+                second,
+                percent,
+            } => ApiRequest::Window(WindowRequest::Resize {
+                id: names.window(&id)?,
+                resize: SplitResize::Divider {
+                    first: names.terminal(&first)?,
+                    second: names.terminal(&second)?,
+                    ratio: percent,
+                },
+            }),
+        };
+        stream::request(destination, &command)
+    }
+}
+
+#[derive(clap::Args)]
+pub(crate) struct NewWindow {
+    #[command(flatten)]
+    session: launch::Session,
+    #[command(flatten)]
+    shell: launch::Shell,
+    #[command(flatten)]
+    layout: launch::LayoutLaunch,
+    /// Name the new window.
+    #[arg(long, requires = "layout")]
+    name: Option<String>,
+    /// Use this window ID for the layout.
+    #[arg(long, requires = "layout")]
+    id: Option<WindowId>,
+}
+
+impl NewWindow {
+    fn run(self, destination: &Destination) -> Result<()> {
+        let Some((request_id, layout)) = self.layout.resolve(destination)? else {
+            return self.shell.new_window(destination, self.session);
+        };
+        let mut targets = Targets::new(destination);
+        let block = destination.current_block()?;
+        let session = self.session.resolve(&mut targets, block)?;
+        let inherit_from = block.map(|block| targets.process(block)).transpose()?;
+        let request = ApiRequest::Window(WindowRequest::Build {
+            request_id,
+            session,
+            inherit_from,
+            window: InitialWindow::Layout {
+                id: self.id,
+                name: self.name,
+                layout,
+            },
+        });
+        let receipt = destination.request(&request)?.built_window()?;
+        super::print_api(&receipt)
+    }
+}
+
+fn divider_percent(value: &str) -> Result<SplitRatio, &'static str> {
+    let percent = value.parse().map_err(|_| "Expected a whole percentage")?;
+    SplitRatio::from_percent(percent)
+}
+
+#[derive(clap::Args)]
+pub(crate) struct Placement {
+    /// Destination window in the block's session.
+    to: String,
+    direction: MoveDirection,
+    /// Split this block. The default is the first other block in the destination.
+    #[arg(long, visible_alias = "after", value_name = "BLOCK")]
+    anchor: Option<String>,
+    /// Split beside the smallest group that contains the anchor and this block.
+    #[arg(long, value_name = "BLOCK", requires = "anchor")]
+    group_with: Option<String>,
+    /// Give the moved block 1 to 99 percent of the split. Omit to use the host split policy.
+    #[arg(long, visible_alias = "ratio")]
+    percent: Option<PanePercent>,
+    /// Reuse this ID when retrying the same move after a lost reply.
+    #[arg(long)]
+    request_id: Option<RequestId>,
+}
+
+impl Placement {
+    fn resolve(
+        self,
+        names: &mut Targets<'_>,
+        pane: ProcessRef,
+        from: MoveSource,
+        focus: MoveFocus,
+    ) -> Result<ApiRequest> {
+        let anchor = match self.anchor {
+            Some(id) => {
+                let first = names.terminal(&id)?;
+                Some(names.split_anchor(first, self.group_with.as_deref())?)
+            }
+            None => None,
+        };
+        let destination = self
+            .direction
+            .split(names.window(&self.to)?, anchor, self.percent);
+        Ok(ApiRequest::Block(BlockRequest::Move {
+            request_id: self.request_id.unwrap_or_else(request_id),
+            pane,
+            from,
+            focus,
+            to: MoveDestination::Split(destination),
+        }))
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum MoveDirection {
+    Right,
+    Left,
+    Up,
+    Down,
+}
+
+impl MoveDirection {
+    fn split(
+        self,
+        id: WindowId,
+        anchor: Option<SplitAnchor<ProcessRef>>,
+        percent: Option<PanePercent>,
+    ) -> MoveSplit {
+        let (axis, side) = match self {
+            Self::Left => (SplitAxis::Horizontal, SplitSide::Before),
+            Self::Right => (SplitAxis::Horizontal, SplitSide::After),
+            Self::Up => (SplitAxis::Vertical, SplitSide::Before),
+            Self::Down => (SplitAxis::Vertical, SplitSide::After),
+        };
+        let mut split = MoveSplit {
+            id,
+            anchor,
+            axis,
+            side,
+            ratio: None,
+        };
+        split.ratio = percent.map(|percent| percent.first_child(split.placement()));
+        split
+    }
+}
