@@ -1,0 +1,278 @@
+use super::{BuildTarget, Caller, Error, InitialWindow, SessionId, Sessions, WindowId, fresh_id};
+use crate::admission::Admission;
+use crate::persistence::Store;
+use crate::session::launch::Launch;
+use kade_config::Config;
+use kade_protocol::api::block::{LaunchOptions, PaneSplit, PaneTarget};
+use kade_protocol::api::session::{InitialLayout, InitialPane, SessionView};
+use kade_protocol::api::window::{SplitAxis, SplitDirection, SplitRatio};
+use kade_protocol::{ProcessRef, RequestId};
+use kade_session::SessionScope;
+use rusqlite::Connection;
+use rustix::process::{Pid, test_kill_process};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use std::{iter, thread};
+
+const DEADLINE: Duration = Duration::from_secs(5);
+
+fn window(id: WindowId) -> InitialWindow {
+    InitialWindow::Terminal {
+        id: Some(id),
+        name: None,
+        cwd: None,
+        argv: None,
+        options: LaunchOptions::default(),
+    }
+}
+
+fn split(id: WindowId, second: InitialPane) -> InitialWindow {
+    InitialWindow::Layout {
+        id: Some(id),
+        name: None,
+        layout: two_panes(second),
+    }
+}
+
+fn two_panes(second: InitialPane) -> InitialLayout {
+    InitialLayout::Split {
+        axis: SplitAxis::Horizontal,
+        ratio: SplitRatio::HALF,
+        first: Box::new(InitialLayout::Pane(InitialPane::default())),
+        second: Box::new(InitialLayout::Pane(second)),
+    }
+}
+
+fn layout_split(tab: WindowId, anchor: ProcessRef) -> BuildTarget {
+    BuildTarget::Split {
+        target: PaneSplit {
+            id: tab,
+            pane: "added-layout".into(),
+            anchor: anchor.into(),
+            direction: SplitDirection::Right,
+            percent: None,
+            bounds: None,
+        },
+        layout: two_panes(InitialPane::default()),
+    }
+}
+
+const fn build(scope: SessionScope, window: InitialWindow) -> BuildTarget {
+    BuildTarget::New {
+        scope,
+        window,
+        inherit_from: None,
+    }
+}
+
+#[test]
+fn pending_creation_reserves_the_session_and_both_windows_and_terminals() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = Config::default();
+    config.workspace.max_sessions = kade_config::SessionLimit::new(2).unwrap();
+    config.workspace.max_tabs = kade_config::HostTabLimit::new(2).unwrap();
+    config.workspace.max_terminals = kade_config::TerminalLimit::new(3).unwrap();
+    let host = Sessions::for_test(root.path(), config, None);
+    let existing = host
+        .create_session(Caller::Local, SessionId(fresh_id()), None, Vec::new())
+        .unwrap();
+    assert_eq!(existing.initial_windows, []);
+    assert!(matches!(
+        host.create_session(Caller::Device([1; 32]), existing.id, None, Vec::new()),
+        Err(Error::Conflict("Session ID is reserved"))
+    ));
+    let id = SessionId(fresh_id());
+    let first = WindowId(fresh_id());
+    let second = WindowId(fresh_id());
+    let windows = || vec![split(first, InitialPane::default()), window(second)];
+    let (entered, starting) = flume::bounded(1);
+    let (release, resume) = flume::bounded(1);
+
+    let overflow = vec![
+        split(first, InitialPane::default()),
+        split(second, InitialPane::default()),
+    ];
+    let result = host.acquire_session(Caller::Local, id, None, overflow, |_, _| {
+        panic!("capacity must be checked before starting a pane")
+    });
+    assert!(matches!(result, Err(Error::Limit("Workspace terminal"))));
+
+    thread::scope(|scope| {
+        let original = scope.spawn(|| {
+            let mut acquired = 0;
+            host.acquire_session(Caller::Local, id, None, windows(), |pane, scope| {
+                acquired += 1;
+                if acquired == 2 {
+                    entered.send(()).unwrap();
+                    resume.recv_timeout(DEADLINE).unwrap();
+                }
+                host.start_pane(pane, scope, None)
+            })
+        });
+        starting.recv_timeout(DEADLINE).unwrap();
+
+        let retry = scope.spawn(|| host.create_session(Caller::Local, id, None, windows()));
+        assert!(matches!(
+            host.create_session(Caller::Local, id, None, vec![window(first)]),
+            Err(Error::Conflict(
+                "Session ID was used with different arguments"
+            ))
+        ));
+        assert!(matches!(
+            host.create_session(Caller::Device([1; 32]), id, None, windows()),
+            Err(Error::Conflict("Session ID is reserved"))
+        ));
+        assert!(matches!(
+            host.create_session(Caller::Local, id, None, Vec::new()),
+            Err(Error::Conflict(
+                "Session ID was used with different arguments"
+            ))
+        ));
+        assert!(matches!(
+            host.create_session(Caller::Local, SessionId(fresh_id()), None, Vec::new()),
+            Err(Error::Limit("Session"))
+        ));
+
+        check_competing_launches(&host, existing.id, second);
+        assert!(matches!(
+            host.inspect_session(id, &Admission::Local),
+            Err(Error::Missing(_))
+        ));
+        assert_eq!(host.status(&Admission::Local).terminals, 0);
+        host.rename_session(existing.id, "Available".into())
+            .unwrap();
+        let before = host.status(&Admission::Local).version;
+
+        release.send(()).unwrap();
+        let receipt = original.join().unwrap().unwrap();
+        assert_eq!(retry.join().unwrap().unwrap(), receipt);
+        assert!(matches!(
+            host.create_session(Caller::Device([1; 32]), id, None, windows()),
+            Err(Error::Conflict("Session ID is reserved"))
+        ));
+        assert_eq!(receipt.version.revision, before.revision + 1);
+        assert_eq!(host.status(&Admission::Local).version, receipt.version);
+        assert_eq!(host.status(&Admission::Local).terminals, 3);
+        assert_eq!(receipt.initial_windows[0].terminals().count(), 2);
+        assert_eq!(
+            host.inspect_session(id, &Admission::Local).unwrap().windows,
+            [first, second]
+        );
+    });
+    host.delete_session(existing.id).unwrap();
+    let empty = host
+        .create_session(Caller::Local, SessionId(fresh_id()), None, Vec::new())
+        .unwrap();
+    assert_eq!(empty.initial_windows, []);
+    assert_eq!(host.status(&Admission::Local).terminals, 3);
+    host.shutdown(false);
+}
+
+fn check_competing_launches(host: &Arc<Sessions>, session: SessionId, claimed: WindowId) {
+    let request = || Launch {
+        caller: Caller::Local,
+        id: RequestId(fresh_id()),
+        cwd: None,
+        argv: None,
+        options: LaunchOptions::default(),
+    };
+    for (window, message) in [
+        (claimed, "Window ID is already in use"),
+        (WindowId(fresh_id()), "Host tab"),
+    ] {
+        let result = host.launch_pane(
+            PaneTarget::NewWindow {
+                id: window,
+                session: Some(session),
+                inherit_from: None,
+            },
+            request(),
+            None,
+        );
+        assert!(
+            matches!(result, Err(Error::Conflict(msg) | Error::Limit(msg)) if msg == message),
+            "window {window} must fail with {message}: {result:?}"
+        );
+    }
+    assert!(
+        matches!(
+            host.run_program(Some(session), request()),
+            Err(Error::Limit("Workspace terminal"))
+        ),
+        "the pending panes must reserve all terminal slots"
+    );
+}
+
+#[test]
+fn failed_acquisition_and_save_stop_every_acquired_process() {
+    let root = tempfile::tempdir().unwrap();
+    let database = root.path().join("resume.sqlite3");
+    let store = Store::for_test(Connection::open(&database).unwrap(), root.path()).unwrap();
+    let db = Connection::open(database).unwrap();
+    let host = Sessions::for_test(root.path(), Config::default(), Some(store));
+    let id = SessionId(fresh_id());
+    let first = WindowId(fresh_id());
+    let mut invalid = InitialPane::default();
+    invalid
+        .options
+        .env
+        .insert("KADE_SOCKET".into(), "reserved".into());
+    let bad = InitialPane {
+        argv: Some(
+            vec![root.path().join("missing-program").to_str().unwrap().into()]
+                .try_into()
+                .expect("valid command for a missing executable"),
+        ),
+        ..InitialPane::default()
+    };
+    let before = host.status(&Admission::Local).version;
+
+    db.execute_batch(
+        "CREATE TRIGGER reject_create BEFORE INSERT ON workspaces
+         BEGIN SELECT RAISE(ABORT, 'cannot save atomic session'); END;",
+    )
+    .unwrap();
+    for (windows, acquired) in [
+        (Vec::new(), 0),
+        (vec![split(first, invalid)], 0),
+        (vec![split(first, bad)], 1),
+        (vec![split(first, InitialPane::default())], 2),
+    ] {
+        let mut pids = Vec::new();
+        let result = host.acquire_session(Caller::Local, id, None, windows, |pane, scope| {
+            let pending = host.start_pane(pane, scope, None)?;
+            let pid = Pid::from_raw(i32::try_from(pending.process().pid).unwrap()).unwrap();
+            test_kill_process(pid).unwrap();
+            pids.push(pid);
+            Ok(pending)
+        });
+        result.unwrap_err();
+        assert_eq!(pids.len(), acquired);
+        assert_eq!(host.status(&Admission::Local).version, before);
+        assert_eq!(host.list_sessions(true), Vec::<SessionView>::new());
+        assert_eq!(host.status(&Admission::Local).terminals, 0);
+        wait_for_exit(&pids);
+    }
+    db.execute_batch("DROP TRIGGER reject_create").unwrap();
+    let receipt = host
+        .create_session(
+            Caller::Local,
+            id,
+            None,
+            vec![split(first, InitialPane::default())],
+        )
+        .unwrap();
+    assert_eq!(receipt.version.revision, before.revision + 1);
+    host.shutdown(false);
+}
+
+fn wait_for_exit(pids: &[Pid]) {
+    let start = Instant::now();
+    while pids.iter().any(|&pid| test_kill_process(pid).is_ok()) {
+        assert!(
+            start.elapsed() < DEADLINE,
+            "unpublished processes still exist: {pids:?}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}

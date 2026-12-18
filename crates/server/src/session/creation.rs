@@ -549,3 +549,6 @@ impl LayoutPlan<PendingPane> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
