@@ -2,6 +2,7 @@
 
 mod destination;
 mod inspect;
+mod list;
 mod stream;
 mod targets;
 
@@ -57,6 +58,9 @@ pub(super) enum WorkspaceCommand {
         #[arg(long)]
         json: bool,
     },
+    /// List named sessions on the selected host.
+    #[command(visible_alias = "ls")]
+    List(list::Format),
     /// List the terminals on the host.
     Terminals,
     /// Watch programs running on the host.
@@ -94,6 +98,7 @@ impl WorkspaceCommand {
     fn on(self, destination: &Destination) -> Result<()> {
         match self {
             Self::Whoami { json } => inspect::whoami(destination, json),
+            Self::List(format) => list::sessions(destination, format),
             Self::Terminals => stream::list_terminals(destination),
             Self::Activity(Activity::Watch) => stream::activity(destination),
         }
