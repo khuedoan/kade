@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod catalog;
+mod copy;
 mod endpoints;
 mod remote_cli;
 mod reverse;
