@@ -318,3 +318,201 @@ fn lean_session_traces() {
         }
     }
 }
+
+#[test]
+fn interrupted_snapshot_restarts_and_partial_replay_resumes_once() {
+    use kade_protocol::terminal::{Decoder, Event, FocusMode, RESUMED};
+    use kade_terminal::Emulator;
+
+    let mut host = Host::new(1);
+    let mut decoder = Decoder::default();
+    let mut screen = Emulator::try_new().unwrap();
+
+    host.step(Request::Output(Output::Display(b"one".as_slice().into())));
+    let mut first = host.attach(AttachMode::Watch);
+    let cut = first.initial.len() - 1;
+    for event in first.receive(&mut decoder, cut) {
+        screen.apply(event).unwrap();
+    }
+
+    assert!(decoder.position().is_none());
+    assert_eq!(
+        rig::reconnect(&decoder),
+        super::ViewStart::Screen {
+            mode: FocusMode::Watch,
+            position: None
+        }
+    );
+    host.step(Request::Detach(first.id));
+
+    let mut fresh = host.reconnect(&decoder);
+    for event in fresh.receive(&mut decoder, usize::MAX) {
+        screen.apply(event).unwrap();
+    }
+    host.step(Request::Detach(fresh.id));
+
+    let cursor = decoder.position().unwrap();
+    assert_eq!(
+        rig::reconnect(&decoder),
+        super::ViewStart::Screen {
+            mode: FocusMode::Watch,
+            position: Some(cursor)
+        }
+    );
+
+    host.step(Request::Output(Output::Display(b"two".as_slice().into())));
+    host.step(Request::Output(Output::Display(b"three".as_slice().into())));
+    let mut replay = host.reconnect(&decoder);
+    let mut wire = replay.initial.as_slice();
+    assert_eq!(frame::read_frame(&mut wire).unwrap().0, RESUMED);
+    assert_eq!(frame::read_frame(&mut wire).unwrap().1, b"two");
+
+    let cut = replay.initial.len() - wire.len() + HEADER_LEN + 1;
+    for event in replay.receive(&mut decoder, cut) {
+        screen.apply(event).unwrap();
+    }
+
+    assert_eq!(
+        decoder.position().unwrap().0.revision(),
+        cursor.0.revision() + 1
+    );
+    host.step(Request::Detach(replay.id));
+
+    let mut last = host.reconnect(&decoder);
+    for event in last.receive(&mut decoder, usize::MAX) {
+        screen.apply(event).unwrap();
+    }
+
+    assert_eq!(screen.screen().unwrap().grid_text().trim(), "onetwothree");
+
+    host.step(Request::Detach(last.id));
+
+    for _ in 0..257 {
+        host.step(Request::Output(Output::Display(b"x".as_slice().into())));
+    }
+
+    let mut expired = host.reconnect(&decoder);
+    let events = expired.receive(&mut decoder, usize::MAX);
+    assert!(matches!(events.first(), Some(Event::Reset)));
+
+    for event in events {
+        screen.apply(event).unwrap();
+    }
+
+    assert_eq!(
+        screen.screen().unwrap().grid_text().replace('\n', ""),
+        format!("onetwothree{}", "x".repeat(257))
+    );
+}
+
+#[test]
+fn a_size_owner_cannot_type_and_a_departed_waiter_cannot_inherit_the_grid() {
+    let mut host = Host::new(1);
+    let keyboard = host.attach(AttachMode::Watch);
+    let display = host.attach(AttachMode::Watch);
+    let waiter = host.attach(AttachMode::Watch);
+    for id in [keyboard.id, display.id, waiter.id] {
+        host.send(id, Input::SnapshotApplied);
+    }
+    host.send(keyboard.id, Input::ClaimControl(Claim::Take, [1; 16]));
+    host.send(
+        keyboard.id,
+        Input::Fit(GridSize::INITIAL.try_into().unwrap()),
+    );
+    let wide = GridSize {
+        columns: 120,
+        rows: 30,
+    };
+    host.send(display.id, Input::Resize(wide.try_into().unwrap()));
+    host.send(display.id, Input::ClaimSize(Claim::Take));
+    host.send(waiter.id, Input::ClaimSize(Claim::Request));
+    host.send(display.id, Input::UserBytes(b"forbidden".to_vec()));
+    host.assert_no_write();
+    assert_eq!(GridSize::from(host.pane.block.grid), wide);
+    host.step(Request::Detach(waiter.id));
+    host.step(Request::Detach(display.id));
+    assert_eq!(GridSize::from(host.pane.block.grid), GridSize::INITIAL);
+    assert_eq!(host.pane.sizing.holder(), Some(keyboard.id));
+    assert_eq!(host.pane.sizing.entries().len(), 1);
+}
+
+#[test]
+fn an_unfocused_split_can_fit_an_unowned_pty_without_taking_input() {
+    let narrow = GridSize {
+        columns: 58,
+        rows: 46,
+    };
+    let expanded = GridSize {
+        columns: 82,
+        rows: 46,
+    };
+    let other_grid = GridSize {
+        columns: 96,
+        rows: 32,
+    };
+
+    let mut host = Host::new(1);
+    let left = host.attach(AttachMode::Watch);
+    host.send(left.id, Input::Fit(narrow.try_into().unwrap()));
+    assert_eq!(GridSize::from(host.pane.block.grid), GridSize::INITIAL);
+
+    host.send(left.id, Input::SnapshotApplied);
+    assert_eq!(GridSize::from(host.pane.block.grid), narrow);
+
+    host.send(left.id, Input::Fit(expanded.try_into().unwrap()));
+    assert_eq!(GridSize::from(host.pane.block.grid), expanded);
+    assert_eq!(host.status().controller, None);
+
+    host.send(left.id, Input::Bytes(b"ignored".to_vec()));
+    host.assert_no_write();
+
+    let other = host.attach(AttachMode::Watch);
+    host.send(other.id, Input::SnapshotApplied);
+    host.send(other.id, Input::Fit(other_grid.try_into().unwrap()));
+    assert_eq!(GridSize::from(host.pane.block.grid), expanded);
+
+    host.step(Request::Detach(left.id));
+    assert_eq!(GridSize::from(host.pane.block.grid), other_grid);
+    assert_eq!(host.status().controller, None);
+}
+
+#[test]
+fn an_unowned_pty_keeps_the_first_ready_grid_until_that_view_leaves_or_releases() {
+    let late_grid = GridSize {
+        columns: 96,
+        rows: 32,
+    };
+    let ready_grid = GridSize {
+        columns: 82,
+        rows: 46,
+    };
+
+    let mut host = Host::new(1);
+    let late = host.attach(AttachMode::Watch);
+    let ready = host.attach(AttachMode::Watch);
+
+    host.send(late.id, Input::Fit(late_grid.try_into().unwrap()));
+    host.send(ready.id, Input::SnapshotApplied);
+    host.send(ready.id, Input::Fit(ready_grid.try_into().unwrap()));
+    assert_eq!(GridSize::from(host.pane.block.grid), ready_grid);
+
+    host.send(late.id, Input::SnapshotApplied);
+    assert_eq!(GridSize::from(host.pane.block.grid), ready_grid);
+
+    host.send(ready.id, Input::ClaimControl(Claim::Release, [1; 16]));
+    assert_eq!(GridSize::from(host.pane.block.grid), late_grid);
+
+    host.send(
+        ready.id,
+        Input::Fit(
+            GridSize {
+                columns: 84,
+                rows: 48,
+            }
+            .try_into()
+            .unwrap(),
+        ),
+    );
+    assert_eq!(GridSize::from(host.pane.block.grid), late_grid);
+    assert_eq!(host.status().controller, None);
+}
