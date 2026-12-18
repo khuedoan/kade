@@ -1,5 +1,7 @@
 mod login;
 pub(crate) use login::LoginEnvironment;
+mod startup;
+pub(crate) use startup::Startup;
 
 use crate::terminfo;
 use portable_pty::CommandBuilder;
