@@ -190,6 +190,190 @@ async fn remote_workspace_commands_use_one_selected_host() -> Result<()> {
     .await?
 }
 
+#[tokio::test]
+async fn creating_a_split_session_uses_the_granted_device() -> Result<()> {
+    time::timeout(Duration::from_secs(30), async {
+        let rig = Workspaces::start().await?;
+        let id = session_id().to_string();
+        let layout =
+            r#"{"layout":{"split":{"axis":"x","ratio":0.5,"first":{"pane":{}},"second":{"pane":{}}}}}"#;
+        let command = ["session", "new", "Remote split", "--id", &id, "--window", layout];
+        let remote = ["-S", &rig.ticket].into_iter().chain(command).collect::<Vec<_>>();
+        let before = call(&rig.build, &["api", "catalog"]).await?;
+        let denied = cli(&rig.desk, &remote)
+            .env("KADE_IDENTITY_FILE", rig.desk.join("ungranted.key"))
+            .output()
+            .await?;
+        assert!(!denied.status.success(), "{denied:?}");
+        assert!(denied.stdout.is_empty(), "{denied:?}");
+        assert_eq!(call(&rig.build, &["api", "catalog"]).await?, before);
+
+        let created = call(&rig.desk, &remote).await?;
+        let receipt = parse(&created)?;
+        assert_eq!(receipt["id"], id);
+        assert_eq!(
+            receipt["initial_windows"][0]["additional_terminals"]
+                .as_array()
+                .context("additional terminals")?
+                .len(),
+            1
+        );
+        let catalog = call(&rig.build, &["api", "catalog"]).await?;
+        assert_eq!(call(&rig.desk, &remote).await?, created);
+        let other_caller = cli(&rig.build, &command).output().await?;
+        assert!(!other_caller.status.success(), "{other_caller:?}");
+        assert_eq!(call(&rig.build, &["api", "catalog"]).await?, catalog);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn positional_commands_do_not_reach_the_published_workspace() -> Result<()> {
+    use iroh::endpoint::presets;
+    use iroh::{Endpoint, RelayMode};
+    use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
+    use kade_protocol::api::framing::{CHECKED_COMMAND, COMMAND};
+    use kade_protocol::terminal::TERMINAL_SERVICE;
+    use kade_protocol::{ErrorCode, Rejection, frame};
+    use kade_transport::iroh::Connection;
+    use kade_transport::iroh::service::{Protocol, open_service};
+
+    time::timeout(Duration::from_secs(20), async {
+        let root = private_runtime()?;
+        let root = root.path();
+        let _host = host(root).await?;
+        let before = call(root, &["api", "catalog"]).await?;
+        let epoch = parse(&before)?["epoch"].clone();
+        let endpoint = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await?;
+        let (_publisher, ticket) = publish(root, &endpoint.id().to_string()).await?;
+        let connection = Connection::try_from(
+            endpoint
+                .connect(address::parse_ticket(&ticket)?, Protocol::Workspace.alpn())
+                .await?,
+        )?;
+
+        let command = json!(["session.create", session_id(), "PRIVATE", []]);
+        let checked = json!({
+            "protocol": WORKSPACE_PROTOCOL, "epoch": epoch, "command": command
+        });
+        for (tag, payload) in [(COMMAND, command), (CHECKED_COMMAND, checked)] {
+            let mut wire = vec![TERMINAL_SERVICE];
+            frame::write_frame(&mut wire, tag, &serde_json::to_vec(&payload)?)?;
+            let (mut send, mut recv) = open_service(&connection, &wire).await?;
+            send.finish()?;
+            let data = recv.read_bounded(frame::FRAME_LIMIT).await?;
+            let mut data = data.as_slice();
+            let (tag, body) = frame::read_frame(&mut data)?;
+            assert_eq!(tag, b'e');
+            let rejection = Rejection::decode(&body)?;
+            assert_eq!(rejection.code, ErrorCode::InvalidRequest);
+            let error = rejection.to_string();
+            assert!(error.contains("Expected a JSON object"), "{error}");
+            assert!(!error.contains("PRIVATE"), "{error}");
+            assert_eq!(data, b"");
+        }
+        assert_eq!(call(root, &["api", "catalog"]).await?, before);
+        endpoint.close().await;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn only_an_admitted_device_can_move_a_live_block() -> Result<()> {
+    time::timeout(Duration::from_secs(30), async {
+        let rig = Workspaces::start().await?;
+        let first = parse(&call(&rig.build, &["window", "new"]).await?)?;
+        let second = parse(&call(&rig.build, &["window", "new"]).await?)?;
+        let pane = first["layout"]["blocks"][0]
+            .as_str()
+            .context("source block")?;
+        let anchor = second["layout"]["blocks"][0].as_str().context("anchor")?;
+        let args = [
+            "-S",
+            &rig.ticket,
+            "block",
+            "move",
+            pane,
+            first["id"].as_str().context("source")?,
+            second["id"].as_str().context("destination")?,
+            "up",
+            "--anchor",
+            anchor,
+            "--percent",
+            "35",
+        ];
+        let before = call(&rig.build, &["api", "catalog"]).await?;
+        let denied = cli(&rig.desk, &args)
+            .env("KADE_IDENTITY_FILE", rig.desk.join("ungranted.key"))
+            .output()
+            .await?;
+        assert!(!denied.status.success(), "{denied:?}");
+        assert!(denied.stdout.is_empty(), "{denied:?}");
+        assert_eq!(call(&rig.build, &["api", "catalog"]).await?, before);
+
+        let receipt = parse(&call(&rig.desk, &args).await?)?;
+        assert_eq!(receipt["terminal"]["process"]["block"], pane);
+        assert_eq!(receipt["id"], second["id"]);
+        assert_eq!(receipt["layout"]["tree"]["r"], 0.35);
+        let saved = parse(&call(&rig.build, &["window", "list"]).await?)?;
+        assert_eq!(saved["layout"], receipt["layout"]);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn remote_undo_resolves_only_the_authenticated_devices_close() -> Result<()> {
+    time::timeout(Duration::from_secs(30), async {
+        let rig = Workspaces::start().await?;
+        let desk = &rig.desk;
+        let ticket = &rig.ticket;
+        let local = parse(&call(&rig.build, &["window", "new"]).await?)?;
+        let remote = parse(&call(desk, &["-S", ticket, "window", "new"]).await?)?;
+        let local = local["id"].as_str().context("local window ID")?;
+        let remote = remote["id"].as_str().context("remote window ID")?;
+        call(&rig.build, &["window", "close", local]).await?;
+        call(desk, &["-S", ticket, "window", "close", remote]).await?;
+
+        let lookup = json!({"op":"client.resolve_undo","selector":{"window":remote}}).to_string();
+        let selection = parse(&call(desk, &["-S", ticket, "api", "request", &lookup]).await?)?;
+        let undo = json!({"op":"client.undo_close","target":{"resolved":selection["records"][0]}})
+            .to_string();
+        for denied in [
+            cli(&rig.build, &["api", "request", &undo]).output().await?,
+            cli(desk, &["-S", ticket, "window", "undo", local])
+                .output()
+                .await?,
+        ] {
+            assert!(!denied.status.success(), "{denied:?}");
+            assert!(denied.stdout.is_empty(), "{denied:?}");
+        }
+
+        let restored = parse(&call(desk, &["-S", ticket, "window", "undo", remote]).await?)?;
+        assert_eq!(restored["windows"][0]["id"], remote);
+        let replay = parse(&call(desk, &["-S", ticket, "api", "request", &undo]).await?)?;
+        assert_eq!(replay["records"][0], restored);
+        call(desk, &["-S", ticket, "window", "close", remote]).await?;
+        let stale = cli(desk, &["-S", ticket, "api", "request", &undo])
+            .output()
+            .await?;
+        assert!(!stale.status.success(), "{stale:?}");
+        let latest = parse(&call(desk, &["-S", ticket, "undo"]).await?)?;
+        assert_eq!(latest["windows"][0]["id"], remote);
+        let idle = cli(desk, &["-S", ticket, "undo"]).output().await?;
+        assert!(!idle.status.success(), "{idle:?}");
+        let local_restore = parse(&call(&rig.build, &["undo"]).await?)?;
+        assert_eq!(local_restore["windows"][0]["id"], local);
+        Ok(())
+    })
+    .await?
+}
+
 async fn window(desk: &Path, prefix: &[&str]) -> Result<Value> {
     let mut args = prefix.to_vec();
     args.extend(["window", "new", "--session", "Work", "--", "/bin/sh"]);
