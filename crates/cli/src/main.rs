@@ -3,6 +3,7 @@
 mod accounts;
 mod api;
 mod cli;
+mod publish;
 
 use anyhow::Result;
 use clap::{Arg, Command, CommandFactory as _, Parser, Subcommand};
