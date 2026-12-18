@@ -1,0 +1,5 @@
+1 0 r
+0 1 o
+2 4 rorooo
+4 2 rororr
+16 16 rorororororororororororororororo

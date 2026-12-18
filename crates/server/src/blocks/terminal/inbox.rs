@@ -107,3 +107,117 @@ impl Inbox {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_with_queued_work_releases_waiters_even_if_the_session_lives() {
+        let (inbox, _output) = Inbox::new();
+        let requests = inbox.requests();
+        let (reply, response) = mpsc::sync_channel(1);
+        requests.send(Request::ControlStatus(reply)).unwrap();
+
+        drop(inbox);
+        assert_eq!(response.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert!(requests.send(Request::Wake).is_err());
+    }
+
+    #[test]
+    fn waking_a_busy_pane_keeps_its_next_request() {
+        let (sender, inbox) = flume::bounded(1);
+        let requests = Requests(sender.downgrade());
+        requests.send(Request::Detach(42)).unwrap();
+
+        assert!(requests.wake());
+        assert!(matches!(inbox.try_recv(), Ok(Request::Detach(42))));
+
+        assert!(requests.wake());
+        assert!(matches!(inbox.try_recv(), Ok(Request::Wake)));
+
+        drop(inbox);
+        assert!(!requests.wake());
+    }
+
+    #[test]
+    fn lean_service_order() {
+        let traces = include_str!("../../../tests/fixtures/service-order.txt");
+        assert_eq!(traces.lines().count(), 5);
+        for line in traces.lines() {
+            let [requests, output, expected]: [&str; 3] = line
+                .split_ascii_whitespace()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            let (mut inbox, pty) = Inbox::new();
+            for id in 0..requests.parse().unwrap() {
+                inbox.requests().try_send(Request::Detach(id)).unwrap();
+            }
+            for byte in 0..output.parse().unwrap() {
+                pty.try_send(Output::Display([byte].into())).unwrap();
+            }
+            let actual: String = (0..inbox.requests.len() + pty.len())
+                .map(|_| match inbox.next(true, Duration::ZERO) {
+                    Request::Detach(_) => 'r',
+                    Request::Output(Output::Display(_)) => 'o',
+                    _ => panic!("unexpected service decision in {line}"),
+                })
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn lean_flow_traces() {
+        let traces = include_str!("../../../tests/fixtures/flow.tsv");
+        assert_eq!(traces.lines().count(), 16);
+
+        for line in traces.lines() {
+            let [turn, request, bytes, space, expected]: [&str; 5] =
+                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+
+            let (mut inbox, pty) = Inbox::new();
+            inbox.output_turn = turn.parse().unwrap();
+
+            if request.parse().unwrap() {
+                inbox.requests().send(Request::Detach(7)).unwrap();
+            }
+
+            if bytes.parse().unwrap() {
+                pty.send(Output::Display([8].into())).unwrap();
+            }
+
+            let read_output = space.parse().unwrap();
+            match expected {
+                "wait" => assert!(inbox.ready(read_output).is_none(), "{line}"),
+                "request" => {
+                    assert!(
+                        matches!(inbox.next(read_output, Duration::ZERO), Request::Detach(7)),
+                        "{line}"
+                    );
+                    assert!(inbox.output_turn);
+                }
+                "output" => {
+                    assert!(
+                        matches!(inbox.next(read_output, Duration::ZERO), Request::Output(Output::Display(b)) if *b == [8]),
+                        "{line}"
+                    );
+                    assert!(!inbox.output_turn);
+                }
+                _ => panic!("Invalid service decision in {line}"),
+            }
+
+            assert_eq!(
+                !pty.is_empty(),
+                bytes == "true" && expected != "output",
+                "{line}"
+            );
+            assert_eq!(
+                !inbox.requests.is_empty(),
+                request == "true" && expected != "request",
+                "{line}"
+            );
+        }
+    }
+}

@@ -1,0 +1,16 @@
+false	false	false	false	wait
+false	false	false	true	wait
+false	false	true	false	wait
+false	false	true	true	output
+false	true	false	false	request
+false	true	false	true	request
+false	true	true	false	request
+false	true	true	true	request
+true	false	false	false	wait
+true	false	false	true	wait
+true	false	true	false	wait
+true	false	true	true	output
+true	true	false	false	request
+true	true	false	true	request
+true	true	true	false	request
+true	true	true	true	output
