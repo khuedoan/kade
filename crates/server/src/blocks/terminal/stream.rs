@@ -237,3 +237,5 @@ impl Filter {
 
 #[cfg(test)]
 mod reports;
+#[cfg(test)]
+mod tests;
