@@ -95,6 +95,12 @@ fn run() -> Result<ExitCode> {
         Kade::command().print_help()?;
         return Ok(ExitCode::SUCCESS);
     }
+    #[cfg(target_os = "linux")]
+    let args = {
+        let mut args = args.collect();
+        cli::translate_legacy_install_args(&mut args);
+        args
+    };
     let command = match Kade::try_parse_from(args) {
         Ok(command) => command,
         Err(error) => {

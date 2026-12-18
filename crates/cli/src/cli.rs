@@ -15,6 +15,7 @@ mod keymap;
 mod launch;
 mod list;
 mod lua;
+mod server;
 mod stream;
 mod targets;
 mod tty;
@@ -40,6 +41,8 @@ pub(super) fn socket_path() -> Result<PathBuf> {
 }
 
 pub(super) use destination::{Destination, PeerLookup, Selector, require_local};
+#[cfg(target_os = "linux")]
+pub(crate) use server::translate_legacy_install_args;
 pub(crate) use targets::TargetError;
 
 #[derive(Subcommand)]
@@ -75,6 +78,9 @@ pub(super) enum Command {
     /// The command flushes each line as it writes the event. The stream ends when
     /// you interrupt the command or the host disconnects.
     Events(events::Events),
+    /// Inspect the local server.
+    #[command(subcommand)]
+    Server(server::Server),
     #[command(flatten)]
     Workspace(WorkspaceCommand),
 }
@@ -137,6 +143,7 @@ impl Command {
                 require_local(server.as_ref(), "keymap")?;
                 keymap::show(file.as_deref())
             }
+            Self::Server(action) => server::run(action, server),
             Self::Host {
                 bare,
                 detach,
