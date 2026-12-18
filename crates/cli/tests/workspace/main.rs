@@ -4,6 +4,7 @@
 
 mod cli;
 mod fixture;
+mod listing;
 #[path = "../support/mod.rs"]
 mod support;
 mod targets;
