@@ -344,6 +344,226 @@ fn tcp_bound(line: &str, direction: &str) -> Result<SocketAddr> {
     Ok(address)
 }
 
+#[tokio::test]
+async fn foreground_forwards_keep_addresses_after_publisher_restart() -> Result<()> {
+    time::timeout(Duration::from_secs(60), async {
+        let workspace = private_runtime()?;
+        let root = workspace.path();
+        let mut workspace_host = start_workspace(root).await?;
+
+        let client = output(run(root, "client", &["id"], "").await?)?;
+        let port = udp_port()?;
+        let host_backend = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let client_backend = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let destination = host_backend.local_addr()?.to_string();
+        let remote_mapping = format!("0:{}", client_backend.local_addr()?);
+        let remote_path = root.join("remote.sock");
+        let unix_mapping = format!("{}:{}", remote_path.display(), client_backend.local_addr()?);
+        let args = [
+            "--allow",
+            &client,
+            "--port",
+            &port,
+            "--forward-endpoint",
+            &destination,
+            "--reverse-listen",
+            "0",
+            "--reverse-listen",
+            remote_path.to_str().context("socket path")?,
+        ];
+        let mut host = Publisher::serve(root, &args).await?;
+        let block = workspace_shell(root, &host.ticket).await?;
+        let before = sessions(root, &host.ticket).await?;
+        ensure!(before.contains("Reconnect"));
+        let local_mapping = format!("0:{destination}");
+        let (mut child, bound) = start(
+            root,
+            &[
+                "-L",
+                &local_mapping,
+                "-R",
+                &remote_mapping,
+                "-R",
+                &unix_mapping,
+            ],
+            &host.ticket,
+        )
+        .await?;
+        let local = tcp_bound(&bound[0], "Local ")?;
+        let remote = tcp_bound(&bound[1], "Host ")?;
+
+        exchange(
+            TcpStream::connect(local).await?,
+            host_backend.accept(),
+            b"before",
+        )
+        .await?;
+        exchange(
+            TcpStream::connect(remote).await?,
+            client_backend.accept(),
+            b"before",
+        )
+        .await?;
+        exchange(
+            UnixStream::connect(&remote_path).await?,
+            client_backend.accept(),
+            b"before Unix",
+        )
+        .await?;
+        let (active, _backend) = open_connection(local, &host_backend).await?;
+
+        signal(&host.child).await?;
+        ensure!(host.child.wait().await?.success());
+        ensure!(!remote_path.exists());
+        ensure!(
+            TcpListener::bind(local).await.is_err(),
+            "Local listener closed during outage"
+        );
+        ensure!(child.try_wait()?.is_none());
+        expect_disconnect(active).await?;
+
+        let host = Publisher::serve(root, &args).await?;
+        ensure!(
+            before == sessions(root, &host.ticket).await?,
+            "Workspace sessions changed across publisher restart"
+        );
+        let mut echoes = JoinSet::new();
+        echoes.spawn(echo(host_backend));
+        echoes.spawn(echo(client_backend));
+        wait_for_tcp(local, &mut child).await?;
+        wait_for_tcp(remote, &mut child).await?;
+        while !remote_path.exists() {
+            ensure!(
+                child.try_wait()?.is_none(),
+                "Unix forward exited during reconnect"
+            );
+            time::sleep(Duration::from_millis(25)).await;
+        }
+        probe(UnixStream::connect(&remote_path).await?).await?;
+        interrupt(&child).await?;
+        output(child.wait_with_output().await?)?;
+        ensure!(TcpStream::connect(local).await.is_err());
+        ensure!(TcpStream::connect(remote).await.is_err());
+        ensure!(!remote_path.exists());
+        ensure!(workspace_host.try_wait()?.is_none());
+        check_workspace_shell(root, &host.ticket, &block).await?;
+        Ok(())
+    })
+    .await?
+}
+
+async fn open_connection(
+    address: SocketAddr,
+    backend: &TcpListener,
+) -> Result<(TcpStream, TcpStream)> {
+    let mut client = TcpStream::connect(address).await?;
+    client.write_all(b"one connection").await?;
+    let (mut service, _) = backend.accept().await?;
+    let mut message = [0; 14];
+    service.read_exact(&mut message).await?;
+    ensure!(&message == b"one connection");
+    Ok((client, service))
+}
+
+async fn expect_disconnect(mut stream: TcpStream) -> Result<()> {
+    let read = stream.read(&mut [0]).await;
+    ensure!(
+        matches!(&read, Ok(0))
+            || matches!(&read, Err(error) if error.kind() == io::ErrorKind::ConnectionReset),
+        "Old connection stayed open: {read:?}"
+    );
+    Ok(())
+}
+
+async fn start_workspace(root: &Path) -> Result<Child> {
+    let socket = root.join("tty.sock");
+    let mut workspace = cli(root, "owner", "host", &["--bare"])
+        .env("KADE_SOCKET", &socket)
+        .env("KADE_RESUME", "0")
+        .env("SHELL", "/bin/sh")
+        .spawn()?;
+    while !socket.exists() {
+        ensure!(workspace.try_wait()?.is_none(), "Workspace exited");
+        time::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(workspace)
+}
+
+async fn sessions(root: &Path, ticket: &str) -> Result<String> {
+    output(
+        cli(root, "client", "session", &["list", "--server", ticket])
+            .output()
+            .await?,
+    )
+}
+
+async fn workspace_shell(root: &Path, ticket: &str) -> Result<String> {
+    output(
+        cli(
+            root,
+            "client",
+            "session",
+            &["new", "Reconnect", "--server", ticket],
+        )
+        .output()
+        .await?,
+    )?;
+    let window = output(
+        cli(
+            root,
+            "client",
+            "window",
+            &[
+                "new",
+                "--session",
+                "Reconnect",
+                "--server",
+                ticket,
+                "--",
+                "/bin/sh",
+                "-c",
+                "export KADE_TEST_MARKER=forward; exec /bin/sh",
+            ],
+        )
+        .output()
+        .await?,
+    )?;
+    let window: serde_json::Value = serde_json::from_str(&window)?;
+    Ok(window["layout"]["blocks"][0]
+        .as_str()
+        .context("Missing shell block")?
+        .to_owned())
+}
+
+async fn check_workspace_shell(root: &Path, ticket: &str, block: &str) -> Result<()> {
+    output(
+        cli(
+            root,
+            "client",
+            "send",
+            &[
+                "--server",
+                ticket,
+                "--submit",
+                block,
+                r#"test "$KADE_TEST_MARKER" = forward && exit 23"#,
+            ],
+        )
+        .output()
+        .await?,
+    )?;
+    let exited = cli(
+        root,
+        "client",
+        "wait",
+        &["--server", ticket, "--timeout", "5s", block],
+    )
+    .output()
+    .await?;
+    ensure!(exited.status.code() == Some(23), "{exited:?}");
+    Ok(())
+}
+
 fn udp_port() -> Result<String> {
     let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
     Ok(port.local_addr()?.port().to_string())
