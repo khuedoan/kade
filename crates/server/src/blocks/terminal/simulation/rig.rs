@@ -195,6 +195,92 @@ fn lean_hold_traces() {
     }
 }
 
+#[test]
+fn lean_worker_traces() {
+    let traces: Vec<_> = include_str!("../../../../tests/fixtures/worker.txt")
+        .lines()
+        .collect();
+    assert_eq!(traces.len(), 125 * 6);
+    for trace in traces.as_chunks::<6>().0 {
+        let mut host = Host::new(1);
+        host.shell.job = Some(Job::KeepOpen);
+        let viewer = host.attach(AttachMode::Active);
+        host.send(viewer.id, Input::SnapshotApplied);
+        for line in trace {
+            let [event, writable, resize, code, expected]: [&str; 5] = line
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            match event {
+                "fail" => {
+                    host.writes = Writes(mpsc::sync_channel(1).1);
+                    host.step(Request::Wake);
+                }
+                "eof" => host.step(Request::OutputClosed),
+                "A" | "B" | "C" => {
+                    host.step(Request::Output(Output::Display(event.as_bytes().into())));
+                }
+                _ => host.step(Request::ChildExited(Exit {
+                    code: event.strip_prefix("exit").unwrap().parse().unwrap(),
+                    writers_remain: false,
+                    elapsed: Duration::ZERO,
+                })),
+            }
+
+            let finished = host.shell.finished();
+            assert_eq!(
+                finished.as_ref().map(|job| job.code),
+                (code != "-").then(|| code.parse().unwrap()),
+                "{trace:?} at {line}"
+            );
+            let bytes = match finished {
+                Some(job) => job
+                    .capture(CaptureFormat::Text, CaptureRange::History)
+                    .unwrap()
+                    .to_vec(),
+                None => host
+                    .pane
+                    .block
+                    .capture(CaptureFormat::Text, CaptureRange::History)
+                    .unwrap(),
+            };
+            assert_eq!(
+                format!("[{}]", str::from_utf8(&bytes).unwrap().trim_end()),
+                expected,
+                "{trace:?} at {line}"
+            );
+
+            let writable = writable.parse::<bool>().unwrap();
+            let mut wanted = GridSize::from(host.pane.block.grid);
+            wanted.columns += 1;
+            host.send(viewer.id, Input::Fit(wanted.try_into().unwrap()));
+            assert_eq!(
+                GridSize::from(host.pane.block.grid) == wanted,
+                resize.parse::<bool>().unwrap(),
+                "{trace:?} at {line}"
+            );
+            assert_eq!(
+                host.send_command(b"x").is_ok(),
+                writable,
+                "{trace:?} at {line}"
+            );
+            assert_eq!(
+                host.writes.try_recv().is_ok(),
+                writable,
+                "{trace:?} at {line}"
+            );
+            host.send(viewer.id, Input::UserBytes(vec![b'x']));
+            assert_eq!(
+                host.writes.try_recv().is_ok(),
+                writable,
+                "{trace:?} at {line}"
+            );
+            assert!(!viewer.output.is_disconnected(), "{trace:?} at {line}");
+        }
+    }
+}
+
 pub(super) fn reconnect(decoder: &Decoder) -> ViewStart {
     let process = Address::decode(&[1; 48]).unwrap();
     let request = decoder
