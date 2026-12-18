@@ -11,6 +11,7 @@ mod events;
 mod focus;
 mod hosts;
 mod inspect;
+mod keymap;
 mod launch;
 mod list;
 mod stream;
@@ -50,6 +51,10 @@ pub(crate) enum Activity {
 pub(super) enum Command {
     /// List and manage saved hosts.
     Hosts(hosts::Hosts),
+    /// List built-in desktop actions, their labels and client permissions.
+    Actions,
+    /// Show the effective keyboard shortcuts and modes.
+    Keymap { file: Option<PathBuf> },
     /// Start the workspace server.
     Host {
         /// Start the first shell without a session or window.
@@ -120,6 +125,14 @@ impl Command {
             Self::Hosts(action) => {
                 require_local(server.as_ref(), "hosts")?;
                 action.run()
+            }
+            Self::Actions => {
+                require_local(server.as_ref(), "actions")?;
+                keymap::actions()
+            }
+            Self::Keymap { file } => {
+                require_local(server.as_ref(), "keymap")?;
+                keymap::show(file.as_deref())
             }
             Self::Host {
                 bare,
