@@ -490,3 +490,222 @@ async fn lua_copy_reports_progress_cancels_and_reuses_the_same_grants() -> Resul
     })
     .await?
 }
+
+#[tokio::test]
+async fn a_failed_download_batch_leaves_no_files_and_retries_without_replacing_matches()
+-> Result<()> {
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let host = Publisher::serve(&root, &["--allow", &id]).await?;
+        fs::write(root.join("first"), b"first")?;
+        fs::create_dir(root.join("saved"))?;
+        let first = format!(":{}/first", root.display());
+        let second = format!(":{}/second", root.display());
+
+        let result = with_input(
+            cli(&root, "client", "cp", &[&first, &second, "saved"]),
+            &host.ticket,
+        )
+        .await?;
+        assert!(!result.status.success());
+        assert_eq!(result.stdout, [] as [u8; 0]);
+        assert_eq!(fs::read_dir(root.join("saved"))?.count(), 0);
+
+        let saved = root.join("saved/first");
+        fs::write(root.join("second"), b"second")?;
+        let retry = || {
+            with_input(
+                cli(&root, "client", "cp", &[&first, &second, "saved"]),
+                &host.ticket,
+            )
+        };
+        assert_eq!(output(retry().await?)?.lines().count(), 2);
+        let inode = fs::metadata(&saved)?.ino();
+        assert_eq!(output(retry().await?)?.lines().count(), 2);
+        assert_eq!(fs::metadata(&saved)?.ino(), inode);
+        assert_eq!(fs::read(&saved)?, b"first");
+        assert_eq!(fs::read(root.join("saved/second"))?, b"second");
+        fs::write(&saved, b"other")?;
+        assert!(!retry().await?.status.success());
+        assert_eq!(fs::read(&saved)?, b"other");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn named_uploads_accept_owned_directories_with_safe_access() -> Result<()> {
+    use rustix::process::getegid;
+    use std::os::unix::fs::chown;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let inbox = root.join("inbox");
+        fs::create_dir(&inbox)?;
+        let grant = ["--allow", &id, "--write-dir", inbox.to_str().unwrap()];
+        chown(&inbox, None, Some(getegid().as_raw()))?;
+        fs::set_permissions(&inbox, fs::Permissions::from_mode(0o775))?;
+        let mut host = Publisher::serve(&root, &grant).await?;
+        let warning = host.message().await?;
+        assert!(warning.contains("--write-group-tree"), "{warning}");
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        fs::write(root.join("source"), b"data")?;
+        fs::write(root.join("another"), b"more data")?;
+        let directory_target = format!(":{}/", inbox.display());
+        for (mode, reason) in [
+            (0o775, "--write-group-tree"),
+            (0o757, "only this account to write"),
+        ] {
+            fs::set_permissions(&inbox, fs::Permissions::from_mode(mode))?;
+            let failure = copy(&["source", &directory_target]).await?;
+            assert!(!failure.status.success());
+            let error = String::from_utf8(failure.stderr)?;
+            assert!(error.contains(reason), "{error}");
+            assert!(!inbox.join("source").exists());
+        }
+        fs::set_permissions(&inbox, fs::Permissions::from_mode(0o755))?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::process::Command;
+
+            output(
+                Command::new("/bin/chmod")
+                    .args(["+a", "everyone allow add_file,add_subdirectory"])
+                    .arg(&inbox)
+                    .output()?,
+            )?;
+            let failure = copy(&["source", &directory_target]).await?;
+            assert!(!failure.status.success());
+            let error = String::from_utf8(failure.stderr)?;
+            assert!(error.contains("extended access rules"), "{error}");
+            assert!(!inbox.join("source").exists());
+            output(Command::new("/bin/chmod").arg("-N").arg(&inbox).output()?)?;
+        }
+
+        output(copy(&["source", &directory_target]).await?)?;
+        assert_eq!(fs::read(inbox.join("source"))?, b"data");
+        assert_eq!(fs::metadata(inbox.join("source"))?.mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&inbox)?.mode() & 0o777, 0o755);
+
+        let child = inbox.join("child");
+        let child_target = format!(":{}/", child.display());
+        fs::create_dir(&child)?;
+        fs::set_permissions(&child, fs::Permissions::from_mode(0o775))?;
+        assert!(!copy(&["source", &child_target]).await?.status.success());
+        assert!(!child.join("source").exists());
+        fs::set_permissions(&child, fs::Permissions::from_mode(0o755))?;
+        output(copy(&["source", &child_target]).await?)?;
+        assert_eq!(fs::read(child.join("source"))?, b"data");
+
+        fs::set_permissions(&inbox, fs::Permissions::from_mode(0o775))?;
+        assert!(!copy(&["another", &child_target]).await?.status.success());
+        assert!(!child.join("another").exists());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn named_uploads_require_grants_and_keep_existing_entries() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let inbox = root.join("inbox");
+        kade_paths::private_directory(&inbox)?;
+        let host = Publisher::serve(
+            &root,
+            &["--allow", &id, "--write-dir", inbox.to_str().unwrap()],
+        )
+        .await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+
+        fs::write(root.join("source"), b"new data")?;
+        fs::write(root.join("outside"), b"keep")?;
+        let denied = format!(":{}/outside", root.display());
+        let escape = format!(":{}/../outside", inbox.display());
+        for target in [&denied, &escape] {
+            assert!(
+                !copy(&["--replace", "source", target])
+                    .await?
+                    .status
+                    .success()
+            );
+            assert_eq!(fs::read(root.join("outside"))?, b"keep");
+        }
+
+        let target = format!(":{}/output", inbox.display());
+        let stranger = with_input(
+            cli(&root, "stranger", "cp", &["source", &target]),
+            &host.ticket,
+        )
+        .await?;
+        assert!(!stranger.status.success());
+        assert!(!inbox.join("output").exists());
+
+        let written = output(copy(&["source", &target]).await?)?;
+        assert_eq!(written, inbox.join("output").to_str().unwrap());
+        fs::write(root.join("source"), b"second")?;
+        assert!(!copy(&["source", &target]).await?.status.success());
+        assert_eq!(fs::read(inbox.join("output"))?, b"new data");
+        output(copy(&["--replace", "source", &target]).await?)?;
+        assert_eq!(fs::read(inbox.join("output"))?, b"second");
+
+        symlink(root.join("outside"), inbox.join("link"))?;
+        symlink(&root, inbox.join("directory-link"))?;
+        for suffix in ["link", "directory-link/elsewhere"] {
+            let link = format!(":{}/{suffix}", inbox.display());
+            assert!(
+                !copy(&["--replace", "source", &link])
+                    .await?
+                    .status
+                    .success()
+            );
+        }
+        assert!(inbox.join("link").symlink_metadata()?.is_symlink());
+        assert_eq!(fs::read(root.join("outside"))?, b"keep");
+        assert!(!root.join("elsewhere").exists());
+
+        fs::create_dir_all(root.join("tree/empty"))?;
+        fs::write(root.join("tree/file"), b"data")?;
+        let tree = format!(":{}/release", inbox.display());
+        output(copy(&["-rT", "tree", &tree]).await?)?;
+        assert_eq!(fs::read(inbox.join("release/file"))?, b"data");
+        assert!(inbox.join("release/empty").is_dir());
+        assert!(
+            !copy(&["--replace", "source", &tree])
+                .await?
+                .status
+                .success()
+        );
+        output(copy(&["-rT", "tree", &tree]).await?)?;
+
+        let directory = format!(":{}/", inbox.display());
+        fs::create_dir(root.join("other"))?;
+        fs::write(root.join("other/source"), b"conflict")?;
+        let collision = copy(&["source", "other/source", &directory]).await?;
+        assert!(!collision.status.success());
+        assert_eq!(collision.stdout, [] as [u8; 0]);
+        assert!(!inbox.join("source").exists());
+        assert!(
+            !copy(&["--replace", "source", "other/source", &directory])
+                .await?
+                .status
+                .success()
+        );
+        assert!(!inbox.join("source").exists());
+
+        let paths = output(copy(&["source", "outside", &directory]).await?)?;
+        assert_eq!(paths.lines().count(), 2);
+        assert_eq!(fs::read(inbox.join("source"))?, b"second");
+        assert_eq!(fs::read(inbox.join("outside"))?, b"keep");
+        Ok(())
+    })
+    .await?
+}
