@@ -172,3 +172,136 @@ impl Store {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Store, WorkspaceRecord};
+    use anyhow::Result;
+    use kade_session::BlockId;
+    use rusqlite::Connection;
+    use std::num::NonZeroU128;
+
+    #[test]
+    fn revocation_retains_the_block_and_database_error_until_retry() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::initialize(Connection::open_in_memory()?, root.path(), b"one")?;
+        let block = BlockId(NonZeroU128::MIN);
+        {
+            let db = store.db();
+            db.connection.execute(
+                "INSERT INTO workspace_hints(socket,block_id,pid,command) VALUES (?1,?2,7,'{}')",
+                (b"one".as_slice(), block.to_string()),
+            )?;
+            db.connection.execute_batch(
+                "CREATE TRIGGER fail BEFORE DELETE ON workspace_hints BEGIN SELECT RAISE(ABORT,'denied'); END;"
+            )?;
+        }
+        for result in [store.clear(block, Some(7)), store.retry_deletions()] {
+            assert!(
+                matches!(result, Err(Error::Delete(id,rusqlite::Error::SqliteFailure(..))) if id==block)
+            );
+        }
+        store.db().connection.execute_batch("DROP TRIGGER fail")?;
+        store.retry_deletions()?;
+        let count: i64 =
+            store
+                .db()
+                .connection
+                .query_row("SELECT count(*) FROM workspace_hints", [], |row| row.get(0))?;
+        assert_eq!(count, 0);
+        assert_eq!(root.path().read_dir()?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_tunnel_write_failure_keeps_the_previous_layout_and_listeners() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let store = Store::for_test(Connection::open_in_memory()?, root.path())?;
+        let original = WorkspaceRecord {
+            layout: "before".into(),
+            tunnels: Some("listener".into()),
+        };
+        store.save_workspace(&original)?;
+        store.db().connection.execute_batch(
+            "CREATE TRIGGER refuse_tunnels BEFORE UPDATE ON workspace_tunnels
+             BEGIN SELECT RAISE(ABORT, 'failed second write'); END",
+        )?;
+        let mut change = WorkspaceRecord {
+            layout: "after".into(),
+            tunnels: Some("new listener".into()),
+        };
+        assert!(matches!(
+            store.save_workspace(&change),
+            Err(Error::Database(_))
+        ));
+        assert_eq!(store.load_workspace()?, Some(original));
+
+        change.tunnels = None;
+        store.save_workspace(&change)?;
+        assert_eq!(store.load_workspace()?, Some(change));
+        Ok(())
+    }
+
+    #[test]
+    fn directory_scan_updates_all_paths_in_one_statement() -> Result<()> {
+        use kade_protocol::api::window::MAX_HOSTED_TERMINALS;
+        use serde_json::{Value, json};
+        use std::path::PathBuf;
+
+        let root = tempfile::tempdir()?;
+        let store = Store::initialize(
+            Connection::open(root.path().join("test.sqlite3"))?,
+            root.path(),
+            b"test",
+        )?;
+
+        let names: Vec<_> = (0..MAX_HOSTED_TERMINALS)
+            .rev()
+            .map(|i| format!("shell-{i}"))
+            .collect();
+        let shells: Vec<_> = names
+            .iter()
+            .map(|name| json!({"name": name, "cwd": null}))
+            .collect();
+        let workspace = WorkspaceRecord {
+            layout: json!({"shells": shells, "windows": []}).to_string(),
+            tunnels: Some("listener".into()),
+        };
+        store.save_workspace(&workspace)?;
+
+        let changes: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (index, PathBuf::from(format!("/project '{name}'"))))
+            .collect();
+        store.db().connection.execute_batch(
+            "CREATE TRIGGER refuse_last_directory BEFORE UPDATE ON workspaces
+             WHEN json_extract(NEW.snapshot, '$.shells[#-1].cwd') IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'failed late in scan'); END",
+        )?;
+
+        let refused = store.save_directories(&changes);
+        assert!(matches!(refused, Err(Error::Database(_))), "{refused:?}");
+        assert_eq!(store.load_workspace()?.as_ref(), Some(&workspace));
+
+        store
+            .db()
+            .connection
+            .execute_batch("DROP TRIGGER refuse_last_directory")?;
+
+        let before = store.db().connection.total_changes();
+        store.save_directories(&changes)?;
+        let updates = store.db().connection.total_changes() - before;
+        assert_eq!(updates, 1);
+
+        let record = store.load_workspace()?.expect("saved workspace");
+        assert_eq!(record.tunnels, workspace.tunnels);
+        let saved: Value = serde_json::from_str(&record.layout)?;
+        for (index, name) in names.iter().enumerate() {
+            assert_eq!(saved["shells"][index]["name"], *name);
+            assert_eq!(saved["shells"][index]["cwd"], format!("/project '{name}'"));
+        }
+
+        Ok(())
+    }
+}
