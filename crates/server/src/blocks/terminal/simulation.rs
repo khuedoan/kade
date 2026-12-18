@@ -1,4 +1,5 @@
 mod admission;
+mod attachment;
 mod replies;
 mod rig;
 mod timeline;
