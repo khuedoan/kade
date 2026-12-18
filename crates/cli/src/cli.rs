@@ -14,6 +14,7 @@ mod inspect;
 mod keymap;
 mod launch;
 mod list;
+mod lua;
 mod stream;
 mod targets;
 mod tty;
@@ -117,6 +118,8 @@ pub(super) enum WorkspaceCommand {
     Window(edit::Window),
     /// Run a job and print its terminal handle.
     Run(launch::Run),
+    /// Run a Lua script against the workspace.
+    Lua(lua::Script),
 }
 
 impl Command {
@@ -174,6 +177,7 @@ impl WorkspaceCommand {
             Self::Window(action) => action.run(destination),
             Self::Run(job) => job.start(destination),
             Self::Automation(action) => stream::request(destination, &action.command(destination)?),
+            Self::Lua(script) => lua::run(destination, script),
         }
     }
 }
