@@ -281,6 +281,77 @@ fn lean_worker_traces() {
     }
 }
 
+#[test]
+fn lean_completion_traces() {
+    let job = || {
+        let mut host = Host::new(1);
+        host.shell.job = Some(Job::KeepOpen);
+        host
+    };
+
+    let mut host = job();
+    let traces = include_str!("../../../../tests/fixtures/completion.tsv");
+    assert_eq!(traces.lines().count(), 54);
+
+    for line in traces.lines() {
+        let [writers, event, expected_code, expected_text]: [&str; 4] =
+            line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let request = match event.split_once(':') {
+            Some(("exit", code)) => Request::ChildExited(Exit {
+                code: code.parse().unwrap(),
+                writers_remain: writers.parse().unwrap(),
+                elapsed: Duration::ZERO,
+            }),
+            Some(("output", text)) => Request::Output(Output::Display(text.as_bytes().into())),
+            None if event == "eof" => Request::OutputClosed,
+            _ => panic!("Invalid trace event: {event}"),
+        };
+
+        host.step(request);
+
+        let expected = (expected_code != "-").then(|| expected_code.parse().unwrap());
+        assert_eq!(
+            host.shell.exit_status().wait(Duration::ZERO),
+            expected,
+            "{line}"
+        );
+
+        let finished = host.shell.finished();
+        let text = finished.as_ref().map(|result| {
+            let bytes = result
+                .capture(CaptureFormat::Text, CaptureRange::History)
+                .unwrap();
+            str::from_utf8(bytes).unwrap().trim_end()
+        });
+        assert_eq!(
+            text,
+            (expected_text != "-").then_some(expected_text),
+            "{line}"
+        );
+
+        if expected_text != "-" {
+            host = job();
+        }
+    }
+}
+
+#[test]
+fn queued_close_discards_viewer_input_and_stops_commands_until_undo() {
+    let mut host = Host::new(1);
+    let viewer = host.attach(AttachMode::Active);
+    let hide = |hidden| Request::SetHidden(hidden, mpsc::sync_channel(1).0);
+    host.step(hide(true));
+    assert!(matches!(
+        host.send_command(b"closed"),
+        Err(terminal::Error::Closed)
+    ));
+    host.step(hide(false));
+    host.send(viewer.id, Input::Bytes(b"old viewer".to_vec()));
+    host.assert_no_write();
+    host.send_command(b"restored").unwrap();
+    assert_eq!(host.writes.try_recv().unwrap(), b"restored");
+}
+
 pub(super) fn reconnect(decoder: &Decoder) -> ViewStart {
     let process = Address::decode(&[1; 48]).unwrap();
     let request = decoder
