@@ -1,5 +1,6 @@
 //! Keep the workspace and its single-use restart hints separate for each socket.
 
+pub(crate) mod checkpoints;
 mod revocations;
 
 mod error;
