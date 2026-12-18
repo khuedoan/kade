@@ -51,3 +51,7 @@ flate2.workspace = true
 kade-terminal.workspace = true
 portable-pty.workspace = true
 rusqlite.workspace = true
+
+[[bench]]
+name = "pty"
+harness = false
