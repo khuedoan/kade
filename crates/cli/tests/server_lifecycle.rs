@@ -291,6 +291,256 @@ fn ssh_requires_confirmation_and_a_linux_target() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+fn mock_systemd(home: &Home) -> Result<()> {
+    home.tool(
+        "systemctl",
+        r#"
+        printf 'systemctl %s\n' "$*" >> "$MOCK_LOG"
+        case "$2" in
+            show)
+                case "$*" in
+                    *kade-workspace-publisher.service)
+                        printf 'Id=kade-workspace-publisher.service\nFragmentPath=%s\nDropInPaths=\n' "$MOCK_FRAGMENT"
+                        ;;
+                    *) printf '%s\n' "$MOCK_FRAGMENT" ;;
+                esac
+                ;;
+            disable) test "$MOCK_DISABLE_FAIL" = 0 ;;
+            restart) test "$MOCK_RESTART_FAIL" = 0 ;;
+        esac
+    "#,
+    )?;
+    home.tool(
+        "loginctl",
+        r#"
+        printf 'loginctl %s\n' "$*" >> "$MOCK_LOG"
+        test "$MOCK_LINGER_FAIL" = 0
+        "#,
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_enables_user_startup_and_can_retry_a_failed_uninstall() -> Result<()> {
+    let home = Home::try_new()?;
+    mock_systemd(&home)?;
+    let unit = home.path("config/systemd/user/kade-workspace.service");
+    let publisher = home.path("config/systemd/user/kade-workspace-publisher.service");
+
+    home.call(&["server", "install", "--user"])?;
+    let service = fs::read_to_string(&unit)?;
+    assert!(service.contains("ExecStart=:\""));
+    assert!(service.contains("/kade\" host"));
+    assert!(service.contains("Restart=on-failure"));
+    assert!(service.contains("KillMode=mixed"));
+    let calls = fs::read_to_string(home.path("calls"))?;
+    assert!(calls.contains("systemctl --user enable --now kade-workspace.service"));
+    assert!(!calls.contains("loginctl"));
+
+    let result = home
+        .cli()
+        .env("MOCK_LINGER_FAIL", "1")
+        .args(["server", "install", "--json"])
+        .output()?;
+    let report: Value = serde_json::from_str(&success(result)?)?;
+    assert_eq!(report["status"], "installed");
+    assert_eq!(report["manager"], "systemd");
+    assert_eq!(
+        report["warnings"],
+        serde_json::json!(["account_lingering_unavailable"])
+    );
+    assert_eq!(fs::read_to_string(&unit)?, service);
+    assert!(fs::read_to_string(home.path("calls"))?.contains("loginctl enable-linger"));
+    assert!(!publisher.exists());
+
+    let enable = ["server", "install-stage", "publisher"];
+    home.call(&enable)?;
+    let publication = fs::read_to_string(&publisher)?;
+    assert!(publication.contains("Type=notify"));
+    assert!(publication.contains("PartOf=kade-workspace.service"));
+    assert!(publication.contains("WantedBy=kade-workspace.service"));
+    assert!(publication.contains(" peer publisher --service-port "));
+    home.call(&["server", "install", "--enable-workspace-publisher"])?;
+    assert_eq!(fs::read_to_string(&publisher)?, publication);
+    let calls = fs::read_to_string(home.path("calls"))?;
+    assert!(calls.contains("systemctl --user enable --now kade-workspace-publisher.service"));
+    assert!(!calls.contains("systemctl --user restart"));
+
+    rejected(
+        &home
+            .cli()
+            .env("MOCK_DISABLE_FAIL", "1")
+            .args(["server", "uninstall"])
+            .output()?,
+        "systemctl failed",
+    );
+    assert_eq!(fs::read_to_string(&unit)?, service);
+    assert_eq!(fs::read_to_string(&publisher)?, publication);
+    home.call(&["server", "uninstall"])?;
+    assert!(!unit.exists());
+    assert!(!publisher.exists());
+    home.call(&["server", "uninstall"])?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_keeps_custom_workspace_and_publisher_units() -> Result<()> {
+    let home = Home::try_new()?;
+    mock_systemd(&home)?;
+    let unit = home.path("config/systemd/user/kade-workspace.service");
+    let publisher = home.path("config/systemd/user/kade-workspace-publisher.service");
+    home.call(&["server", "install", "--user"])?;
+    fs::write(&publisher, "custom publisher")?;
+    fs::set_permissions(&publisher, fs::Permissions::from_mode(0o600))?;
+    rejected(
+        &home
+            .cli()
+            .args(["server", "install-stage", "publisher"])
+            .output()?,
+        "did not create it",
+    );
+    let calls = fs::read_to_string(home.path("calls"))?.len();
+    home.call(&["server", "uninstall"])?;
+    assert!(!unit.exists());
+    assert_eq!(fs::read_to_string(&publisher)?, "custom publisher");
+    assert!(!fs::read_to_string(home.path("calls"))?[calls..].contains("kade-workspace-publisher"));
+
+    fs::write(&unit, "custom")?;
+    fs::set_permissions(&unit, fs::Permissions::from_mode(0o600))?;
+    let calls = fs::read_to_string(home.path("calls"))?;
+    rejected(
+        &home.cli().args(["server", "install"]).output()?,
+        "did not create it",
+    );
+    rejected(
+        &home.cli().args(["server", "uninstall"]).output()?,
+        "did not create it",
+    );
+    assert_eq!(fs::read_to_string(&unit)?, "custom");
+    assert_eq!(fs::read_to_string(home.path("calls"))?, calls);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_preserves_the_granted_scope_on_a_repeat_install() -> Result<()> {
+    let home = Home::try_new()?;
+    mock_systemd(&home)?;
+    let publisher = home.path("config/systemd/user/kade-workspace-publisher.service");
+    let root = home.path("project");
+    fs::create_dir(&root)?;
+    let path = root.to_str().context("UTF-8 test path")?;
+    let enable = ["server", "install-stage", "publisher"];
+    home.call(&["server", "install", "--user"])?;
+    for flag in ["--write-tree", "--write-group-tree"] {
+        home.call(&["server", "install-stage", "publisher", flag, path])?;
+        let installed = fs::read_to_string(&publisher)?;
+        assert!(installed.contains(&format!("\"{flag}={path}\"")));
+        home.call(&enable)?;
+        assert_eq!(fs::read_to_string(&publisher)?, installed);
+    }
+    rejected(
+        &home
+            .cli()
+            .args(["peer", "publisher", "--write-tree", path])
+            .output()?,
+        "--service-port",
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn systemd_publisher_retries_and_removes_named_upload_grants() -> Result<()> {
+    let home = Home::try_new()?;
+    mock_systemd(&home)?;
+    let publisher = home.path("config/systemd/user/kade-workspace-publisher.service");
+    let enable = ["server", "install-stage", "publisher"];
+    home.call(&["server", "install", "--user"])?;
+    home.call(&enable)?;
+    let publication = fs::read_to_string(&publisher)?;
+    let inbox = home.path("incoming %h ' \"");
+    fs::create_dir(&inbox)?;
+    fs::set_permissions(&inbox, fs::Permissions::from_mode(0o700))?;
+    let inbox = inbox.to_str().context("UTF-8 test path")?;
+    let install_grant = ["server", "install-stage", "publisher", "--write-dir", inbox];
+    rejected(
+        &home
+            .cli()
+            .env("MOCK_RESTART_FAIL", "1")
+            .args(install_grant)
+            .output()?,
+        "Cannot start the Kade publisher service",
+    );
+    let granted = fs::read_to_string(&publisher)?;
+    assert!(granted.contains(&format!(
+        "\"--write-dir={}\"",
+        inbox.replace('%', "%%").replace('"', "\\\"")
+    )));
+    let calls = fs::read_to_string(home.path("calls"))?.len();
+    home.call(&install_grant)?;
+    assert!(
+        fs::read_to_string(home.path("calls"))?[calls..]
+            .contains("systemctl --user restart kade-workspace-publisher.service")
+    );
+    assert_eq!(fs::read_to_string(&publisher)?, granted);
+    home.call(&enable)?;
+    assert_eq!(fs::read_to_string(&publisher)?, granted);
+
+    for flag in ["--write-dir", "--write-tree", "--write-group-tree"] {
+        let rejected_grant = home
+            .cli()
+            .args(enable)
+            .arg(flag)
+            .arg(home.path("missing"))
+            .output()?;
+        rejected(&rejected_grant, flag);
+        assert!(String::from_utf8_lossy(&rejected_grant.stderr).contains("missing"));
+        assert_eq!(fs::read_to_string(&publisher)?, granted);
+    }
+    home.call(&["server", "install-stage", "publisher", "--clear-write-dirs"])?;
+    assert_eq!(fs::read_to_string(&publisher)?, publication);
+
+    home.call(&install_grant)?;
+    home.call(&["server", "uninstall"])?;
+    assert!(!publisher.exists());
+    assert!(Path::new(inbox).is_dir());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn internal_install_stages_reject_options_for_other_operations() -> Result<()> {
+    let home = Home::try_new()?;
+    let digest = "a".repeat(64);
+    for args in [
+        vec!["install", "--enable-workspace-publisher", "--json"],
+        vec!["install-stage", "publisher", "--user"],
+        vec!["install-stage", "replace", &digest, "--clear-write-dirs"],
+        vec!["install-stage", "signed", "fresh", "ssh://host"],
+    ] {
+        rejected(
+            &home.cli().arg("server").args(args).output()?,
+            "unexpected argument",
+        );
+    }
+    for args in [
+        vec!["install", "--user", "--replace-upload", &digest],
+        vec!["install", "--install-signed-upload", "fresh"],
+    ] {
+        rejected(
+            &home.cli().arg("server").args(args).output()?,
+            "Run the upgrade with server install over SSH",
+        );
+    }
+    let help = home.call(&["server", "--help"])?;
+    assert!(!help.contains("install-stage"));
+    assert!(!home.path("calls").exists());
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn launchd_install_registers_a_login_job_and_removes_only_the_owned_agent() -> Result<()> {
