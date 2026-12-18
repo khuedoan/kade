@@ -14,6 +14,8 @@ mod pty;
 mod reader;
 mod resume;
 mod scrollback;
+#[cfg(test)]
+mod simulation;
 mod sizing;
 mod status;
 mod stream;
