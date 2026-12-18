@@ -456,3 +456,160 @@ fn an_incompatible_host_stops_every_command_before_mutation() {
         assert!(error.contains("Incompatible workspace protocol"), "{error}");
     }
 }
+
+fn launch_request(args: &[&str]) -> Value {
+    let mut request = Value::Null;
+    let output = observe_client(args, |listener| {
+        let read_request = || {
+            let mut stream = support::accept_probe(listener);
+            let (kind, info) = advertised(WORKSPACE_PROTOCOL);
+            frame::write_frame(&mut stream, kind, &info).unwrap();
+            let (kind, bytes) = frame::read_frame(&mut stream).unwrap();
+            assert_eq!(kind, COMMAND);
+            (stream, serde_json::from_slice::<Value>(&bytes).unwrap())
+        };
+        if args.contains(&"--session") || args.contains(&"anchor") {
+            let mut stream = support::accept(listener);
+            assert_eq!(
+                frame::read_frame(&mut stream).unwrap(),
+                (CATALOG_SUBSCRIBE, WORKSPACE_CATALOG.to_vec())
+            );
+            let mut view: Value =
+                serde_json::from_slice(&catalog(WORKSPACE_PROTOCOL, &"01".repeat(16), 1)).unwrap();
+            view["sessions"] = json!([{"id":"a".repeat(32),"name":"Project"}]);
+            view["windows"] = json!([{
+                "id": "0123456789abcdef0123456789abcdef", "session": "a".repeat(32),
+                "is_active": true, "focused_block_id": "01".repeat(16),
+                "layout": {"name": "Editor", "blocks": ["01".repeat(16)], "tree": {"k":"p","i":0}}
+            }]);
+            view["terminals"] = json!([{
+                "name": "anchor", "session": "a".repeat(32),
+                "block_id": "01".repeat(16), "process_id": "01".repeat(16)
+            }]);
+            frame::write_frame(&mut stream, b'm', &serde_json::to_vec(&view).unwrap()).unwrap();
+            support::expect_eof(&mut stream);
+        }
+        let (mut stream, launch) = read_request();
+        request = launch;
+        ErrorCode::Rejected
+            .write(&mut stream, "stop before launch")
+            .unwrap();
+        support::expect_eof(&mut stream);
+    });
+
+    assert!(!output.status.success(), "{args:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("stop before launch"));
+
+    request
+}
+
+#[test]
+fn launch_syntax_keeps_command_arguments_and_resolves_explicit_targets() {
+    let command = json!(["tool", "--block", "literal"]);
+    let job = launch_request(&["run", "tool", "--block", "literal"]);
+    assert_eq!(job["op"], "terminal.run");
+    assert_eq!(job["argv"], command);
+
+    let tab = launch_request(&["window", "new", "--", "tool", "--block", "literal"]);
+    assert_eq!(tab["target"]["kind"], "new_window");
+    assert_eq!(tab["argv"], command);
+
+    let unassigned = launch_request(&["run", "--no-session", "tool"]);
+    assert_eq!(unassigned["target"]["kind"], "new_window");
+
+    let named = launch_request(&["window", "new", "--session", "project"]);
+    assert_eq!(named["target"]["kind"], "new_window");
+    assert_eq!(named["target"]["session"], "a".repeat(32));
+    let id = "a".repeat(32);
+    let direct = launch_request(&["window", "new", "--session", &id]);
+    assert_eq!(direct["target"]["session"], id);
+
+    let window_id = "0123456789abcdef0123456789abcdef";
+    let half = launch_request(&["window", "split", window_id, "anchor"]);
+    assert_eq!(half["target"]["direction"], "right");
+    assert!(half["target"].get("percent").is_none());
+
+    let explicit = launch_request(&["window", "split", window_id, "anchor", "--percent=50"]);
+    assert_eq!(explicit["target"]["percent"], 50);
+
+    let split = launch_request(&[
+        "window",
+        "split",
+        window_id,
+        "anchor",
+        "best-fit",
+        "--percent=40",
+    ]);
+    let target = &split["target"];
+    assert_eq!(target["kind"], "split");
+    assert_eq!(target["id"], window_id);
+    assert_eq!(target["anchor"], json!(Address::decode(&[1; 48]).unwrap()));
+    assert_eq!(target["direction"], "best_fit");
+    assert_eq!(target["percent"], 40);
+}
+
+#[test]
+fn rename_receipts_follow_only_actual_changes() {
+    let dir = support::private_runtime();
+    let path = dir.path().join("host.sock");
+    let socket = path.as_path();
+    let _server = serve(Path::new(HOST), socket);
+    let before = api(socket, &["api", "catalog"]);
+    let mut revision = before["revision"].as_u64().unwrap();
+    let snapshot: WorkspaceSnapshot = serde_json::from_value(before.clone()).unwrap();
+    let process = snapshot.catalog.process("main").unwrap();
+
+    for (label, changed) in [(Some("Build"), true), (Some("Build"), false), (None, true)] {
+        let command = json!({"op": "block.rename", "terminal": process, "label": label});
+        let mut stream = UnixStream::connect(socket).unwrap();
+        frame::write_frame(&mut stream, COMMAND, &serde_json::to_vec(&command).unwrap()).unwrap();
+
+        revision += u64::from(changed);
+        {
+            let (op, bytes) = frame::read_frame(&mut stream).unwrap();
+            assert_eq!(op, b't');
+            let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(receipt["epoch"], before["epoch"]);
+            assert_eq!(receipt["revision"], revision);
+        }
+        assert_eq!(frame::read_frame(&mut stream).unwrap(), (b'x', vec![]));
+
+        let current = api(socket, &["api", "catalog"]);
+        assert_eq!(current["terminals"][0]["label"], json!(label));
+        assert_eq!(current["revision"], revision);
+    }
+}
+
+#[test]
+fn send_binds_the_target_before_reading_standard_input() {
+    use std::io::Write as _;
+
+    let dir = support::private_runtime();
+    let path = dir.path().join("send.sock");
+    let listener = support::listen(&path);
+    let mut child = Process(
+        client(Path::new(HOST), &path, &["send", "label"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let process = support::resolve_terminal(&listener, "label");
+    child.0.stdin.take().unwrap().write_all(b"input").unwrap();
+
+    let mut stream = support::accept_probe(&listener);
+    let (kind, info) = advertised(WORKSPACE_PROTOCOL);
+    frame::write_frame(&mut stream, kind, &info).unwrap();
+    let (kind, bytes) = frame::read_frame(&mut stream).unwrap();
+    assert_eq!(kind, COMMAND);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap(),
+        json!({
+            "op":"block.event", "process":process, "event":{"text":"input"},
+        })
+    );
+    ErrorCode::Replaced
+        .write(&mut stream, "stale process")
+        .unwrap();
+    support::expect_eof(&mut stream);
+    assert!(!child.wait("stale terminal rejection").success());
+}
