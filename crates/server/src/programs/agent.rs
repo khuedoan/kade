@@ -279,4 +279,153 @@ mod tests {
             assert!(transcript.is_ok_and(|file| file.is_some()), "{case}");
         }
     }
+
+    #[test]
+    fn claude_drops_the_prompt_and_authority_grants() {
+        for input in [
+            "claude\0fix the bug\0",
+            "claude\0--dangerously-skip-permissions\0",
+            "claude\0--name\0Named session\0fix the bug\0",
+            "claude\0-n\0Short name\0",
+            "claude\0--add-dir\0../brew\0",
+            "claude\0--effort\0high\0",
+            "claude\0--allowedTools\0Read\0Glob\0--verbose\0",
+            "claude\0--allowed-tools=Read\0",
+            "claude\0--verbose\0",
+            "node\0/lib/@anthropic-ai/claude-code/cli.js\0--add-dir=../brew\0help me\0",
+        ] {
+            let launch =
+                launch(HookAgent::Claude, input.as_bytes()).unwrap_or_else(|| panic!("{input:?}"));
+            let command = launch.resume(SESSION);
+            assert_eq!(command.program, "claude");
+            assert_eq!(command.arguments, ["--resume", SESSION]);
+        }
+
+        let input = b"claude\0--model\0opus[1m]\0--allow-dangerously-skip-permissions\0--permission-mode=plan\0$(echo private)\0";
+        let launch = launch(HookAgent::Claude, input).unwrap();
+        assert_eq!(
+            launch.resume(SESSION).arguments,
+            [
+                "--resume",
+                SESSION,
+                "--model",
+                "opus[1m]",
+                "--permission-mode",
+                "plan"
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_keeps_the_session_and_only_supported_restrictions() {
+        for input in [
+            "codex\0",
+            "codex\0resume\0",
+            "codex\0resume\0--last\0",
+            "codex\0resume\x006aea8a66-d058-4739-aa41-a70df39a9a75\0",
+            "codex\0resume\x006aea8a66-d058-4739-aa41-a70df39a9a75\0fix the bug\0",
+            "codex\0fix the bug\0",
+            "codex\0a=b\0",
+            "codex\0--yolo\0",
+            "codex\0-m\0gpt-5\0",
+            "codex\0--model=gpt-5\0--yolo\0fix the bug\0",
+            "codex\0--search\0resume\0--last\0--model\0gpt-5\0",
+            "codex\0--add-dir=../brew\0fix this\0--no-alt-screen\0",
+            "codex\0--dangerously-bypass-approvals-and-sandbox\0",
+            "/bin/sh\0/home/user/bin/codex\0",
+            "node\0/lib/node_modules/@openai/codex/bin/codex.js\0",
+        ] {
+            let restored =
+                launch(HookAgent::Codex, input.as_bytes()).unwrap_or_else(|| panic!("{input:?}"));
+            let command = restored.resume(SESSION);
+            assert_eq!(command.program, "codex");
+            assert_eq!(command.arguments, ["resume", SESSION]);
+            assert!(launch(HookAgent::Claude, input.as_bytes()).is_none());
+        }
+
+        let restricted = launch(
+            HookAgent::Codex,
+            b"codex\0-C\0work tree\0-a\0untrusted\0-s\0read-only\0",
+        )
+        .unwrap();
+        assert_eq!(
+            restricted.resume(SESSION).arguments,
+            [
+                "resume",
+                SESSION,
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "untrusted"
+            ]
+        );
+
+        for input in [
+            "codex\0--full-auto\0",
+            "codex\0--sandbox\0workspace-write\0-a\0on-request\0",
+            "codex\0-C\0work tree\0-s\0read-only\0--ask-for-approval=never\0",
+            "codex\0exec\0prompt\0",
+            "codex\0app-server\0",
+            "codex\0resume\0--last\0prompt\0",
+            "codex\0resume\0--all\0",
+            "codex\0resume\0bad-session\0",
+            "codex\0--remote\0server\0",
+            "codex\0--sandbox\0invalid\0",
+            "codex\0--ask-for-approval\0--yolo\0",
+            "codex\0--cd=a\0-C\0b\0",
+            "codex\0--yolo\0-s\0read-only\0",
+            "codex\0--full-auto\0--yolo\0",
+            "codex\0--yolo=false\0",
+            "codex\0--model\0--yolo\0",
+            "codex\0-m\0gpt-5\0--model=gpt-5\0",
+            "codex\0-m\0gpt-5\0exec\0",
+            "codex\0--full-auto\0review\0",
+            "codex\0--yolo\0mcp-server\0",
+            "codex\0resume\0--last\0--last\0",
+            "codex\0resume\x006aea8a66-d058-4739-aa41-a70df39a9a75\x006aea8a66-d058-4739-aa41-a70df39a9a75\0",
+            "codex\0prompt\0resume\0",
+            "codex\0--model=\0",
+            "codex\0resume",
+            "codex\0\0",
+            "claude\0",
+            "node\0/path/to/codex.js\0",
+        ] {
+            assert!(
+                launch(HookAgent::Codex, input.as_bytes()).is_none(),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn interactive_options_do_not_hide_commands_or_malformed_input() {
+        for (agent, name, flag) in [
+            (HookAgent::Claude, "claude", "--verbose"),
+            (HookAgent::Codex, "codex", "--search"),
+        ] {
+            for tail in [
+                "exec",
+                "mcp",
+                "help",
+                "login",
+                "print",
+                "plugin",
+                "--help",
+                "--unknown",
+                "--version",
+                "--add-dir",
+                "--add-dir=",
+                "--add-dir\0--help",
+                "--add-dir\0bad\npath",
+                "--model\0",
+                "first\0second",
+                "prompt\0--unknown",
+                " \t",
+                "-",
+            ] {
+                let raw = format!("{name}\0{flag}\0{tail}\0");
+                assert!(launch(agent, raw.as_bytes()).is_none(), "{raw:?}");
+            }
+        }
+    }
 }
