@@ -142,3 +142,86 @@ impl Write for Cancellable<'_> {
         self.writer.flush()
     }
 }
+
+#[test]
+fn lean_read_gaps() {
+    let traces = include_str!("../../../tests/fixtures/reader.txt");
+    assert_eq!(traces.lines().count(), 120);
+    for line in traces.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let bytes = fields.next().unwrap().parse().unwrap();
+        let spins = fields.next().unwrap().parse().unwrap();
+        let elapsed = fields.next().unwrap().parse().unwrap();
+        let idle = fields.next().unwrap().parse().unwrap();
+        let actual = match gap(bytes, spins, elapsed, idle) {
+            Gap::Spin => "spin",
+            Gap::Poll => "poll",
+            Gap::Deliver => "deliver",
+        };
+        assert_eq!(fields.next(), Some(actual), "{line}");
+    }
+}
+
+#[test]
+fn cancellation_interrupts_a_blocked_write() -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+    use std::thread;
+    let (mut writer, _peer) = UnixStream::pair()?;
+    writer.set_nonblocking(true)?;
+    while writer.write(&[0; 16384]).is_ok() {}
+    let (read, send) = UnixStream::pair()?;
+    let poll = ReaderPoll {
+        pty: writer.as_fd().try_clone_to_owned()?,
+        wake: read,
+    };
+    let job = thread::spawn(move || {
+        Cancellable {
+            writer: &mut writer,
+            poll: &poll,
+        }
+        .write_all(&[1; 16384])
+    });
+    wake(&send);
+    assert_eq!(
+        job.join().unwrap().unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    Ok(())
+}
+
+#[test]
+fn lean_refills() -> io::Result<()> {
+    use std::os::fd::AsFd as _;
+
+    let trace = include_str!("../../../tests/fixtures/refill.txt");
+    let mut buffer = [0; 2048];
+    for steps in trace.lines().collect::<Vec<_>>().chunks(5) {
+        let (mut reader, mut peer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        peer.set_nonblocking(true)?;
+        let (wake_reader, cancel) = UnixStream::pair()?;
+        let poll = ReaderPoll {
+            pty: reader.as_fd().try_clone_to_owned()?,
+            wake: wake_reader,
+        };
+        for line in steps {
+            let [index, stop, bytes, expected]: [usize; 4] = line
+                .split_ascii_whitespace()
+                .map(|v| v.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            let value = u8::try_from(index + 1).unwrap();
+            if index <= stop {
+                peer.write_all(&vec![value; bytes])?;
+            }
+            if index == stop {
+                wake(&cancel);
+            }
+            let n = poll.gather(&mut reader, &mut buffer, || true);
+            assert_eq!(n, expected, "{line}");
+            assert!(buffer[..n].iter().all(|byte| *byte == value));
+        }
+    }
+    Ok(())
+}
