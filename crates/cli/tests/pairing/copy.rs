@@ -8,6 +8,73 @@ use std::{fs, io};
 use tokio::process::Command;
 use tokio::time;
 
+fn limited_cli(root: &Path, identity: &str) -> Command {
+    let mut command = super::test_command(root, identity, "/bin/sh");
+    command.args([
+        "-c",
+        "ulimit -Sn 64 && exec \"$@\"",
+        "sh",
+        env!("CARGO_BIN_EXE_kade"),
+    ]);
+    command
+}
+
+async fn copy_with_low_limit(prefix: &str, destination: &str) -> Result<()> {
+    let (workspace, _socket) = workspace()?;
+    let root = workspace.path().canonicalize()?;
+    let inbox = root.join("inbox");
+    kade_paths::private_directory(&inbox)?;
+    let id = output(run(&root, "client", &["id"], "").await?)?;
+    let mut serve = limited_cli(&root, "owner");
+    serve
+        .args([
+            "peer",
+            "serve",
+            "--direct-only",
+            "--session-dir",
+            ".",
+            "--allow",
+            &id,
+            "--write-dir",
+        ])
+        .arg(&inbox);
+    let publisher = Publisher::launch(serve).await?;
+    let mut copy = limited_cli(&root, "client");
+    copy.arg("cp");
+    let names = (0..65).map(|i| format!("file-{i}")).collect::<Vec<_>>();
+    for name in &names {
+        fs::write(root.join(name), name)?;
+        copy.arg(format!("{prefix}{name}"));
+    }
+    copy.arg(destination);
+    let saved = output(with_input(copy, &publisher.ticket).await?)?;
+    assert_eq!(saved.lines().count(), names.len());
+    for (path, name) in saved.lines().map(Path::new).zip(names) {
+        if destination == ":" {
+            assert!(path.starts_with(&root) && path != root.join(&name));
+        } else {
+            assert_eq!(path, inbox.join(&name));
+        }
+        assert_eq!(fs::read_to_string(path)?, name);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn named_upload_with_low_soft_limit() -> Result<()> {
+    copy_with_low_limit("", ":~/inbox/").await
+}
+
+#[tokio::test]
+async fn private_upload_with_low_soft_limit() -> Result<()> {
+    copy_with_low_limit("", ":").await
+}
+
+#[tokio::test]
+async fn download_with_low_soft_limit() -> Result<()> {
+    copy_with_low_limit(":~/", "inbox/").await
+}
+
 fn set_metadata(path: &Path, mode: u32, modified: SystemTime) -> Result<()> {
     let file = fs::File::options().write(true).open(path)?;
     file.set_permissions(fs::Permissions::from_mode(mode))?;
