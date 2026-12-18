@@ -260,3 +260,122 @@ impl Server {
         Ok(Shutdown::Signal)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{ProviderRegistry, Server, ServiceEvent, Shutdown, StartMode, Store, os, update};
+    use kade_config::Config;
+    use kade_transport::local::{UnixListener, UnixStream};
+    use rusqlite::Connection;
+    use std::cell::Cell;
+    use std::fs;
+    use std::io::{self, Read as _, Write as _};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn bind_reclaims_a_stale_socket_and_preserves_replacements() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("tty.sock");
+        fs::write(&path, "unrelated")?;
+        assert!(os::bind(&path).is_err());
+        assert_eq!(fs::read_to_string(&path)?, "unrelated");
+        fs::remove_file(&path)?;
+
+        drop(UnixListener::bind(&path)?);
+        let (listener, guard) = os::bind(&path)?;
+        assert!(os::bind(&path).is_err());
+        drop(listener);
+        fs::remove_file(&path)?;
+        let (replacement, bound) = os::bind(&path)?;
+        drop(guard);
+        let _connection = UnixStream::connect(&path)?;
+        drop(replacement);
+        drop(bound);
+        assert!(!path.try_exists()?);
+        Ok(())
+    }
+
+    #[test]
+    fn both_endpoints_wake_and_accept_a_blocking_exchange() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let socket = directory.path().join("tty.sock");
+        let update = directory.path().join("update.sock");
+        let (listener, _socket) = os::bind(&socket)?;
+        let (updates, _update) = os::bind(&update)?;
+        let mut wait = os::poll(&listener)?;
+        for (path, endpoint) in [(socket, &listener), (update, &updates)] {
+            let mut client = UnixStream::connect(path)?;
+            wait(update::Watch::Accept(&updates))?;
+            let (mut server, _) = endpoint.accept()?;
+            server.set_nonblocking(false)?;
+            server.set_read_timeout(Some(Duration::from_secs(1)))?;
+            client.write_all(b"ready")?;
+            let mut bytes = [0; 5];
+            server.read_exact(&mut bytes)?;
+            assert_eq!(&bytes, b"ready");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn managed_stop_can_retry_after_a_failed_save() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let database = directory.path().join("workspace.sqlite3");
+        let connection = Connection::open(&database)?;
+        let store = Store::for_test(Connection::open(&database)?, directory.path())?;
+        connection.execute_batch(
+            "CREATE TRIGGER refuse_save BEFORE INSERT ON workspaces
+             BEGIN SELECT RAISE(ABORT, 'failed save'); END;",
+        )?;
+        let socket = directory.path().join("tty.sock");
+        let (listener, _socket) = os::bind(&socket)?;
+        let (control, _control) = os::bind(&directory.path().join("update.sock"))?;
+        let server = Arc::new(Server::new(
+            socket,
+            Config::default(),
+            Some(store.clone()),
+            ProviderRegistry::default(),
+            Arc::default(),
+        ));
+        let stop_pending = Cell::new(true);
+        let saw_failure = Cell::new(false);
+        let outcome = server.listen(
+            &listener,
+            &control,
+            StartMode::Session,
+            |_| {
+                if stop_pending.get() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("The service stop request was lost"))
+                }
+            },
+            || stop_pending.replace(false),
+            &mut |event| {
+                if let ServiceEvent::SaveFailed(_) = event {
+                    assert!(
+                        !saw_failure.replace(true),
+                        "The first stop must fail only once"
+                    );
+                    assert!(store.load_workspace().map_err(io::Error::other)?.is_none());
+                    connection
+                        .execute_batch("DROP TRIGGER refuse_save")
+                        .map_err(io::Error::other)?;
+                    stop_pending.set(true);
+                }
+                Ok(())
+            },
+        )?;
+        assert!(
+            saw_failure.get(),
+            "The service manager must see the save failure"
+        );
+        assert!(
+            matches!(outcome, Shutdown::Saved(None)),
+            "The retry must save and stop"
+        );
+        assert!(store.load_workspace()?.is_some());
+        Ok(())
+    }
+}
