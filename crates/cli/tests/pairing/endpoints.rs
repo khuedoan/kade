@@ -197,6 +197,80 @@ async fn stop_with_replacement(child: Child, socket: &Path) -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn foreground_forwards_reject_ungranted_endpoints_and_roll_back() -> Result<()> {
+    time::timeout(Duration::from_secs(30), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let client = output(run(root, "client", &["id"], "").await?)?;
+        let backend = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let tcp = backend.local_addr()?;
+        let local = root.join("local.sock");
+        let remote = root.join("remote.sock");
+        let ungranted = root.join("ungranted.sock");
+        let replaced = root.join("granted");
+        fs::create_dir(&replaced)?;
+        fs::set_permissions(&replaced, fs::Permissions::from_mode(0o700))?;
+        let replaced_socket = replaced.join("listener.sock");
+        let mut host = Publisher::serve(
+            root,
+            &[
+                "--allow",
+                &client,
+                "--forward-endpoint",
+                &tcp.to_string(),
+                "--reverse-listen",
+                remote.to_str().context("test path")?,
+                "--reverse-listen",
+                replaced_socket.to_str().context("test path")?,
+            ],
+        )
+        .await?;
+        let local_mapping = format!("{}:{tcp}", local.display());
+        let remote_mapping = format!("{}:{tcp}", remote.display());
+
+        for denied in [
+            vec!["-L", &format!("0:{}", ungranted.display())],
+            vec!["-L", &format!("0:localhost:{}", tcp.port())],
+            vec!["-R", &format!("{}:{tcp}", ungranted.display())],
+            vec!["-R", &format!("*:0:{tcp}")],
+            vec!["-L", &local_mapping, "-R", &format!("0:{tcp}")],
+            vec!["-R", &remote_mapping, "-R", &format!("0:{tcp}")],
+        ] {
+            deny(root, &denied, &host.ticket).await?;
+            ensure!(!local.exists() && !remote.exists() && !ungranted.exists());
+        }
+
+        fs::write(&remote, b"preserve")?;
+        deny(root, &["-R", &remote_mapping], &host.ticket).await?;
+        ensure!(fs::read(&remote)? == b"preserve");
+        fs::remove_file(&remote)?;
+        symlink(&ungranted, &remote)?;
+        deny(root, &["-R", &remote_mapping], &host.ticket).await?;
+        ensure!(fs::read_link(&remote)? == ungranted);
+        ensure!(!ungranted.exists());
+
+        fs::rename(&replaced, root.join("old"))?;
+        fs::create_dir(&replaced)?;
+        fs::set_permissions(&replaced, fs::Permissions::from_mode(0o700))?;
+        deny(
+            root,
+            &["-R", &format!("{}:{tcp}", replaced_socket.display())],
+            &host.ticket,
+        )
+        .await?;
+        ensure!(!replaced_socket.exists());
+
+        signal(&host.child).await?;
+        ensure!(host.child.wait().await?.success());
+        let host = Publisher::serve(root, &["--allow", &client]).await?;
+        deny(root, &["-L", &local_mapping], &host.ticket).await?;
+        ensure!(!local.exists());
+        Ok(())
+    })
+    .await?
+}
+
 async fn start(root: &Path, mappings: &[&str], ticket: &str) -> Result<(Child, Vec<String>)> {
     let mut child = cli(root, "client", "forward", &["new"])
         .args(mappings)
@@ -217,6 +291,25 @@ async fn start(root: &Path, mappings: &[&str], ticket: &str) -> Result<(Child, V
         addresses.push(line);
     }
     Ok((child, addresses))
+}
+
+async fn deny(root: &Path, mappings: &[&str], ticket: &str) -> Result<()> {
+    let mut command = cli(root, "client", "forward", &["new"]);
+    command.args(mappings);
+    let result = with_input(command, ticket).await?;
+    ensure!(
+        !result.status.success() && result.stdout.is_empty(),
+        "{result:?}"
+    );
+    ensure!(
+        {
+            let error = String::from_utf8_lossy(&result.stderr);
+            error.contains("Host could not open the requested service")
+                || error.contains("The host forward address is in use")
+        },
+        "{result:?}"
+    );
+    Ok(())
 }
 
 async fn signal(child: &Child) -> Result<()> {
