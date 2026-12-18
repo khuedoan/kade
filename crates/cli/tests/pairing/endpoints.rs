@@ -1,0 +1,325 @@
+use super::{Publisher, cli, output, private_runtime, request, run, with_input, workspace};
+use anyhow::{Context as _, Result, ensure};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+use std::{fs, io};
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
+};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::process::{Child, Command};
+use tokio::task::JoinSet;
+use tokio::time;
+
+#[tokio::test]
+async fn explicit_host_routes_a_forward_without_a_ticket_on_stdin() -> Result<()> {
+    time::timeout(Duration::from_secs(30), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let client = output(run(root, "client", &["id"], "").await?)?;
+        let service = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let endpoint = service.local_addr()?.to_string();
+        let host =
+            Publisher::serve(root, &["--allow", &client, "--forward-endpoint", &endpoint]).await?;
+        output(
+            cli(
+                root,
+                "client",
+                "hosts",
+                &["add", "--local", "Tower", &host.ticket],
+            )
+            .output()
+            .await?,
+        )?;
+        let mut child = cli(
+            root,
+            "client",
+            "forward",
+            &["new", "--server", "Tower", "-L", &format!("0:{endpoint}")],
+        )
+        .env("KADE_SERVER", "unknown-host")
+        .stdin(Stdio::null())
+        .spawn()?;
+        let mut lines = BufReader::new(child.stdout.take().context("missing stdout")?).lines();
+        let Some(line) = lines.next_line().await? else {
+            output(child.wait_with_output().await?)?;
+            anyhow::bail!("Missing forward address");
+        };
+        let local = tcp_bound(&line, "Local ")?;
+        exchange(
+            TcpStream::connect(local).await?,
+            service.accept(),
+            b"from Tower",
+        )
+        .await?;
+        interrupt(&child).await?;
+        output(child.wait_with_output().await?)?;
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn foreground_forwards_route_each_mapping_and_clean_up_on_stop() -> Result<()> {
+    time::timeout(Duration::from_secs(30), async {
+        let (workspace, _socket) = workspace()?;
+        let root = workspace.path();
+        let client = output(run(root, "client", &["id"], "").await?)?;
+        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let ipv6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).await?;
+        let tcp_destination = format!("localhost:{}", tcp.local_addr()?.port());
+        let ipv6_destination = ipv6.local_addr()?;
+        let host_socket = root.join("service.sock");
+        let unix = UnixListener::bind(&host_socket)?;
+        let local_socket = root.join("local.sock");
+        let remote_socket = root.join("remote.sock");
+        let mut host = Publisher::serve(
+            root,
+            &[
+                "--allow",
+                &client,
+                "--forward-endpoint",
+                &tcp_destination,
+                "--forward-endpoint",
+                host_socket.to_str().context("test path")?,
+                "--reverse-listen",
+                "127.0.0.1:0",
+                "--reverse-listen",
+                remote_socket.to_str().context("test path")?,
+            ],
+        )
+        .await?;
+        let mappings = [
+            "-L",
+            &format!("0:{tcp_destination}"),
+            "-L",
+            &format!("{}:{}", local_socket.display(), host_socket.display()),
+            "-R",
+            &format!("0:{ipv6_destination}"),
+            "-R",
+            &format!("0:{}", host_socket.display()),
+            "-R",
+            &format!("{}:{ipv6_destination}", remote_socket.display()),
+        ];
+        let (child, bound) = start(root, &mappings, &host.ticket).await?;
+        let local = tcp_bound(&bound[0], "Local ")?;
+        let reverse_tcp = tcp_bound(&bound[2], "Host ")?;
+        let reverse_unix = tcp_bound(&bound[3], "Host ")?;
+        ensure!(reverse_tcp != reverse_unix);
+        ensure!(bound[1] == format!("Local {}", local_socket.display()));
+        ensure!(bound[4] == format!("Host {}", remote_socket.display()));
+        for socket in [&local_socket, &remote_socket] {
+            ensure!(socket.metadata()?.permissions().mode() & 0o777 == 0o600);
+        }
+
+        exchange(TcpStream::connect(local).await?, tcp.accept(), b"local TCP").await?;
+        exchange(
+            UnixStream::connect(&local_socket).await?,
+            unix.accept(),
+            b"local Unix",
+        )
+        .await?;
+        exchange(
+            TcpStream::connect(reverse_tcp).await?,
+            ipv6.accept(),
+            b"reverse TCP",
+        )
+        .await?;
+        exchange(
+            TcpStream::connect(reverse_unix).await?,
+            unix.accept(),
+            b"reverse to Unix",
+        )
+        .await?;
+        exchange(
+            UnixStream::connect(&remote_socket).await?,
+            ipv6.accept(),
+            b"reverse from Unix",
+        )
+        .await?;
+
+        stop_with_replacement(child, &local_socket).await?;
+        for address in [local, reverse_tcp, reverse_unix] {
+            ensure!(TcpStream::connect(address).await.is_err());
+        }
+        ensure!(!remote_socket.exists());
+
+        stop_during_outage(
+            root,
+            &mut host,
+            &["-L", mappings[3], "-L", mappings[1]],
+            &local_socket,
+        )
+        .await?;
+        Ok(())
+    })
+    .await?
+}
+
+async fn stop_during_outage(
+    root: &Path,
+    host: &mut Publisher,
+    mappings: &[&str],
+    socket: &Path,
+) -> Result<()> {
+    let (mut child, _) = start(root, mappings, &host.ticket).await?;
+    signal(&host.child).await?;
+    ensure!(host.child.wait().await?.success());
+    ensure!(socket.exists());
+    let listing = output(cli(root, "client", "forward", &["list"]).output().await?)?;
+    let id = listing
+        .lines()
+        .find(|line| line.split('\t').nth(2) == socket.to_str())
+        .and_then(|line| line.split('\t').next())
+        .context("Local socket missing from list during outage")?;
+    output(
+        cli(root, "client", "forward", &["close", id])
+            .output()
+            .await?,
+    )?;
+    ensure!(!socket.exists());
+    ensure!(child.try_wait()?.is_none());
+    interrupt(&child).await?;
+    output(child.wait_with_output().await?)?;
+    Ok(())
+}
+
+async fn stop_with_replacement(child: Child, socket: &Path) -> Result<()> {
+    fs::rename(socket, socket.with_extension("old"))?;
+    fs::write(socket, b"replacement")?;
+    signal(&child).await?;
+    output(child.wait_with_output().await?)?;
+    ensure!(fs::read(socket)? == b"replacement");
+    fs::remove_file(socket)?;
+    Ok(())
+}
+
+async fn start(root: &Path, mappings: &[&str], ticket: &str) -> Result<(Child, Vec<String>)> {
+    let mut child = cli(root, "client", "forward", &["new"])
+        .args(mappings)
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .context("missing stdin")?
+        .write_all(ticket.as_bytes())
+        .await?;
+    let mut lines = BufReader::new(child.stdout.take().context("missing stdout")?).lines();
+    let mut addresses = Vec::new();
+    for _ in mappings.as_chunks::<2>().0 {
+        let Some(line) = lines.next_line().await? else {
+            output(child.wait_with_output().await?)?;
+            anyhow::bail!("Missing forward address");
+        };
+        addresses.push(line);
+    }
+    Ok((child, addresses))
+}
+
+async fn signal(child: &Child) -> Result<()> {
+    send_signal(child, "-TERM").await
+}
+
+async fn interrupt(child: &Child) -> Result<()> {
+    send_signal(child, "-INT").await
+}
+
+async fn send_signal(child: &Child, signal: &str) -> Result<()> {
+    let pid = child.id().context("Process stopped before shutdown")?;
+    ensure!(
+        Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .status()
+            .await?
+            .success()
+    );
+    Ok(())
+}
+
+fn tcp_bound(line: &str, direction: &str) -> Result<SocketAddr> {
+    let address: SocketAddr = line
+        .strip_prefix(direction)
+        .context("Wrong direction")?
+        .parse()?;
+    ensure!(
+        address.ip() == Ipv4Addr::LOCALHOST && address.port() != 0,
+        "{address}"
+    );
+    Ok(address)
+}
+
+fn udp_port() -> Result<String> {
+    let port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    Ok(port.local_addr()?.port().to_string())
+}
+
+async fn echo(listener: TcpListener) -> io::Result<()> {
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut data = Vec::new();
+        if stream.read_to_end(&mut data).await.is_ok() {
+            let _sent = stream.write_all(&data).await;
+        }
+    }
+}
+
+async fn probe(mut stream: impl AsyncRead + AsyncWrite + Unpin) -> Result<()> {
+    stream.write_all(b"after restart").await?;
+    stream.shutdown().await?;
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).await?;
+    ensure!(reply == b"after restart");
+    Ok(())
+}
+
+async fn wait_for_tcp(address: SocketAddr, child: &mut Child) -> Result<()> {
+    loop {
+        if let Ok(stream) = TcpStream::connect(address).await
+            && time::timeout(Duration::from_millis(300), probe(stream))
+                .await
+                .is_ok_and(|result| result.is_ok())
+        {
+            return Ok(());
+        }
+        if child.try_wait()?.is_some() {
+            let mut error = String::new();
+            child
+                .stderr
+                .take()
+                .context("missing stderr")?
+                .read_to_string(&mut error)
+                .await?;
+            anyhow::bail!("Forward exited during reconnect. {error}");
+        }
+        time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin, A>(
+    mut caller: impl AsyncRead + AsyncWrite + Unpin,
+    accept: impl Future<Output = io::Result<(S, A)>>,
+    request: &[u8],
+) -> Result<()> {
+    let caller = async {
+        caller.write_all(request).await?;
+        caller.shutdown().await?;
+        let mut reply = Vec::new();
+        caller.read_to_end(&mut reply).await?;
+        ensure!(reply == b"reply", "{reply:?}");
+        Ok::<_, anyhow::Error>(())
+    };
+    let backend = async {
+        let (mut backend, _) = accept.await?;
+        let mut received = Vec::new();
+        backend.read_to_end(&mut received).await?;
+        ensure!(received == request, "{received:?}");
+        backend.write_all(b"reply").await?;
+        backend.shutdown().await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::try_join!(caller, backend)?;
+    Ok(())
+}

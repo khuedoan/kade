@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod catalog;
+mod endpoints;
 mod remote_cli;
 
 use anyhow::{Context as _, Result, ensure};
