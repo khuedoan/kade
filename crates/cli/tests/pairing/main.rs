@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod catalog;
+mod remote_cli;
 
 use anyhow::{Context as _, Result, ensure};
 use iroh::endpoint::Connection;
