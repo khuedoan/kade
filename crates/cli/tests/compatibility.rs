@@ -549,6 +549,145 @@ fn launch_syntax_keeps_command_arguments_and_resolves_explicit_targets() {
 }
 
 #[test]
+fn diagnostics_report_a_missing_or_invalid_runtime_directory() {
+    let state = support::private_runtime();
+    for action in ["status", "check", "diagnose"] {
+        for runtime in [None, Some(SECRET)] {
+            let mut command = Command::new(HOST);
+            command
+                .env_remove("KADE_SOCKET")
+                .env("XDG_STATE_HOME", state.path())
+                .env_remove("XDG_RUNTIME_DIR");
+            if let Some(runtime) = runtime {
+                command.env("XDG_RUNTIME_DIR", runtime);
+            }
+
+            let output = command.args(["server", action]).output().unwrap();
+            assert_eq!(output.status.success(), action != "check");
+
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["state"], "offline");
+            assert!(
+                report["advice"]
+                    .as_str()
+                    .unwrap()
+                    .contains("XDG_RUNTIME_DIR")
+            );
+            assert!(!report.to_string().contains(SECRET));
+        }
+    }
+}
+
+#[test]
+fn a_full_socket_queue_times_out_before_the_probe() {
+    let dir = support::private_runtime();
+    let socket = dir.path().join(SECRET);
+    let listener = support::listen(&socket);
+    net::listen(&listener, 0).unwrap();
+    let queued = UnixStream::connect(&socket).unwrap();
+
+    let mut child = Process(
+        client(Path::new(HOST), &socket, &["server", "check"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let status = child.wait("server diagnostics");
+    assert!(!status.success());
+    let report: Value = serde_json::from_reader(child.0.stdout.take().unwrap()).unwrap();
+    assert_eq!(report["state"], "unresponsive");
+    assert!(!report.to_string().contains(SECRET));
+
+    drop(queued);
+}
+
+#[test]
+fn check_times_out_when_a_host_accepts_without_answering() {
+    let dir = support::private_runtime();
+    let socket = dir.path().join("silent.sock");
+    let listener = support::listen(&socket);
+    let mut child = client(Path::new(HOST), &socket, &["server", "check"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stream = support::accept(&listener);
+    assert_eq!(frame::read_frame(&mut stream).unwrap().0, PROBE);
+    support::expect_eof(&mut stream);
+
+    support::wait_for("CLI shutdown", || child.try_wait().unwrap());
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "unresponsive");
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn diagnostics_distinguish_offline_invalid_and_incompatible_hosts() {
+    let dir = support::private_runtime();
+    let missing = dir.path().join(SECRET);
+    let result = client(Path::new(HOST), &missing, &["server", "check"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()["state"],
+        "offline"
+    );
+
+    let report = api(&missing, &["server", "diagnose"]);
+    assert_eq!(report["state"], "offline");
+    assert!(!report.to_string().contains(SECRET));
+
+    for (reply, state) in [
+        (advertised(WORKSPACE_PROTOCOL + 1), "incompatible"),
+        ((PROBE, b"{}".to_vec()), "invalid_response"),
+        (
+            (b'e', ErrorCode::Rejected.encode(SECRET)),
+            "invalid_response",
+        ),
+    ] {
+        let check = scripted_host(&["server", "check"], &reply, None);
+        assert!(!check.status.success());
+
+        let output = scripted_host(&["server", "diagnose"], &reply, None);
+        assert!(output.status.success());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["state"], state);
+        assert!(!report.to_string().contains(SECRET));
+        assert_eq!(report["client_protocol"], WORKSPACE_PROTOCOL);
+
+        if state == "incompatible" {
+            assert_eq!(report["protocol"], WORKSPACE_PROTOCOL + 1);
+        }
+    }
+}
+
+fn check_capture_diagnostics(host: &Path, socket: &Path) {
+    let snapshot: WorkspaceSnapshot =
+        serde_json::from_value(api(socket, &["api", "catalog"])).unwrap();
+    let terminal = snapshot.catalog.process("main").unwrap();
+    let request = json!({"op":"terminal.capture","terminal":terminal}).to_string();
+    let mut capture = client(host, socket, &["api", "request", &request]);
+    let output = capture.env("RUST_LOG", "trace").output().unwrap();
+    assert!(output.status.success());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let bytes: Vec<u8> = serde_json::from_value(reply["output"].clone()).unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains(SECRET));
+    let trace = String::from_utf8(output.stderr).unwrap();
+    assert!(trace.contains("capture"), "{trace}");
+    assert!(!trace.contains(SECRET), "{trace}");
+    let quiet = capture.env("RUST_LOG", "off").output().unwrap();
+    assert!(quiet.status.success());
+    assert_eq!(quiet.stderr, b"");
+}
+
+#[test]
 fn rename_receipts_follow_only_actual_changes() {
     let dir = support::private_runtime();
     let path = dir.path().join("host.sock");
