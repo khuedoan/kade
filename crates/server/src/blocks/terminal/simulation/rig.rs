@@ -530,3 +530,225 @@ impl Link {
         events
     }
 }
+
+#[test]
+fn failed_resize_does_not_publish_the_size_and_retries_on_wake() {
+    let mut host = Host::new(1);
+    let viewer = host.attach(AttachMode::Active);
+    host.send(viewer.id, Input::SnapshotApplied);
+    let wanted = GridSize {
+        columns: 132,
+        rows: 43,
+    };
+
+    host.pane.lifecycle = Lifecycle::new(Box::new(Pty::RejectResize));
+    host.send(viewer.id, Input::Fit(wanted.try_into().unwrap()));
+    assert_eq!(GridSize::from(host.pane.block.grid), GridSize::INITIAL);
+    assert!(!viewer.output.try_iter().any(|frame| frame.0 == b's'));
+
+    host.pane.lifecycle = Lifecycle::new(Box::new(Pty::Ready));
+    host.step(Request::Wake);
+    assert_eq!(GridSize::from(host.pane.block.grid), wanted);
+    let sizes: Vec<_> = viewer
+        .output
+        .try_iter()
+        .filter(|frame| frame.0 == b's')
+        .collect();
+    assert_eq!(
+        sizes,
+        [Frame::new(
+            b's',
+            GridSize::encode(wanted.try_into().unwrap())
+        )]
+    );
+}
+
+#[test]
+fn timeout_reports_a_stalled_controller_disconnect() {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    let mut host = Host::new(1);
+    let owner = host.attach(AttachMode::Watch);
+    host.send(owner.id, Input::ClaimControl(Claim::Take, [1; 16]));
+    let start = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+    host.pane
+        .block
+        .display(b"\x1b[?2026h".as_slice().into(), None, &|_| {}, start);
+    let queue = &host.pane.block.viewers[0].output;
+    while !queue.is_full() {
+        queue.try_send(Frame::new(b'o', *b"x")).unwrap();
+    }
+
+    let lost = Cell::new(false);
+    let result = host
+        .pane
+        .step(Request::Wake, &host.shell, &mut Plain, &|event| {
+            if matches!(event, terminal::ProcessEvent::OwnerChanged(None)) {
+                lost.set(true);
+            }
+        });
+    assert!(result.is_continue());
+    assert!(lost.get());
+    assert!(owner.output.is_disconnected());
+}
+
+#[test]
+fn output_eof_releases_the_final_frame_before_the_child_exits() {
+    use kade_terminal::Emulator;
+    let mut host = Host::new(1);
+    let mut live = host.attach(AttachMode::Watch);
+    let mut decoder = Decoder::default();
+    let mut screen = Emulator::try_new().unwrap();
+    host.step(Request::Output(Output::Display(
+        b"\x1b[?2026hfinal".as_slice().into(),
+    )));
+    for event in live.receive(&mut decoder, usize::MAX) {
+        screen.apply(event).unwrap();
+    }
+    assert!(screen.synchronized_output().unwrap());
+    host.step(Request::OutputClosed);
+    host.step(Request::OutputClosed);
+    let events = live.receive(&mut decoder, usize::MAX);
+    assert!(matches!(events.as_slice(), [TerminalEvent::Released]));
+    for event in events {
+        screen.apply(event).unwrap();
+    }
+    assert!(!screen.synchronized_output().unwrap());
+    assert!(screen.screen().unwrap().grid_text().contains("final"));
+}
+
+#[test]
+fn timed_out_output_reaches_live_resumed_and_late_viewers() {
+    use kade_terminal::Emulator;
+    use std::time::Instant;
+
+    let mut host = Host::new(1);
+    let mut live = host.attach(AttachMode::Watch);
+    let mut decoder = Decoder::default();
+    let mut screen = Emulator::try_new().unwrap();
+    host.step(Request::Output(Output::Display(
+        b"\x1b[?2026hfinal".as_slice().into(),
+    )));
+    for event in live.receive(&mut decoder, usize::MAX) {
+        screen.apply(event).unwrap();
+    }
+    assert!(screen.synchronized_output().unwrap());
+    let mut paused = Decoder::default();
+    host.attach(AttachMode::Watch)
+        .receive(&mut paused, usize::MAX);
+    let due = Instant::now() + Duration::from_secs(1);
+    host.pane.block.release_due(due);
+    host.pane.block.release_due(due);
+    let events = live.receive(&mut decoder, usize::MAX);
+    assert!(matches!(events.as_slice(), [TerminalEvent::Released]));
+    for event in events {
+        screen.apply(event).unwrap();
+    }
+    assert!(!screen.synchronized_output().unwrap());
+
+    let events = host.reconnect(&paused).receive(&mut paused, usize::MAX);
+    assert!(matches!(
+        events.as_slice(),
+        [
+            TerminalEvent::Resumed,
+            TerminalEvent::Released,
+            TerminalEvent::Program(_)
+        ]
+    ));
+    assert_eq!(paused.position(), decoder.position());
+
+    let mut late = Emulator::try_new().unwrap();
+    for event in host
+        .attach(AttachMode::Watch)
+        .receive(&mut Decoder::default(), usize::MAX)
+    {
+        late.apply(event).unwrap();
+    }
+    assert!(!late.synchronized_output().unwrap());
+    assert_eq!(late.screen().unwrap().grid_text().trim(), "final");
+}
+
+#[test]
+fn held_exit_finishes_synchronized_output_for_live_and_late_viewers() {
+    use kade_terminal::Emulator;
+
+    let mut host = Host::new(1);
+    host.shell.job = Some(Job::KeepOpen);
+    let live = host.attach(AttachMode::Watch);
+    host.step(Request::Output(Output::Display(
+        b"\x1b[?2026hfinal".as_slice().into(),
+    )));
+    host.step(Request::ChildExited(Exit {
+        code: 0,
+        writers_remain: false,
+        elapsed: Duration::ZERO,
+    }));
+    host.step(Request::OutputClosed);
+
+    for mut link in [live, host.attach(AttachMode::Watch)] {
+        let mut screen = Emulator::try_new().unwrap();
+        for event in link.receive(&mut Decoder::default(), usize::MAX) {
+            screen.apply(event).unwrap();
+        }
+        assert!(!screen.synchronized_output().unwrap());
+        let text = screen.screen().unwrap().grid_text();
+        assert!(text.contains("final"));
+        assert!(text.contains("Press Enter to close"));
+    }
+}
+
+#[test]
+fn a_cell_size_change_reaches_every_viewer() {
+    let mut host = Host::new(1);
+    let owner = host.attach(AttachMode::Active);
+    let watcher = host.attach(AttachMode::Watch);
+    host.send(owner.id, Input::SnapshotApplied);
+    let grid = host.pane.block.grid.with_cells(12, 23).unwrap();
+    host.send(owner.id, Input::Fit(grid));
+    assert_eq!(host.pane.block.grid, grid);
+    for link in [owner, watcher] {
+        let resized = Frame::new(b's', GridSize::encode(grid));
+        assert!(link.output.try_iter().any(|frame| frame == resized));
+    }
+}
+
+#[test]
+fn delayed_snapshot_and_resume_each_deliver_live_bytes_once() {
+    use kade_terminal::Emulator;
+
+    let mut host = Host::new(1);
+    let mut decoder = Decoder::default();
+    let mut screen = Emulator::try_new().unwrap();
+    for (before, after, expected) in [(b'A', b'B', "AB"), (b'C', b'D', "ABCD")] {
+        host.step(Request::Output(Output::Display([before].into())));
+        let view = reconnect(&decoder);
+        assert!(
+            matches!(view, ViewStart::Screen { position, .. } if position.is_some() == (before == b'C'))
+        );
+        let (start, receive) = host.subscribe(view);
+        host.step(Request::Output(Output::Display([after].into())));
+        let mut link = Link::encode(start, receive);
+        for event in link.receive(&mut decoder, usize::MAX) {
+            screen.apply(event).unwrap();
+        }
+        assert_eq!(screen.screen().unwrap().grid_text().trim(), expected);
+        host.step(Request::Detach(link.id));
+    }
+}
+
+#[test]
+fn abandoned_snapshot_does_not_consume_a_viewer_slot() {
+    let mut host = Host::new(1);
+    let (reply, response) = mpsc::sync_channel(1);
+    drop(response);
+    let (output, _receive) = flume::bounded(OUTPUT_QUEUE);
+    host.step(Request::Attach(Registration {
+        start: AttachMode::Active.into(),
+        output,
+        drained: mpsc::channel().1,
+        reply,
+    }));
+    assert!(host.pane.block.viewers.is_empty());
+    assert_eq!(host.status().controller, None);
+}
