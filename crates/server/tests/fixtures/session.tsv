@@ -1,0 +1,195 @@
+input	0	0	false
+input	0	1	false
+input	0	2	false
+input	0	18446744073709551615	false
+input	1	0	false
+input	1	1	true
+input	1	2	false
+input	1	18446744073709551615	false
+input	2	0	false
+input	2	1	false
+input	2	2	true
+input	2	18446744073709551615	false
+input	18446744073709551615	0	false
+input	18446744073709551615	1	false
+input	18446744073709551615	2	false
+input	18446744073709551615	18446744073709551615	true
+start
+0	take	e0	-
+1	request	e0	1
+0	drop	e1	-
+1	drop	-	-
+0	reconnect	e0	-
+1	reconnect	e0	1
+start
+0	take	e0	-
+1	request	e0	1
+0	drop	e1	-
+1	drop	-	-
+1	reconnect	e1	-
+0	reconnect	e0	1
+start
+0	take	e0	-
+1	request	e0	1
+1	drop	e0	-
+0	drop	-	-
+0	reconnect	e0	-
+1	reconnect	e0	1
+start
+0	take	e0	-
+1	request	e0	1
+1	drop	e0	-
+0	drop	-	-
+1	reconnect	e1	-
+0	reconnect	e0	1
+start
+0	take	e0	-
+0	drop	-	-
+1	request	e1	-
+0	reconnect	e1	0
+start
+0	take	e0	-
+2	request	e0	2
+1	request	e0	1,2
+0	drop	e1	2
+1	release	e2	-
+0	reconnect	e2	0
+start
+0	focus	a0	-
+1	request	a0	1
+1	drop	a0	-
+1	focus	a1	-
+2	focus	a2	-
+3	request	a2	3
+1	request	a2	3,1
+start
+0	focus	a0	-
+1	request	a0	1
+1	drop	a0	-
+1	focus	a1	-
+0	request	a1	0
+1	request	e1	0
+1	drop	e0	-
+1	reconnect	e1	0
+1	release	e0	-
+start
+0	focus	a0	-
+1	request	a0	1
+1	release	a0	-
+2	focus	a2	-
+start
+0	focus	a0	-
+1	request	a0	1
+1	drop	a0	-
+2	focus	a2	-
+1	reconnect	a2	1
+2	release	e1	-
+start
+0	take	e0	-
+1	request	e0	1
+1	drop	e0	-
+2	focus	e0	-
+start
+0	take	e0	-
+1	take	e1	0
+2	take	e2	1,0
+2	release	e1	0
+start
+0	take	e0	-
+1	request	e0	1
+2	request	e0	2,1
+1	drop	e0	2
+1	reconnect	e0	2,1
+0	release	e2	1
+start
+0	take	e0	-
+1	request	e0	1
+2	request	e0	2,1
+2	drop	e0	1
+0	release	e1	-
+2	reconnect	e1	2
+start
+0	take	e0	-
+1	request	e0	1
+2	request	e0	2,1
+1	release	e0	2
+1	reconnect	e0	1,2
+0	release	e1	2
+start
+0	take	e0	-
+1	take	e1	0
+2	take	e2	1,0
+0	drop	e2	1
+0	reconnect	e2	1,0
+2	release	e1	0
+start
+0	take	e0	-
+1	request	e0	1
+2	request	e0	2,1
+1	drop	e0	2
+3	take	e3	0,2
+1	reconnect	e3	0,1,2
+3	release	e0	1,2
+start
+0	take	e0	-
+1	request	e0	1
+2	request	e0	2,1
+1	request	e0	2,1
+0	release	e2	1
+2	release	e1	-
+start
+0	take	e0	-
+1	take	e1	0
+2	request	e1	0,2
+3	request	e1	0,3,2
+0	request	e1	0,3,2
+1	release	e0	3,2
+0	release	e3	2
+start
+0	focus	a0	-
+1	request	a0	1
+0	request	e0	1
+2	take	e2	0,1
+3	request	e2	0,3,1
+2	release	e0	3,1
+start
+0	focus	a0	-
+1	focus	a1	-
+2	request	a1	2
+0	focus	a1	2
+2	release	a1	-
+1	release	a0	-
+0	focus	a0	-
+start
+0	take	e0	-
+1	request	e0	1
+2	request	e0	2,1
+0	drop	e2	1
+2	drop	e1	-
+1	drop	-	-
+2	reconnect	e2	-
+1	reconnect	e2	1
+0	reconnect	e0	2,1
+0	release	e2	1
+start
+0	take	e0	-
+1	request	e0	1
+0	drop	e1	-
+2	take	e2	1
+0	reconnect	e2	0,1
+2	release	e0	1
+start
+0	take	e0	-
+1	take	e1	0
+1	drop	e0	-
+2	take	e2	0
+1	reconnect	e2	0,1
+3	request	e2	0,3,1
+2	release	e0	3,1
+start
+0	take	e0	-
+1	request	e0	1
+2	request	e0	2,1
+0	reconnect	e0	2,1
+1	reconnect	e0	2,1
+0	release	e2	1

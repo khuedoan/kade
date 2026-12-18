@@ -223,3 +223,98 @@ fn replacement_arrives_before_the_previous_stream_closes() {
     host.send(new.id, Input::UserBytes(b"new".to_vec()));
     assert_eq!(host.writes.try_recv().unwrap(), b"new");
 }
+
+#[test]
+fn lean_session_traces() {
+    let mut cases = include_str!("../../../tests/fixtures/session.tsv").split("start\n");
+
+    for line in cases.next().unwrap().lines() {
+        let [kind, queued, active, accepted]: [&str; 4] =
+            line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        assert_eq!(kind, "input");
+
+        let issued = queued.parse().unwrap();
+        let delivered = QueuedInput::new(issued, issued, Input::Focus)
+            .and_then(|input| input.deliver(active.parse().unwrap()));
+
+        assert_eq!(
+            delivered.is_some(),
+            accepted.parse::<bool>().unwrap(),
+            "{line}"
+        );
+    }
+
+    for trace in cases {
+        let mut host = Host::new(1);
+        let mut links: [Option<rig::Link>; 4] = Default::default();
+
+        for line in trace.lines() {
+            let [client, action, owner, waiting]: [&str; 4] =
+                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let client: u8 = client.parse().unwrap();
+            let c = usize::from(client);
+
+            if action == "drop" {
+                host.step(Request::Detach(links[c].take().unwrap().id));
+            } else {
+                let old = if action == "reconnect" {
+                    links[c].take()
+                } else {
+                    None
+                };
+                let link = links[c].get_or_insert_with(|| host.attach(AttachMode::Watch));
+
+                let key = [client + 1; 16];
+                let input = match action {
+                    "focus" => Input::Focus,
+                    "take" => Input::ClaimControl(Claim::Take, key),
+                    "request" | "reconnect" => Input::ClaimControl(Claim::Request, key),
+                    "release" => Input::ClaimControl(Claim::Release, key),
+                    _ => panic!("{action}"),
+                };
+                host.send(link.id, input);
+
+                if let Some(old) = old {
+                    host.step(Request::Detach(old.id));
+                }
+            }
+
+            let id = |n: &str| links[n.parse::<usize>().unwrap()].as_ref().unwrap().id;
+            let controller = if owner == "-" {
+                None
+            } else {
+                let attachment = id(&owner[1..]);
+                Some(match &owner[..1] {
+                    "e" => PaneController::Explicit { attachment },
+                    "a" => PaneController::Automatic { attachment },
+                    _ => panic!("{owner}"),
+                })
+            };
+            let waiting = waiting.split(',').filter(|&n| n != "-").map(id).collect();
+
+            assert_eq!(
+                host.status(),
+                PaneControlStatus {
+                    controller,
+                    waiting
+                },
+                "{line}\n{trace}"
+            );
+
+            for (byte, link) in (0_u8..).zip(&links) {
+                let Some(link) = link else { continue };
+
+                host.send(link.id, Input::Bytes(vec![byte]));
+                let allowed = owner
+                    .strip_prefix(['e', 'a'])
+                    .is_some_and(|n| id(n) == link.id);
+
+                assert_eq!(
+                    host.writes.try_recv().ok(),
+                    allowed.then_some(vec![byte]),
+                    "{line}"
+                );
+            }
+        }
+    }
+}
