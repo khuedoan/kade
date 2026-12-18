@@ -1,6 +1,7 @@
 //! Serialize writes while readers keep the last published workspace.
 
 mod edit;
+mod recovery;
 mod starts;
 mod waiters;
 
@@ -24,6 +25,7 @@ use kade_protocol::api::session::SessionCreateReceipt;
 use kade_protocol::api::window::WindowBuildReceipt;
 use kade_protocol::{BlockId, BootId, ProcessRef, RequestId, SessionId};
 use kade_session::Presence;
+use recovery::SaveReason;
 use starts::Starts;
 pub(super) use starts::{Claim, Start, StartReceipt};
 use std::mem;
