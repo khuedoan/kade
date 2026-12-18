@@ -709,3 +709,270 @@ async fn named_uploads_require_grants_and_keep_existing_entries() -> Result<()> 
     })
     .await?
 }
+
+#[tokio::test]
+async fn copy_resolves_home_paths_on_the_publisher_and_checks_the_whole_replacement() -> Result<()>
+{
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let home = fs::canonicalize(workspace.path())?;
+        let client = private_runtime()?;
+        let root = client.path();
+        let id = output(run(root, "client", &["id"], "").await?)?;
+        let inbox = home.join("inbox");
+        fs::create_dir(&inbox)?;
+        let host = Publisher::serve(
+            &home,
+            &["--allow", &id, "--write-dir", inbox.to_str().unwrap()],
+        )
+        .await?;
+        let copy = |args: &[&str]| with_input(cli(root, "client", "cp", args), &host.ticket);
+        fs::write(root.join("first"), b"local")?;
+        fs::write(root.join("second"), b"new")?;
+        fs::write(inbox.join("first"), b"remote")?;
+        fs::create_dir(inbox.join("second"))?;
+        let upload = ["--replace", "first", "second", ":~/inbox"];
+        assert!(!copy(&upload).await?.status.success());
+        assert_eq!(fs::read(inbox.join("first"))?, b"remote");
+        fs::remove_dir(inbox.join("second"))?;
+        fs::write(inbox.join("second"), b"old")?;
+        for _ in 0..2 {
+            assert_eq!(output(copy(&upload).await?)?.lines().count(), 2);
+            assert_eq!(fs::read(inbox.join("first"))?, b"local");
+            assert_eq!(fs::read(inbox.join("second"))?, b"new");
+        }
+
+        let local = root.join("saved");
+        fs::create_dir(&local)?;
+        fs::write(local.join("first"), b"previous")?;
+        fs::write(local.join("second"), b"previous")?;
+        let rejected = ["--replace", ":inbox/first", ":./inbox/missing", "saved"];
+        assert!(!copy(&rejected).await?.status.success());
+        assert_eq!(fs::read(local.join("first"))?, b"previous");
+        for sources in [&[":inbox/first", ":./inbox/second"][..], &[":~/inbox/*"]] {
+            let mut args = vec!["--replace"];
+            args.extend(sources);
+            args.push("saved");
+            assert_eq!(output(copy(&args).await?)?.lines().count(), 2);
+            assert_eq!(fs::read(local.join("first"))?, b"local");
+            assert_eq!(fs::read(local.join("second"))?, b"new");
+        }
+        for target in [
+            ":outside",
+            ":~/outside",
+            ":inbox/../outside",
+            ":~other/outside",
+        ] {
+            assert!(!copy(&["first", target]).await?.status.success());
+            assert!(!home.join("outside").exists());
+        }
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn a_quoted_remote_pattern_selects_paths_and_keeps_links_out() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let host = Publisher::serve(&root, &["--allow", &id]).await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+
+        for folder in ["build-a", "build-b", "elsewhere", "saved"] {
+            fs::create_dir(root.join(folder))?;
+        }
+        for path in [
+            "build-a/report1.txt",
+            "build-b/report2.txt",
+            "build-b/reportZ.txt",
+            "build-a/.hidden.txt",
+            "build-a/notes[.txt",
+            "elsewhere/report3.txt",
+        ] {
+            fs::write(root.join(path), path)?;
+        }
+        symlink(root.join("elsewhere"), root.join("build-c"))?;
+        symlink(
+            root.join("elsewhere/report3.txt"),
+            root.join("build-a/report4.txt"),
+        )?;
+
+        let pattern = format!(":{}/build-?/report[1-4].t*t", root.display());
+        let result = copy(&["--progress", &pattern, "saved"]).await?;
+        let progress = String::from_utf8(result.stderr.clone())?;
+        assert!(progress.contains("1/2  100%") && progress.contains("2/2  100%"));
+        let paths = output(result)?;
+        assert_eq!(
+            paths.lines().collect::<Vec<_>>(),
+            [
+                root.join("saved/report1.txt").to_str().unwrap(),
+                root.join("saved/report2.txt").to_str().unwrap(),
+            ]
+        );
+        assert_eq!(
+            fs::read(root.join("saved/report1.txt"))?,
+            b"build-a/report1.txt"
+        );
+        assert_eq!(
+            fs::read(root.join("saved/report2.txt"))?,
+            b"build-b/report2.txt"
+        );
+        assert_eq!(fs::read_dir(root.join("saved"))?.count(), 2);
+        fs::remove_file(root.join("build-b/report2.txt"))?;
+        assert_eq!(
+            output(copy(&[&pattern, "saved"]).await?)?,
+            root.join("saved/report1.txt").to_str().unwrap()
+        );
+        assert_eq!(
+            fs::read(root.join("saved/report2.txt"))?,
+            b"build-b/report2.txt"
+        );
+
+        let negated = format!(":{}/build-?/report[!1-4].txt", root.display());
+        output(copy(&[&negated, "saved/alternate"]).await?)?;
+        assert_eq!(
+            fs::read(root.join("saved/alternate"))?,
+            b"build-b/reportZ.txt"
+        );
+
+        let link = format!(":{}/build-c/*.txt", root.display());
+        assert!(!copy(&[&link, "blocked"]).await?.status.success());
+        let through_link = format!(":{}/build-c/report3.txt", root.display());
+        assert!(
+            !copy(&["--literal", &through_link, "blocked"])
+                .await?
+                .status
+                .success()
+        );
+        assert!(!copy(&["build-c/report3.txt", ":"]).await?.status.success());
+        symlink(root.join("saved"), root.join("alias"))?;
+        assert!(!copy(&[&negated, "alias/through"]).await?.status.success());
+        assert!(!root.join("saved/through").exists());
+        let absent = format!(":{}/build-*/absent*", root.display());
+        let absent = copy(&[&absent, "blocked"]).await?;
+        assert!(!absent.status.success());
+        let error = String::from_utf8(absent.stderr)?;
+        assert!(error.contains("No files match the remote pattern") && error.contains("--literal"));
+        let literal = format!(":{}/build-a/notes[.txt", root.display());
+        let invalid = copy(&["--wildcard", &literal, "blocked"]).await?;
+        assert!(!invalid.status.success());
+        let error = String::from_utf8(invalid.stderr)?;
+        assert!(error.contains("Invalid remote wildcard pattern") && error.contains("--literal"));
+        assert!(!root.join("blocked").exists());
+        output(copy(&[&literal, "saved"]).await?)?;
+        assert_eq!(
+            fs::read(root.join("saved/notes[.txt"))?,
+            b"build-a/notes[.txt"
+        );
+
+        fs::write(root.join("saved/alternate"), b"local")?;
+        assert!(!copy(&[&negated, "saved/alternate"]).await?.status.success());
+        output(copy(&["--replace", &negated, "saved/alternate"]).await?)?;
+        assert_eq!(
+            fs::read(root.join("saved/alternate"))?,
+            b"build-b/reportZ.txt"
+        );
+        symlink(root.join("saved/alternate"), root.join("link"))?;
+        assert!(
+            !copy(&["--replace", &literal, "link"])
+                .await?
+                .status
+                .success()
+        );
+        assert!(root.join("link").symlink_metadata()?.is_symlink());
+        assert_eq!(
+            fs::read(root.join("saved/alternate"))?,
+            b"build-b/reportZ.txt"
+        );
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn bracketed_sources_prefer_exact_names_and_allow_either_spelling() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let host = Publisher::serve(&root, &["--allow", &id]).await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let remote = |name: &str| format!(":{}/{name}", root.display());
+
+        for directory in [
+            "[slug]",
+            "[slug]/[...all]",
+            "s",
+            "saved",
+            "literal",
+            "pattern",
+        ] {
+            fs::create_dir(root.join(directory))?;
+        }
+        for name in [
+            "[id].tsx",
+            "i.tsx",
+            "[slug]/[...all]/page.tsx",
+            "[slug]/page.tsx",
+            "s/page.tsx",
+        ] {
+            fs::write(root.join(name), name)?;
+        }
+        let bracketed = remote("[id].tsx");
+        for (flags, destination, name) in [
+            (&[][..], "saved/", "[id].tsx"),
+            (&["--literal"][..], "literal/", "[id].tsx"),
+            (&["--wildcard"][..], "pattern/", "i.tsx"),
+        ] {
+            let mut args = flags.to_vec();
+            args.extend([&bracketed, destination]);
+            output(copy(&args).await?)?;
+            let directory = root.join(destination);
+            assert_eq!(fs::read_to_string(directory.join(name))?, name);
+            assert_eq!(fs::read_dir(directory)?.count(), 1);
+        }
+        for name in [
+            "[slug]/[...all]/page.tsx",
+            "[slug]/page.tsx",
+            "[slug]/*.tsx",
+            "*/[...all]/page.tsx",
+        ] {
+            let source = remote(name);
+            let expected = match name {
+                "[slug]/*.tsx" => "[slug]/page.tsx",
+                "*/[...all]/page.tsx" => "[slug]/[...all]/page.tsx",
+                _ => name,
+            };
+            output(copy(&["--replace", &source, "page.tsx"]).await?)?;
+            assert_eq!(fs::read_to_string(root.join("page.tsx"))?, expected);
+        }
+        output(copy(&["-r", "-T", &remote("[slug]"), "renamed"]).await?)?;
+        assert_eq!(
+            fs::read_to_string(root.join("renamed/page.tsx"))?,
+            "[slug]/page.tsx"
+        );
+        fs::remove_file(root.join("[id].tsx"))?;
+        let result = copy(&["-T", &bracketed, "wildcard-result"]).await?;
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr)?.contains("Use -T with one source"));
+        output(copy(&[&bracketed, "fallback"]).await?)?;
+        assert_eq!(fs::read_to_string(root.join("fallback"))?, "i.tsx");
+
+        symlink("[slug]", root.join("[link]"))?;
+        let source = remote("[link]/*.tsx");
+        let rejected = copy(&[&source, "linked"]).await?;
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8(rejected.stderr)?.contains("--follow-parents"));
+        assert!(!root.join("linked").exists());
+        output(copy(&["--follow-parents", &source, "linked"]).await?)?;
+        assert_eq!(fs::read_to_string(root.join("linked"))?, "[slug]/page.tsx");
+        Ok(())
+    })
+    .await?
+}
