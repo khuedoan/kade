@@ -1,3 +1,6 @@
+mod login;
+pub(crate) use login::LoginEnvironment;
+
 use crate::terminfo;
 use portable_pty::CommandBuilder;
 #[cfg(any(test, target_os = "macos"))]
