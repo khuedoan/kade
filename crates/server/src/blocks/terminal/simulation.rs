@@ -1,6 +1,7 @@
 mod admission;
 mod replies;
 mod rig;
+mod timeline;
 
 use super::{ATTACHMENT_LIMIT, OUTPUT_QUEUE, Output, Request};
 use kade_client::terminal::QueuedInput;
