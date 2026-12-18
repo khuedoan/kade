@@ -1,5 +1,6 @@
 mod admission;
 mod attachment;
+mod benchmark;
 mod replies;
 mod rig;
 mod timeline;
