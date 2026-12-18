@@ -1105,3 +1105,162 @@ async fn concurrent_uploads_commit_once_and_a_rebuilt_folder_receives_new_upload
     })
     .await?
 }
+
+#[tokio::test]
+async fn recursive_download_batches_check_every_target_before_refresh() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let client = output(run(&root, "client", &["id"], "").await?)?;
+        let host = Publisher::serve(&root, &["--allow", &client]).await?;
+        let tree = root.join("tree");
+        fs::create_dir_all(tree.join("nested"))?;
+        fs::write(tree.join("nested/child"), b"same")?;
+        fs::write(tree.join("nested/stable"), b"stable")?;
+        fs::create_dir(root.join("saved"))?;
+
+        let tree_source = format!(":{}", tree.display());
+        let later_source = format!(":{}/later", root.display());
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let args = ["-r", &tree_source, &later_source, "saved"];
+        let refresh = ["-r", "--refresh", &tree_source, &later_source, "saved"];
+        let saved = root.join("saved/tree");
+        let first = copy(&args).await?;
+        assert!(!first.status.success());
+        assert_eq!(first.stdout, [] as [u8; 0]);
+        assert_eq!(fs::read_dir(root.join("saved"))?.count(), 0);
+
+        fs::write(root.join("later"), b"later")?;
+        assert_eq!(output(copy(&args).await?)?.lines().count(), 2);
+        let stable = fs::metadata(saved.join("nested/stable"))?.ino();
+        fs::write(saved.join("keep"), b"local only")?;
+        fs::write(tree.join("nested/missing"), b"add this")?;
+        fs::create_dir(tree.join("empty"))?;
+        fs::write(tree.join("nested/child"), b"diff")?;
+        let conflict = copy(&args).await?;
+        assert!(!conflict.status.success());
+        assert_eq!(conflict.stdout, [] as [u8; 0]);
+        assert!(String::from_utf8_lossy(&conflict.stderr).contains("contents differ"));
+        assert!(String::from_utf8_lossy(&conflict.stderr).contains("--refresh"));
+        assert!(!saved.join("empty").exists() && !saved.join("nested/missing").exists());
+        assert_eq!(fs::read(saved.join("nested/child"))?, b"same");
+
+        let later = root.join("saved/later");
+        fs::remove_file(&later)?;
+        fs::create_dir(&later)?;
+        let conflict = copy(&refresh).await?;
+        assert!(!conflict.status.success());
+        assert_eq!(conflict.stdout, [] as [u8; 0]);
+        assert_eq!(fs::read(saved.join("nested/child"))?, b"same");
+        assert!(!saved.join("empty").exists());
+        fs::remove_dir(&later)?;
+
+        symlink(root.join("later"), saved.join("nested/missing"))?;
+        assert!(!copy(&args).await?.status.success());
+        assert!(saved.join("nested/missing").is_symlink());
+        assert_eq!(output(copy(&refresh).await?)?.lines().count(), 2);
+        assert!(!saved.join("nested/missing").is_symlink());
+        assert_eq!(fs::read(root.join("later"))?, b"later");
+        assert_eq!(fs::metadata(saved.join("nested/stable"))?.ino(), stable);
+        assert_eq!(fs::read(saved.join("nested/child"))?, b"diff");
+        assert_eq!(fs::read(saved.join("nested/missing"))?, b"add this");
+        assert_eq!(fs::read(saved.join("keep"))?, b"local only");
+        assert_eq!(fs::read(later)?, b"later");
+        assert!(saved.join("empty").is_dir());
+        assert_eq!(output(copy(&args).await?)?.lines().count(), 2);
+
+        let exact = ["-rT", &tree_source, "project"];
+        let copy = || with_input(cli(&root, "client", "cp", &exact), &host.ticket);
+        output(copy().await?)?;
+        output(copy().await?)?;
+        assert!(root.join("project/nested").is_dir());
+        assert!(!root.join("project/tree").exists());
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn named_upload_batches_check_sources_and_destinations_before_refresh() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let client = output(run(&root, "client", &["id"], "").await?)?;
+        let inbox = root.join("inbox");
+        kade_paths::private_directory(&inbox)?;
+        let host = Publisher::serve(
+            &root,
+            &["--allow", &client, "--write-dir", inbox.to_str().unwrap()],
+        )
+        .await?;
+        let target = format!(":{}/", inbox.display());
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        fs::create_dir(root.join("tree"))?;
+        fs::write(root.join("tree/original"), b"old")?;
+        fs::write(root.join("tree/stable"), b"stable")?;
+        let args = ["-r", "tree", "later", &target];
+        let refresh = ["-r", "--refresh", "tree", "later", &target];
+
+        let missing = copy(&args).await?;
+        assert!(!missing.status.success());
+        assert_eq!(missing.stdout, [] as [u8; 0]);
+        assert_eq!(fs::read_dir(&inbox)?.count(), 0);
+        let unreadable = root.join("later/blocked");
+        fs::create_dir(root.join("later"))?;
+        fs::write(&unreadable, b"unreadable")?;
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000))?;
+        if geteuid().as_raw() != 0 {
+            let blocked = copy(&args).await?;
+            assert!(!blocked.status.success());
+            assert_eq!(blocked.stdout, [] as [u8; 0]);
+            assert!(!inbox.join("tree").exists());
+        }
+        fs::remove_file(unreadable)?;
+        fs::remove_dir(root.join("later"))?;
+        fs::write(root.join("later"), b"later")?;
+        fs::create_dir(inbox.join("later"))?;
+        let blocked = copy(&args).await?;
+        assert!(!blocked.status.success());
+        assert_eq!(blocked.stdout, [] as [u8; 0]);
+        assert!(!inbox.join("tree").exists());
+        assert!(inbox.join("later").is_dir());
+        fs::remove_dir(inbox.join("later"))?;
+
+        assert_eq!(output(copy(&args).await?)?.lines().count(), 2);
+        let stable = fs::metadata(inbox.join("tree/stable"))?.ino();
+        fs::write(inbox.join("tree/keep"), b"remote only")?;
+        fs::write(root.join("tree/missing"), b"add this")?;
+        fs::write(root.join("tree/original"), b"new")?;
+        let conflict = copy(&args).await?;
+        assert!(!conflict.status.success());
+        assert!(String::from_utf8(conflict.stderr)?.contains("--refresh"));
+        assert!(!inbox.join("tree/missing").exists());
+        assert_eq!(fs::read(inbox.join("tree/original"))?, b"old");
+
+        let replacement = format!(":{}/tree/original", inbox.display());
+        assert!(
+            !copy(&["--replace", "tree/original", &replacement])
+                .await?
+                .status
+                .success()
+        );
+        symlink(root.join("later"), inbox.join("tree/missing"))?;
+        assert!(!copy(&args).await?.status.success());
+        assert!(inbox.join("tree/missing").is_symlink());
+        assert_eq!(fs::read(inbox.join("tree/original"))?, b"old");
+        assert_eq!(output(copy(&refresh).await?)?.lines().count(), 2);
+        assert!(!inbox.join("tree/missing").is_symlink());
+        assert_eq!(fs::read(root.join("later"))?, b"later");
+        assert_eq!(fs::read(inbox.join("tree/original"))?, b"new");
+        assert_eq!(fs::read(inbox.join("tree/missing"))?, b"add this");
+        assert_eq!(fs::read(inbox.join("tree/keep"))?, b"remote only");
+        assert_eq!(fs::metadata(inbox.join("tree/stable"))?.ino(), stable);
+        assert_eq!(output(copy(&args).await?)?.lines().count(), 2);
+        Ok(())
+    })
+    .await?
+}
