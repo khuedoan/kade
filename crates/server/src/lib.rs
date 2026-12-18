@@ -1,6 +1,7 @@
 //! Run a shared workspace and its persistent terminal processes.
 
 mod admission;
+mod platform;
 pub mod publisher;
 mod shell;
 pub mod terminfo;
