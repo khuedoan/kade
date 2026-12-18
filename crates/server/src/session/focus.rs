@@ -221,3 +221,78 @@ impl Sessions {
         Ok(committed.version)
     }
 }
+
+#[test]
+fn lean_active_window() {
+    use super::windows::window;
+    use kade_protocol::api::window::SplitAxis;
+    use std::num::NonZeroU128;
+    use std::slice::from_ref;
+    let traces = include_str!("../../tests/fixtures/active-window.tsv");
+    assert_eq!(traces.lines().count(), 160);
+    for trace in traces.lines() {
+        let [recent, visible, expected, pane]: [&str; 4] =
+            trace.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let indices = |s: &str| {
+            s.bytes()
+                .filter(|b| *b != b'-')
+                .map(|b| usize::from(b - b'0'))
+                .collect::<Vec<_>>()
+        };
+        let windows = || {
+            (1..=4)
+                .map(|n| {
+                    let id = NonZeroU128::new(n).unwrap();
+                    window(WindowId(id), BlockId(id), None, String::new())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut history = History::default();
+        let mut all = windows();
+        let mut pane_history = History::default();
+        let mut split = all[0].clone();
+        for i in 1..4u8 {
+            split
+                .layout
+                .blocks
+                .push(all[usize::from(i)].layout.blocks[0]);
+            assert!(split.layout.tree.split(i - 1, i, SplitAxis::Horizontal));
+        }
+        for index in indices(recent).into_iter().rev() {
+            let block = all[index].layout.blocks[0];
+            select(&mut all, index, block, false);
+            history.remember(&all);
+            split.focus = WindowFocus::new(block);
+            pane_history.remember(from_ref(&split));
+        }
+        let mut shown: Vec<_> = indices(visible)
+            .iter()
+            .map(|&index| all[index].clone())
+            .collect();
+        history.reconcile(&mut shown);
+        let selected: Vec<_> = shown
+            .iter()
+            .filter(|w| w.focus.is_active)
+            .map(|w| w.id)
+            .collect();
+        let choice = indices(expected).first().map(|&index| &all[index]);
+        assert_eq!(
+            selected.as_slice(),
+            choice.map(|w| w.id).as_slice(),
+            "{trace}"
+        );
+        let open: Vec<_> = shown.iter().map(|w| w.layout.blocks[0]).collect();
+        let missing = WindowFocus::new(BlockId(NonZeroU128::MAX));
+        let candidates = pane_history
+            .blocks
+            .get(&split.id)
+            .into_iter()
+            .flat_map(Trail::candidates);
+        let focus = missing.reconciled(&open, &[], candidates);
+        assert_eq!(
+            focus.map(|f| f.focused_block_id),
+            indices(pane).first().map(|&i| all[i].layout.blocks[0]),
+            "{trace}"
+        );
+    }
+}
