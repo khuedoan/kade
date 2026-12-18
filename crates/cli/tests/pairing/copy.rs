@@ -1264,3 +1264,159 @@ async fn named_upload_batches_check_sources_and_destinations_before_refresh() ->
     })
     .await?
 }
+
+#[tokio::test]
+async fn updating_a_private_file_keeps_its_returned_path() -> Result<()> {
+    let (workspace, _socket) = workspace()?;
+    let root = fs::canonicalize(workspace.path())?;
+    let id = output(run(&root, "client", &["id"], "").await?)?;
+    let other = output(run(&root, "other", &["id"], "").await?)?;
+    let host = Publisher::serve(&root, &["--allow", &id, "--allow", &other]).await?;
+    let copy = |device, args: &[&str]| with_input(cli(&root, device, "cp", args), &host.ticket);
+
+    fs::write(root.join("note"), b"first")?;
+    let original = output(copy("client", &["note", ":"]).await?)?;
+    let separate = output(copy("other", &["note", ":"]).await?)?;
+    assert_ne!(original, separate);
+
+    fs::write(root.join("note"), b"second")?;
+    let conflict = copy("client", &["note", ":"]).await?;
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8(conflict.stderr)?.contains("--replace"));
+    assert_eq!(fs::read(&original)?, b"first");
+    let replace = ["--replace", "note", ":"];
+    assert_eq!(output(copy("client", &replace).await?)?, original);
+    assert_eq!(fs::read(&original)?, b"second");
+    fs::write(root.join("note"), b"third")?;
+    let refresh = ["-r", "--refresh", "note", ":"];
+    assert_eq!(output(copy("client", &refresh).await?)?, original);
+    assert_eq!(output(copy("client", &refresh).await?)?, original);
+    assert_eq!(fs::read(&original)?, b"third");
+    assert_eq!(fs::read(&separate)?, b"first");
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_batch_cancellation_leaves_no_items_and_retry_is_scoped_to_a_device() -> Result<()>
+{
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let other = output(run(&root, "other", &["id"], "").await?)?;
+        let host = Publisher::serve(&root, &["--allow", &id, "--allow", &other]).await?;
+        fs::write(root.join("first"), b"first")?;
+        fs::write(root.join("second"), b"second")?;
+
+        let mut command = cli(
+            &root,
+            "client",
+            "lua",
+            &[
+                "-e",
+                r#"
+            local ok, err = pcall(kade.cp, {"first", "second"}, ":", {
+                progress = function(index) return index == 1 end,
+            })
+            assert(not ok and string.find(tostring(err), "Copy canceled", 1, true))
+        "#,
+            ],
+        );
+        command.env("XDG_RUNTIME_DIR", &root);
+        output(with_input(command, &host.ticket).await?)?;
+        time::timeout(Duration::from_secs(5), async {
+            loop {
+                let names = fs::read_dir(&root)?.collect::<io::Result<Vec<_>>>()?;
+                assert!(!names.iter().any(|entry| {
+                    entry.path().join("first").is_file() || entry.path().join("second").is_file()
+                }));
+                if !names.iter().any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(".kade-copy-")
+                }) {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await??;
+        let copy = |identity| {
+            with_input(
+                cli(&root, identity, "cp", &["first", "second", ":"]),
+                &host.ticket,
+            )
+        };
+        let paths = output(copy("client").await?)?;
+        let items: Vec<_> = paths.lines().collect();
+        let first = items[0];
+        assert_eq!(fs::read(first)?, b"first");
+        assert_eq!(fs::read(items[1])?, b"second");
+        let private = Path::new(first).parent().unwrap();
+        assert_eq!(fs::metadata(private)?.mode() & 0o777, 0o700);
+        fs::set_permissions(private, fs::Permissions::from_mode(0o755))?;
+        assert!(!copy("client").await?.status.success());
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700))?;
+        assert_eq!(output(copy("client").await?)?, paths);
+        fs::write(root.join("first"), b"changed")?;
+        let changed = copy("client").await?;
+        assert!(!changed.status.success());
+        assert_eq!(changed.stdout, [] as [u8; 0]);
+        assert_eq!(fs::read(first)?, b"first");
+        let separate = output(copy("other").await?)?;
+        assert_ne!(separate, paths);
+        assert_eq!(fs::read(separate.lines().next().unwrap())?, b"changed");
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn tree_destinations_keep_the_source_name_unless_the_path_is_exact() -> Result<()> {
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let inbox = root.join("inbox");
+        kade_paths::private_directory(&inbox)?;
+        let host = Publisher::serve(
+            &root,
+            &["--allow", &id, "--write-dir", inbox.to_str().unwrap()],
+        )
+        .await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+        let source = root.join("tree");
+        fs::create_dir(&source)?;
+        fs::write(source.join("item"), "original")?;
+        let remote = format!(":{}", source.display());
+        for (from, base, prefix) in [("tree", &inbox, ":"), (remote.as_str(), &root, "")] {
+            let output_dir = base.join("container");
+            kade_paths::private_directory(&output_dir)?;
+            fs::write(output_dir.join("other"), "kept")?;
+            for suffix in ["", "/"] {
+                let to = format!("{prefix}{}{suffix}", output_dir.display());
+                let path = output(copy(&["-r", from, &to]).await?)?;
+                assert_eq!(Path::new(&path), output_dir.join("tree"));
+                assert_eq!(fs::read(output_dir.join("tree/item"))?, b"original");
+                assert_eq!(fs::read(output_dir.join("other"))?, b"kept");
+                assert!(!output_dir.join("item").exists());
+            }
+
+            let exact = base.join("renamed");
+            let to = format!("{prefix}{}", exact.display());
+            for _ in 0..2 {
+                let path = output(copy(&["-rT", from, &to]).await?)?;
+                assert_eq!(Path::new(&path), exact);
+                assert_eq!(fs::read(exact.join("item"))?, b"original");
+                assert!(!exact.join("tree").exists());
+            }
+            let absent = format!("{prefix}{}/missing/", base.display());
+            assert!(!copy(&["-r", from, &absent]).await?.status.success());
+            assert!(!base.join("missing").exists());
+            assert!(!copy(&["-rT", from, from, &to]).await?.status.success());
+        }
+        Ok(())
+    })
+    .await?
+}
