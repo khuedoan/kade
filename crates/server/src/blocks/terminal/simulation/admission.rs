@@ -238,3 +238,195 @@ fn progress_follows_control_without_giving_the_observer_focus() {
     host.step(Request::Detach(observer.id));
     assert!(host.pane.can_read_output(now));
 }
+
+#[test]
+fn paste_confirmation_is_bound_to_the_attachment_revision_and_original_text() {
+    let mut host = Host::new(4);
+    let first = host.attach(AttachMode::Active);
+    let stage = |number| {
+        Input::Intent(
+            Intent::Stage {
+                number,
+                text: "one\ntwo".into(),
+                bracketed: false,
+            }
+            .into(),
+        )
+    };
+    let confirm = |number| Input::Intent(Intent::Confirm(number).into());
+    host.send(first.id, stage(1));
+    host.assert_no_write();
+    host.send(first.id, confirm(1));
+    assert_eq!(host.writes.try_recv().unwrap(), b"one\rtwo");
+    host.send(first.id, confirm(1));
+    host.send(first.id, stage(1));
+    host.send(first.id, confirm(1));
+    host.assert_no_write();
+    host.send(first.id, stage(2));
+    let other = host.attach(AttachMode::Active);
+    host.send(other.id, confirm(2));
+    host.assert_no_write();
+    host.send(other.id, stage(3));
+    host.step(Request::Output(Output::Display(
+        b"change".as_slice().into(),
+    )));
+    while let Ok(frame) = other.output.try_recv() {
+        other.delivery.admit(frame).unwrap();
+    }
+    host.send(
+        other.id,
+        Input::Intent(ViewInput {
+            applied: 1,
+            intent: Intent::Confirm(3),
+        }),
+    );
+    host.send(other.id, confirm(3));
+    host.assert_no_write();
+}
+
+#[test]
+fn lean_paste_approval() {
+    for trace in include_str!("../../../../tests/fixtures/approval.txt").lines() {
+        let mut host = Host::new(1);
+        let mut link = host.attach(AttachMode::Active);
+        for step in trace.split_whitespace() {
+            let (action, expected) = step.split_once(':').unwrap();
+            match action {
+                "new" => {
+                    host.step(Request::Detach(link.id));
+                    link = host.attach(AttachMode::Active);
+                }
+                "switch" => {
+                    let other = host.attach(AttachMode::Active);
+                    host.step(Request::Detach(other.id));
+                }
+                _ => {
+                    let number = action[1..].parse().unwrap();
+                    let intent = match action.as_bytes()[0] {
+                        b's' => Intent::Stage {
+                            number,
+                            text: format!("{number}\n"),
+                            bracketed: false,
+                        },
+                        b'c' => Intent::Confirm(number),
+                        _ => panic!("{trace}"),
+                    };
+                    host.send(link.id, Input::Intent(intent.into()));
+                }
+            }
+            if expected != "0" {
+                assert_eq!(
+                    host.writes.try_recv().unwrap(),
+                    format!("{expected}\r").as_bytes(),
+                    "{trace}"
+                );
+            }
+            host.assert_no_write();
+        }
+    }
+}
+
+#[test]
+fn keyboard_and_committed_text_use_the_mode_at_pty_admission() {
+    let mut host = Host::new(1);
+    let owner = host.attach(AttachMode::Active);
+    host.send(owner.id, Input::SnapshotApplied);
+    for (intent, expected) in [
+        (
+            Intent::Key(named_key("a", KeyAction::Repeat).unwrap()),
+            b"\x1b[97;1:2;97u".as_slice(),
+        ),
+        (Intent::Text("漢".into()), b"\x1b[0;1;28450u".as_slice()),
+    ] {
+        host.send(owner.id, Input::Bytes(b"busy".to_vec()));
+        let accepted = host.input_bytes(
+            owner.id,
+            INTENT,
+            serde_json::to_vec(&ViewInput::from(intent)).unwrap(),
+        );
+        assert_eq!(accepted.try_recv(), Err(TryRecvError::Empty));
+        host.step(Request::Output(Output::Display(
+            b"\x1b[>31u".as_slice().into(),
+        )));
+        assert_eq!(host.writes.try_recv().unwrap(), b"busy");
+        host.step(Request::Wake);
+        accepted.try_recv().unwrap();
+        assert_eq!(host.writes.try_recv().unwrap(), expected);
+        host.step(Request::Output(Output::Display(
+            b"\x1b[<u".as_slice().into(),
+        )));
+    }
+}
+
+#[test]
+fn release_never_takes_control_and_plain_mode_suppresses_it() {
+    let mut host = Host::new(1);
+    let first = host.attach(AttachMode::Active);
+    let second = host.attach(AttachMode::Active);
+    let release = || Input::Intent(Intent::Key(named_key("a", KeyAction::Release).unwrap()).into());
+    host.send(second.id, Input::Focus);
+    host.send(second.id, release());
+    host.assert_no_write();
+    host.step(Request::Output(Output::Display(
+        b"\x1b[>11u".as_slice().into(),
+    )));
+    host.send(first.id, release());
+    host.assert_no_write();
+    host.send(second.id, release());
+    assert_eq!(host.writes.try_recv().unwrap(), b"\x1b[97;1:3u");
+}
+
+#[test]
+fn pointer_uses_live_modes_and_hover_cannot_take_control() {
+    use kade_protocol::terminal::{MouseAction, MouseButton};
+    let mut host = Host::new(1);
+    let owner = host.attach(AttachMode::Active);
+    let other = host.attach(AttachMode::Active);
+    host.send(owner.id, Input::Focus);
+    host.send(owner.id, Input::SnapshotApplied);
+    let mouse = |action| Intent::Mouse {
+        action,
+        position: (2.5, 3.5),
+        modifiers: 0,
+    };
+    host.step(Request::Output(Output::Display(
+        b"\x1b[?1003h\x1b[?1006h".as_slice().into(),
+    )));
+    host.send(
+        other.id,
+        Input::Intent(mouse(MouseAction::Motion(None)).into()),
+    );
+    host.assert_no_write();
+    host.send(
+        owner.id,
+        Input::Intent(mouse(MouseAction::Press(MouseButton::Left)).into()),
+    );
+    assert_eq!(host.writes.try_recv().unwrap(), b"\x1b[<0;3;4M");
+    host.send(owner.id, Input::Bytes(b"busy".to_vec()));
+    let accepted = host.input_bytes(
+        owner.id,
+        INTENT,
+        serde_json::to_vec(&ViewInput::from(mouse(MouseAction::Wheel(-2)))).unwrap(),
+    );
+    assert_eq!(accepted.try_recv(), Err(TryRecvError::Empty));
+    host.step(Request::Output(Output::Display(
+        b"\x1b[?1003l".as_slice().into(),
+    )));
+    accepted.try_recv().unwrap();
+    assert_eq!(host.writes.try_recv().unwrap(), b"busy");
+    host.step(Request::Wake);
+    host.assert_no_write();
+}
+
+#[test]
+fn input_fence_only_replies_to_the_requesting_attachment() {
+    use kade_protocol::terminal::INPUT_FENCE;
+    let mut host = Host::new(1);
+    let first = host.attach(AttachMode::Active);
+    let second = host.attach(AttachMode::Active);
+    host.step(Request::Input(first.id, INPUT_FENCE, vec![]));
+    let echoed = |frame: Frame| frame.0 == INPUT_FENCE && frame.1.is_empty();
+    assert!(first.output.try_iter().any(echoed));
+    assert!(!second.output.try_iter().any(echoed));
+    host.assert_no_write();
+}
