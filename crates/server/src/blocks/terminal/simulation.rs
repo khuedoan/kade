@@ -702,3 +702,73 @@ fn closing_a_stalled_viewer_does_not_delay_the_next_socket_writer() {
     drop(blocked);
     closing.join().unwrap();
 }
+
+#[test]
+fn lean_live_stream() {
+    use kade_protocol::terminal::{Decoder, Event};
+    use kade_terminal::Emulator;
+
+    let traces = include_str!("../../../tests/fixtures/live-stream.tsv");
+    assert_eq!(traces.lines().count(), 108);
+    for trace in traces.lines() {
+        let [events, cut, snapshot, pending]: [&str; 4] =
+            trace.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let (before, after) = events.split_at(cut.parse().unwrap());
+        let mut host = Host::new(1);
+        let owner = host.attach(AttachMode::Active);
+        host.send(owner.id, Input::SnapshotApplied);
+        let record = |host: &mut Host, changes: &str| {
+            for byte in changes.bytes() {
+                if byte == b'R' {
+                    let mut grid = GridSize::from(host.pane.block.grid);
+                    grid.columns += 1;
+                    host.send(owner.id, Input::Fit(grid.try_into().unwrap()));
+                } else {
+                    host.step(Request::Output(Output::Display([byte].into())));
+                }
+            }
+        };
+        record(&mut host, before);
+        let mut viewer = host.attach(AttachMode::Watch);
+        record(&mut host, after);
+
+        let mut decoder = Decoder::default();
+        let mut screen = Emulator::try_new().unwrap();
+        let mut restored = false;
+        let mut live = String::from("-");
+        for event in viewer.receive(&mut decoder, usize::MAX) {
+            match &event {
+                Event::Output(bytes) => live.push_str(str::from_utf8(bytes).unwrap()),
+                Event::Resized(_) => live.push('R'),
+                _ => {}
+            }
+            let update = screen.apply(event).unwrap();
+            if matches!(update, kade_terminal::Update::Ready) {
+                assert!(!restored, "{trace}");
+                restored = true;
+                assert_eq!(
+                    screen.screen().unwrap().grid_text().trim(),
+                    snapshot[1..].replace('R', ""),
+                    "{trace}"
+                );
+                assert_eq!(
+                    usize::from(screen.dimensions().columns - GridSize::INITIAL.columns),
+                    snapshot.matches('R').count(),
+                    "{trace}"
+                );
+            }
+        }
+        assert!(restored, "{trace}");
+        assert_eq!(live, pending, "{trace}");
+        assert_eq!(
+            screen.screen().unwrap().grid_text().trim(),
+            events.replace('R', ""),
+            "{trace}"
+        );
+        assert_eq!(
+            screen.dimensions(),
+            GridSize::from(host.pane.block.grid),
+            "{trace}"
+        );
+    }
+}
