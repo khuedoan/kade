@@ -332,3 +332,315 @@ fn detach_moves_a_running_pane_once_for_both_observers() {
 }
 
 type Updates = dyn FnMut() -> (Catalog, Vec<WindowView>);
+
+fn layout_receipt(host: &Host, request: &Value) -> Result<CatalogVersion, String> {
+    let stream = host.open(COMMAND, &serde_json::to_vec(request).unwrap());
+    let [version] = fixture::read_records(stream)?.try_into().unwrap();
+    Ok(version)
+}
+
+#[test]
+fn dropping_a_pane_is_one_shared_edit_and_keeps_both_shells() {
+    let host = Host::new();
+    let mut updates = fixture::observe(&host.socket);
+    updates();
+    let tab = create_split_tab(&host, &mut updates);
+    let first = &host.name(tab.layout.blocks[0]);
+    let second = &host.name(tab.layout.blocks[1]);
+    let original = [pid(&host.socket, first), pid(&host.socket, second)];
+
+    let request = |target: kade_protocol::ProcessRef, placement: &str| {
+        let command = json!({
+            "op": "window.arrange", "id": DESTINATION,
+            "pane": host.process(second), "target": target, "placement": placement,
+        });
+        layout_receipt(&host, &command)
+    };
+
+    let before = fixture::observe(&host.socket)().0;
+    let version = request(host.process(first), "left").unwrap();
+    let (after, tabs) = updates();
+
+    assert_eq!(version.revision, before.version.revision + 1);
+    assert_eq!(version.revision, after.version.revision);
+    assert_eq!(version.epoch, after.version.epoch);
+    assert_eq!(tabs[0].layout.blocks, tab.layout.blocks);
+    assert_eq!(
+        serde_json::to_value(&tabs[0].layout.tree).unwrap(),
+        json!({"k":"s","d":"x","r":0.5,"e":true,"a":{"k":"p","i":1},"b":{"k":"p","i":0}})
+    );
+
+    request(host.process(second), "swap").unwrap_err();
+    request(fixture::stale_process(), "right").unwrap_err();
+    assert_eq!(
+        fixture::observe(&host.socket)().0.version.revision,
+        version.revision
+    );
+    assert_eq!(
+        [pid(&host.socket, first), pid(&host.socket, second)],
+        original
+    );
+}
+
+#[test]
+fn dragging_across_a_hidden_branch_keeps_the_visible_divider() {
+    use kade_protocol::api::window::{FloatingBounds, FloatingEdit};
+
+    let host = Host::new();
+    let mut updates = fixture::observe(&host.socket);
+    updates();
+    let split = create_split_tab(&host, &mut updates);
+    let first = &host.name(split.layout.blocks[0]);
+    let second = &host.name(split.layout.blocks[1]);
+
+    resize_tab(
+        &host,
+        &mut updates,
+        SplitResize::Divider {
+            first: host.process(first),
+            second: host.process(second),
+            ratio: SplitRatio::from_percent(70).unwrap(),
+        },
+        70,
+    );
+
+    let tab = host.tab(&fixture::split(
+        DESTINATION,
+        "overlay",
+        host.process(second),
+        SplitAxis::Horizontal,
+    ));
+    assert_eq!(updates().1, [tab]);
+
+    host.edit(&ApiRequest::Window(WindowRequest::Layer {
+        id: DESTINATION,
+        edit: FloatingEdit::Float {
+            pane: host.process("overlay"),
+            bounds: FloatingBounds {
+                x: 20,
+                y: 10,
+                width: 310,
+                height: 190,
+            },
+        },
+    }));
+
+    let (before, tabs) = updates();
+    let [mut expected]: [_; 1] = tabs.try_into().unwrap();
+    let place = |placement: &str| {
+        layout_receipt(
+            &host,
+            &json!({
+                "op": "window.arrange", "id": DESTINATION, "pane": host.process(first),
+                "target": host.process(second), "placement": placement,
+            }),
+        )
+    };
+
+    place("above").unwrap_err();
+    assert_eq!(
+        fixture::observe(&host.socket)().0.version.revision,
+        before.version.revision
+    );
+
+    let receipt = place("below").unwrap();
+    let (after, tabs) = updates();
+    assert_eq!(receipt.revision, before.version.revision + 1);
+    assert_eq!(after.version.revision, receipt.revision);
+    expected.layout.tree.swap_panes(0, 1);
+    assert_eq!(tabs, [expected]);
+}
+
+#[test]
+fn pane_swap_rejects_crossing_a_floating_group_without_changing_the_layout() {
+    let host = Host::new();
+    let mut updates = fixture::observe(&host.socket);
+    updates();
+    let tab = create_split_tab(&host, &mut updates);
+    let docked = &host.name(tab.layout.blocks[0]);
+    let floating = &host.name(tab.layout.blocks[1]);
+
+    layout_receipt(
+        &host,
+        &json!({
+            "op": "window.layer", "id": DESTINATION,
+            "edit": {"mode": "float", "pane": host.process(floating),
+                "bounds": {"x": 20, "y": 20, "w": 640, "h": 480}}
+        }),
+    )
+    .unwrap();
+    let (before, tabs) = updates();
+    let output = host
+        .command()
+        .args(["block", "swap", &DESTINATION.to_string(), docked, floating])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Cannot place"));
+    let (after, actual) = fixture::observe(&host.socket)();
+    assert_eq!(after.version, before.version);
+    assert_eq!(actual, tabs);
+}
+
+#[test]
+fn resizing_from_the_top_left_publishes_one_complete_rectangle() {
+    use kade_protocol::api::window::{FloatingBounds, FloatingEdit};
+    use rusqlite::Connection;
+
+    let host = Host::persistent();
+    let mut updates = fixture::observe(&host.socket);
+    updates();
+    let tab = create_split_tab(&host, &mut updates);
+    let pane = &host.name(tab.layout.blocks[1]);
+
+    host.edit(&ApiRequest::Window(WindowRequest::Layer {
+        id: DESTINATION,
+        edit: FloatingEdit::Float {
+            pane: host.process(pane),
+            bounds: FloatingBounds {
+                x: 220,
+                y: 130,
+                width: 460,
+                height: 310,
+            },
+        },
+    }));
+    let (before, original) = updates();
+
+    let set = |width| {
+        layout_receipt(
+            &host,
+            &json!({
+                "op": "window.layer", "id": DESTINATION,
+                "edit": {"mode": "bounds", "pane": host.process(pane),
+                    "bounds": { "x": 100, "y": 40, "w": width, "h": 400 }},
+            }),
+        )
+    };
+    set(0).unwrap_err();
+
+    let db = Connection::open(host.path("kade/resume.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_drag BEFORE UPDATE OF snapshot ON workspaces
+         BEGIN SELECT RAISE(ABORT, 'failed corner resize'); END;",
+    )
+    .unwrap();
+
+    let error = set(580).unwrap_err();
+    assert!(error.contains("failed corner resize"), "{error}");
+    let (unchanged, tabs) = fixture::observe(&host.socket)();
+    assert_eq!(unchanged.version.revision, before.version.revision);
+    assert_eq!(tabs, original);
+    db.execute_batch("DROP TRIGGER reject_drag").unwrap();
+
+    let saved = set(580).unwrap();
+    let (after, tabs) = updates();
+    assert_eq!(saved.revision, before.version.revision + 1);
+    assert_eq!(saved.revision, after.version.revision);
+    assert_eq!(saved.epoch, after.version.epoch);
+    assert_eq!(
+        tabs[0].layout.floating[0].bounds,
+        FloatingBounds {
+            x: 100,
+            y: 40,
+            width: 580,
+            height: 400
+        }
+    );
+
+    assert_eq!(set(580).unwrap().revision, saved.revision);
+
+    let dock = layout_receipt(
+        &host,
+        &json!({
+            "op": "window.layer", "id": DESTINATION,
+            "edit": {"mode": "dock", "pane": host.process(pane)},
+        }),
+    )
+    .unwrap();
+    assert_eq!(dock.revision, saved.revision + 1);
+    assert_eq!(set(640).unwrap().revision, dock.revision);
+
+    assert_eq!(updates().1, [tab]);
+}
+
+#[test]
+fn a_resize_returns_its_catalog_version_even_if_the_value_is_unchanged() {
+    let host = Host::new();
+    let mut updates = fixture::observe(&host.socket);
+    updates();
+    let tab = create_split_tab(&host, &mut updates);
+
+    let request = json!({
+        "op": "window.resize", "id": DESTINATION, "resize": {
+            "mode": "divider", "first": host.process(&host.name(tab.layout.blocks[0])), "second": host.process(&host.name(tab.layout.blocks[1])), "ratio": 0.62,
+        },
+    });
+    let resize = || layout_receipt(&host, &request).unwrap();
+
+    let first = resize();
+    let (catalog, _) = updates();
+    assert_eq!(first.epoch, catalog.version.epoch);
+    assert_eq!(first.revision, catalog.version.revision);
+    assert_eq!(resize().revision, first.revision);
+}
+
+fn create_split_tab(host: &Host, updates: &mut Updates) -> WindowView {
+    let create = fixture::new_tab(DESTINATION);
+    let created = host.tab(&create);
+    assert_eq!(created.id, DESTINATION);
+    assert!(created.layout.automatic_name);
+
+    let pane = &host.name(created.layout.blocks[0]);
+    let (catalog, tabs) = updates();
+    assert!(catalog.terminals.iter().any(|entry| entry.name == *pane));
+    assert_eq!(tabs.as_slice(), slice::from_ref(&created));
+
+    let name = &created.layout.name;
+    let detached = shared(name, &["main"], TiledLayout::Pane { pane: 0 });
+    host.reject(&ApiRequest::Window(WindowRequest::Create {
+        id: created.id,
+        layout: detached.map_blocks(|name| host.process(&name)),
+        before: None,
+    }));
+    assert_eq!(host.tab(&create), created);
+
+    let split = fixture::split(
+        DESTINATION,
+        "new-split",
+        host.process(pane),
+        SplitAxis::Vertical,
+    );
+    let tab = host.tab(&split);
+    let (catalog, tabs) = updates();
+    assert!(
+        catalog
+            .terminals
+            .iter()
+            .any(|entry| entry.name == "new-split")
+    );
+    assert_eq!(tabs.as_slice(), slice::from_ref(&tab));
+    assert_eq!(tab.layout.blocks, host.blocks([pane, "new-split"]));
+    assert_eq!(
+        serde_json::to_value(&tab.layout.tree).unwrap(),
+        json!({"k":"s","d":"y","r":0.5,"e":true,"a":{"k":"p","i":0},"b":{"k":"p","i":1}})
+    );
+    assert_eq!(host.tab(&split), tab);
+
+    tab
+}
+
+fn resize_tab(host: &Host, updates: &mut Updates, resize: SplitResize, ratio: u32) -> WindowView {
+    host.edit(&ApiRequest::Window(WindowRequest::Resize {
+        id: DESTINATION,
+        resize,
+    }));
+
+    let [tab]: [_; 1] = updates().1.try_into().expect("one destination tab");
+    assert_eq!(tab.id, DESTINATION);
+    assert!(
+        matches!(tab.layout.tree, TiledLayout::Split { ratio: share, .. } if share.percent() == ratio)
+    );
+
+    tab
+}
