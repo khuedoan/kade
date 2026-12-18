@@ -1,6 +1,7 @@
 //! Commands for the workspace socket.
 
 mod destination;
+mod inspect;
 mod targets;
 
 use crate::api::print_api;
@@ -38,6 +39,17 @@ pub(super) enum Command {
         #[arg(long, hide = true, conflicts_with_all = ["bare", "detach"])]
         desktop: bool,
     },
+    #[command(flatten)]
+    Workspace(WorkspaceCommand),
+}
+
+#[derive(Subcommand)]
+pub(super) enum WorkspaceCommand {
+    /// Show the host and the IDs of the invoking block, window and session.
+    Whoami {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 impl Command {
@@ -61,6 +73,15 @@ impl Command {
                 };
                 Ok(kade_server::serve(&socket_path()?, mode)?)
             }
+            Self::Workspace(command) => command.on(&Destination::resolve(server)?),
+        }
+    }
+}
+
+impl WorkspaceCommand {
+    fn on(self, destination: &Destination) -> Result<()> {
+        match self {
+            Self::Whoami { json } => inspect::whoami(destination, json),
         }
     }
 }
