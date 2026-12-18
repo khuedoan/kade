@@ -7,6 +7,7 @@ mod copy;
 mod copy_destinations;
 mod copy_directory_modes;
 mod copy_modes;
+mod copy_routing;
 mod endpoints;
 mod remote_cli;
 mod reverse;
