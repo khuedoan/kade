@@ -516,3 +516,189 @@ fn an_unowned_pty_keeps_the_first_ready_grid_until_that_view_leaves_or_releases(
     assert_eq!(GridSize::from(host.pane.block.grid), late_grid);
     assert_eq!(host.status().controller, None);
 }
+
+#[test]
+fn a_watching_split_cannot_resize_another_clients_terminal() {
+    let owner_grid = GridSize {
+        columns: 112,
+        rows: 41,
+    };
+    let viewer_grid = GridSize {
+        columns: 72,
+        rows: 22,
+    };
+
+    for explicit in [false, true] {
+        let mut host = Host::new(1);
+        let viewer = host.attach(AttachMode::Watch);
+        host.send(viewer.id, Input::SnapshotApplied);
+        host.send(
+            viewer.id,
+            Input::Fit(
+                GridSize {
+                    columns: 96,
+                    rows: 32,
+                }
+                .try_into()
+                .unwrap(),
+            ),
+        );
+
+        let owner = host.attach(AttachMode::Watch);
+        let focus = if explicit {
+            Input::ClaimControl(Claim::Take, [1; 16])
+        } else {
+            Input::Focus
+        };
+        host.send(owner.id, focus);
+        host.send(owner.id, Input::SnapshotApplied);
+        host.send(owner.id, Input::Fit(owner_grid.try_into().unwrap()));
+
+        host.send(viewer.id, Input::Fit(viewer_grid.try_into().unwrap()));
+        assert_eq!(GridSize::from(host.pane.block.grid), owner_grid);
+
+        host.step(Request::Detach(owner.id));
+        assert_eq!(GridSize::from(host.pane.block.grid), viewer_grid);
+        assert_eq!(host.status().controller, None);
+    }
+}
+
+#[test]
+fn a_blocked_paste_cannot_cross_a_handoff_or_block_another_pane() {
+    let first_grid = GridSize {
+        columns: 120,
+        rows: 40,
+    };
+    let next_grid = GridSize {
+        columns: 96,
+        rows: 32,
+    };
+
+    let mut host = Host::new(1);
+    let mut other = Host::new(2);
+    let first = host.attach(AttachMode::Watch);
+    let next = host.attach(AttachMode::Watch);
+    let separate = other.attach(AttachMode::Watch);
+
+    host.send(first.id, Input::ClaimControl(Claim::Take, [1; 16]));
+    host.send(first.id, Input::Fit(first_grid.try_into().unwrap()));
+    assert_eq!(GridSize::from(host.pane.block.grid), GridSize::INITIAL);
+    host.send(first.id, Input::SnapshotApplied);
+    assert_eq!(GridSize::from(host.pane.block.grid), first_grid);
+
+    host.send(next.id, Input::Fit(next_grid.try_into().unwrap()));
+    host.send(next.id, Input::SnapshotApplied);
+    assert_eq!(GridSize::from(host.pane.block.grid), first_grid);
+
+    let accepted = host.input_bytes(first.id, b'i', b"accepted".to_vec());
+    assert_eq!(accepted.try_recv(), Ok(()));
+    let stalled = host.input_bytes(first.id, b'i', b"stalled".to_vec());
+    assert_eq!(stalled.try_recv(), Err(mpsc::TryRecvError::Empty));
+
+    other.send(separate.id, Input::UserBytes(b"independent".to_vec()));
+    assert_eq!(other.writes.try_recv().unwrap(), b"independent");
+
+    host.send(next.id, Input::ClaimControl(Claim::Take, [2; 16]));
+    assert_eq!(stalled.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    assert!(first.output.is_disconnected());
+    assert_eq!(GridSize::from(host.pane.block.grid), next_grid);
+    assert_eq!(host.writes.try_recv().unwrap(), b"accepted");
+
+    host.step(Request::Wake);
+    host.send(next.id, Input::Bytes(b"new".to_vec()));
+    assert_eq!(host.writes.try_recv().unwrap(), b"new");
+    host.assert_no_write();
+}
+
+#[test]
+fn a_live_stream_cannot_move_a_different_clients_claim() {
+    let mut host = Host::new(1);
+    let owner = host.attach(AttachMode::Watch);
+    let waiter = host.attach(AttachMode::Watch);
+
+    host.send(owner.id, Input::ClaimControl(Claim::Take, [1; 16]));
+    host.send(waiter.id, Input::ClaimControl(Claim::Request, [2; 16]));
+    let before = host.status();
+
+    for claim in [Claim::Request, Claim::Take, Claim::Release] {
+        host.send(waiter.id, Input::ClaimControl(claim, [1; 16]));
+        assert_eq!(host.status(), before);
+    }
+}
+
+#[test]
+fn an_old_stream_cannot_reclaim_a_newer_attachment() {
+    let mut host = Host::new(1);
+    let old = host.attach(AttachMode::Watch);
+    let new = host.attach(AttachMode::Watch);
+
+    host.send(new.id, Input::ClaimControl(Claim::Take, [1; 16]));
+    host.send(old.id, Input::ClaimControl(Claim::Request, [1; 16]));
+    host.send(old.id, Input::UserBytes(b"late".to_vec()));
+
+    host.assert_no_write();
+    assert_eq!(
+        host.status().controller,
+        Some(PaneController::Explicit { attachment: new.id })
+    );
+}
+
+#[test]
+fn a_stalled_watcher_can_recover_without_stalling_the_owner() {
+    use kade_protocol::terminal::{Decoder, Event};
+
+    let mut host = Host::new(1);
+    let mut owner = host.attach(AttachMode::Watch);
+    let mut watcher = host.attach(AttachMode::Watch);
+    host.send(owner.id, Input::ClaimControl(Claim::Take, [1; 16]));
+
+    let mut live = Decoder::default();
+    let mut paused = Decoder::default();
+    owner.receive(&mut live, usize::MAX);
+    watcher.receive(&mut paused, usize::MAX);
+
+    for _ in 0..=OUTPUT_QUEUE {
+        host.step(Request::Output(Output::Display(b"x".as_slice().into())));
+        let events = owner.receive(&mut live, usize::MAX);
+        assert!(matches!(events.as_slice(), [Event::Output(bytes)] if bytes == b"x"));
+    }
+
+    assert!(watcher.output.is_disconnected());
+
+    let mut resumed = host.reconnect(&paused);
+    let events = resumed.receive(&mut paused, usize::MAX);
+    assert!(matches!(events.first(), Some(Event::Resumed)));
+    assert_eq!(paused.position(), live.position());
+
+    host.send(owner.id, Input::UserBytes(b"live".to_vec()));
+    assert_eq!(host.writes.try_recv().unwrap(), b"live");
+}
+
+#[test]
+fn closing_a_stalled_viewer_does_not_delay_the_next_socket_writer() {
+    let mut host = Host::new(1);
+    let first = host.attach(AttachMode::Watch);
+    let second = host.attach(AttachMode::Watch);
+
+    let (blocked, drained) = mpsc::channel();
+    let mut viewers = host.pane.block.viewers;
+    assert_eq!(viewers[0].id, first.id);
+    viewers[0].drained = drained;
+
+    let closing = thread::spawn(move || super::attachment::drain(viewers, Duration::from_secs(60)));
+
+    for viewer in [first, second] {
+        assert!(
+            matches!(
+                viewer.output.recv_timeout(Duration::from_secs(2)),
+                Err(flume::RecvTimeoutError::Disconnected)
+            ),
+            "the queue for viewer {} stayed open",
+            viewer.id
+        );
+    }
+
+    assert!(!closing.is_finished());
+    drop(blocked);
+    closing.join().unwrap();
+}
