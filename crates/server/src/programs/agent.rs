@@ -221,3 +221,62 @@ pub(super) fn opens_in_shell(program: &Path, args: &[String]) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SESSION: &str = "b36ef561-ac47-4be2-867a-c7086df02dcb";
+
+    fn launch(agent: HookAgent, command: &[u8]) -> Option<AgentLaunch> {
+        match agent.invocation(command) {
+            AgentInvocation::Allowed(launch) => Some(launch),
+            AgentInvocation::Refused | AgentInvocation::Unrelated => None,
+        }
+    }
+
+    #[test]
+    fn lean_agent_traces() {
+        let cases = include_str!("../../tests/fixtures/agent.tsv");
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cwd = file.path().parent().unwrap();
+        assert_eq!(cases.lines().count(), 606);
+
+        for case in cases.lines() {
+            let (args, expected) = case.split_once('\t').unwrap();
+            let mut raw = args.replace('|', "\0");
+            raw.push('\0');
+            let agent = if args.starts_with("claude") {
+                HookAgent::Claude
+            } else {
+                assert!(args.starts_with("codex"), "{case}");
+                HookAgent::Codex
+            };
+            let Some(launch) = launch(agent, raw.as_bytes()) else {
+                assert_eq!(expected, "-", "{case}");
+                continue;
+            };
+
+            let command = launch.resume(SESSION);
+            assert_eq!(
+                format!("{}|{}", command.program, command.arguments.join("|")),
+                expected,
+                "{case}"
+            );
+
+            let args: Vec<_> = command
+                .arguments
+                .iter()
+                .map(|arg| (*arg).to_owned())
+                .collect();
+            let transcript = transcript(
+                Path::new(command.program),
+                &args,
+                cwd,
+                Some(file.path()),
+                Some(agent),
+            );
+            assert!(transcript.is_ok_and(|file| file.is_some()), "{case}");
+        }
+    }
+}

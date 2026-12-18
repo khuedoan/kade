@@ -1,0 +1,606 @@
+claude	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|-c|-c	-
+claude|-c|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|-c|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|-c|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|-c|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|-c|--model	-
+claude|-c|--model=-c	-
+claude|-c|--model=$(bad)	-
+claude|-c|-r|other	-
+claude|-c|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|-c|--settings|local.json	-
+claude|-c|--append-system-prompt|Use short answers	-
+claude|-c|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|-c|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|-c|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|-c|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|-c|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|-c|-p|prompt	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|-c	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model=-c	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model=$(bad)	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|-r|other	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--settings|local.json	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--append-system-prompt|Use short answers	-
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|-p|prompt	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|-c	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--model	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--model=-c	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--model=$(bad)	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|-r|other	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--settings|local.json	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--append-system-prompt|Use short answers	-
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb|-p|prompt	-
+claude|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--model|sonnet|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--model|sonnet|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--model|sonnet|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--model|sonnet|--model|sonnet	-
+claude|--model|sonnet|--model=opus[1m]	-
+claude|--model|sonnet|--model	-
+claude|--model|sonnet|--model=-c	-
+claude|--model|sonnet|--model=$(bad)	-
+claude|--model|sonnet|-r|other	-
+claude|--model|sonnet|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--model|sonnet|--settings|local.json	-
+claude|--model|sonnet|--append-system-prompt|Use short answers	-
+claude|--model|sonnet|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--model|sonnet|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet|--permission-mode|plan
+claude|--model|sonnet|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet|--permission-mode|manual
+claude|--model|sonnet|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--model|sonnet|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--model|sonnet|-p|prompt	-
+claude|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--model=opus[1m]|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--model=opus[1m]|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--model=opus[1m]|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--model=opus[1m]|--model|sonnet	-
+claude|--model=opus[1m]|--model=opus[1m]	-
+claude|--model=opus[1m]|--model	-
+claude|--model=opus[1m]|--model=-c	-
+claude|--model=opus[1m]|--model=$(bad)	-
+claude|--model=opus[1m]|-r|other	-
+claude|--model=opus[1m]|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--model=opus[1m]|--settings|local.json	-
+claude|--model=opus[1m]|--append-system-prompt|Use short answers	-
+claude|--model=opus[1m]|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--model=opus[1m]|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]|--permission-mode|plan
+claude|--model=opus[1m]|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]|--permission-mode|manual
+claude|--model=opus[1m]|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--model=opus[1m]|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--model=opus[1m]|-p|prompt	-
+claude|--model	-
+claude|--model|-c	-
+claude|--model|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--model|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--model|--model|sonnet	-
+claude|--model|--model=opus[1m]	-
+claude|--model|--model	-
+claude|--model|--model=-c	-
+claude|--model|--model=$(bad)	-
+claude|--model|-r|other	-
+claude|--model|--allowedTools|Read|Glob	-
+claude|--model|--settings|local.json	-
+claude|--model|--append-system-prompt|Use short answers	-
+claude|--model|--name|Test session	-
+claude|--model|--permission-mode|plan	-
+claude|--model|--permission-mode=manual	-
+claude|--model|--dangerously-skip-permissions	-
+claude|--model|fix the bug	-
+claude|--model|-p|prompt	-
+claude|--model=-c	-
+claude|--model=-c|-c	-
+claude|--model=-c|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--model=-c|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--model=-c|--model|sonnet	-
+claude|--model=-c|--model=opus[1m]	-
+claude|--model=-c|--model	-
+claude|--model=-c|--model=-c	-
+claude|--model=-c|--model=$(bad)	-
+claude|--model=-c|-r|other	-
+claude|--model=-c|--allowedTools|Read|Glob	-
+claude|--model=-c|--settings|local.json	-
+claude|--model=-c|--append-system-prompt|Use short answers	-
+claude|--model=-c|--name|Test session	-
+claude|--model=-c|--permission-mode|plan	-
+claude|--model=-c|--permission-mode=manual	-
+claude|--model=-c|--dangerously-skip-permissions	-
+claude|--model=-c|fix the bug	-
+claude|--model=-c|-p|prompt	-
+claude|--model=$(bad)	-
+claude|--model=$(bad)|-c	-
+claude|--model=$(bad)|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--model=$(bad)|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--model=$(bad)|--model|sonnet	-
+claude|--model=$(bad)|--model=opus[1m]	-
+claude|--model=$(bad)|--model	-
+claude|--model=$(bad)|--model=-c	-
+claude|--model=$(bad)|--model=$(bad)	-
+claude|--model=$(bad)|-r|other	-
+claude|--model=$(bad)|--allowedTools|Read|Glob	-
+claude|--model=$(bad)|--settings|local.json	-
+claude|--model=$(bad)|--append-system-prompt|Use short answers	-
+claude|--model=$(bad)|--name|Test session	-
+claude|--model=$(bad)|--permission-mode|plan	-
+claude|--model=$(bad)|--permission-mode=manual	-
+claude|--model=$(bad)|--dangerously-skip-permissions	-
+claude|--model=$(bad)|fix the bug	-
+claude|--model=$(bad)|-p|prompt	-
+claude|-r|other	-
+claude|-r|other|-c	-
+claude|-r|other|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|-r|other|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|-r|other|--model|sonnet	-
+claude|-r|other|--model=opus[1m]	-
+claude|-r|other|--model	-
+claude|-r|other|--model=-c	-
+claude|-r|other|--model=$(bad)	-
+claude|-r|other|-r|other	-
+claude|-r|other|--allowedTools|Read|Glob	-
+claude|-r|other|--settings|local.json	-
+claude|-r|other|--append-system-prompt|Use short answers	-
+claude|-r|other|--name|Test session	-
+claude|-r|other|--permission-mode|plan	-
+claude|-r|other|--permission-mode=manual	-
+claude|-r|other|--dangerously-skip-permissions	-
+claude|-r|other|fix the bug	-
+claude|-r|other|-p|prompt	-
+claude|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allowedTools|Read|Glob|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allowedTools|Read|Glob|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allowedTools|Read|Glob|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allowedTools|Read|Glob|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--allowedTools|Read|Glob|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--allowedTools|Read|Glob|--model	-
+claude|--allowedTools|Read|Glob|--model=-c	-
+claude|--allowedTools|Read|Glob|--model=$(bad)	-
+claude|--allowedTools|Read|Glob|-r|other	-
+claude|--allowedTools|Read|Glob|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allowedTools|Read|Glob|--settings|local.json	-
+claude|--allowedTools|Read|Glob|--append-system-prompt|Use short answers	-
+claude|--allowedTools|Read|Glob|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allowedTools|Read|Glob|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--allowedTools|Read|Glob|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--allowedTools|Read|Glob|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allowedTools|Read|Glob|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allowedTools|Read|Glob|-p|prompt	-
+claude|--settings|local.json	-
+claude|--settings|local.json|-c	-
+claude|--settings|local.json|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--settings|local.json|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--settings|local.json|--model|sonnet	-
+claude|--settings|local.json|--model=opus[1m]	-
+claude|--settings|local.json|--model	-
+claude|--settings|local.json|--model=-c	-
+claude|--settings|local.json|--model=$(bad)	-
+claude|--settings|local.json|-r|other	-
+claude|--settings|local.json|--allowedTools|Read|Glob	-
+claude|--settings|local.json|--settings|local.json	-
+claude|--settings|local.json|--append-system-prompt|Use short answers	-
+claude|--settings|local.json|--name|Test session	-
+claude|--settings|local.json|--permission-mode|plan	-
+claude|--settings|local.json|--permission-mode=manual	-
+claude|--settings|local.json|--dangerously-skip-permissions	-
+claude|--settings|local.json|fix the bug	-
+claude|--settings|local.json|-p|prompt	-
+claude|--append-system-prompt|Use short answers	-
+claude|--append-system-prompt|Use short answers|-c	-
+claude|--append-system-prompt|Use short answers|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--append-system-prompt|Use short answers|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|--append-system-prompt|Use short answers|--model|sonnet	-
+claude|--append-system-prompt|Use short answers|--model=opus[1m]	-
+claude|--append-system-prompt|Use short answers|--model	-
+claude|--append-system-prompt|Use short answers|--model=-c	-
+claude|--append-system-prompt|Use short answers|--model=$(bad)	-
+claude|--append-system-prompt|Use short answers|-r|other	-
+claude|--append-system-prompt|Use short answers|--allowedTools|Read|Glob	-
+claude|--append-system-prompt|Use short answers|--settings|local.json	-
+claude|--append-system-prompt|Use short answers|--append-system-prompt|Use short answers	-
+claude|--append-system-prompt|Use short answers|--name|Test session	-
+claude|--append-system-prompt|Use short answers|--permission-mode|plan	-
+claude|--append-system-prompt|Use short answers|--permission-mode=manual	-
+claude|--append-system-prompt|Use short answers|--dangerously-skip-permissions	-
+claude|--append-system-prompt|Use short answers|fix the bug	-
+claude|--append-system-prompt|Use short answers|-p|prompt	-
+claude|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--name|Test session|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--name|Test session|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--name|Test session|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--name|Test session|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--name|Test session|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--name|Test session|--model	-
+claude|--name|Test session|--model=-c	-
+claude|--name|Test session|--model=$(bad)	-
+claude|--name|Test session|-r|other	-
+claude|--name|Test session|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--name|Test session|--settings|local.json	-
+claude|--name|Test session|--append-system-prompt|Use short answers	-
+claude|--name|Test session|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--name|Test session|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--name|Test session|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--name|Test session|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--name|Test session|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--name|Test session|-p|prompt	-
+claude|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--permission-mode|plan|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--permission-mode|plan|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--permission-mode|plan|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--permission-mode|plan|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet|--permission-mode|plan
+claude|--permission-mode|plan|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]|--permission-mode|plan
+claude|--permission-mode|plan|--model	-
+claude|--permission-mode|plan|--model=-c	-
+claude|--permission-mode|plan|--model=$(bad)	-
+claude|--permission-mode|plan|-r|other	-
+claude|--permission-mode|plan|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--permission-mode|plan|--settings|local.json	-
+claude|--permission-mode|plan|--append-system-prompt|Use short answers	-
+claude|--permission-mode|plan|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--permission-mode|plan|--permission-mode|plan	-
+claude|--permission-mode|plan|--permission-mode=manual	-
+claude|--permission-mode|plan|--dangerously-skip-permissions	-
+claude|--permission-mode|plan|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--permission-mode|plan|-p|prompt	-
+claude|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--permission-mode=manual|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--permission-mode=manual|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--permission-mode=manual|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--permission-mode=manual|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet|--permission-mode|manual
+claude|--permission-mode=manual|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]|--permission-mode|manual
+claude|--permission-mode=manual|--model	-
+claude|--permission-mode=manual|--model=-c	-
+claude|--permission-mode=manual|--model=$(bad)	-
+claude|--permission-mode=manual|-r|other	-
+claude|--permission-mode=manual|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--permission-mode=manual|--settings|local.json	-
+claude|--permission-mode=manual|--append-system-prompt|Use short answers	-
+claude|--permission-mode=manual|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--permission-mode=manual|--permission-mode|plan	-
+claude|--permission-mode=manual|--permission-mode=manual	-
+claude|--permission-mode=manual|--dangerously-skip-permissions	-
+claude|--permission-mode=manual|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|--permission-mode=manual|-p|prompt	-
+claude|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--dangerously-skip-permissions|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--dangerously-skip-permissions|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--dangerously-skip-permissions|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--dangerously-skip-permissions|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|--dangerously-skip-permissions|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|--dangerously-skip-permissions|--model	-
+claude|--dangerously-skip-permissions|--model=-c	-
+claude|--dangerously-skip-permissions|--model=$(bad)	-
+claude|--dangerously-skip-permissions|-r|other	-
+claude|--dangerously-skip-permissions|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--dangerously-skip-permissions|--settings|local.json	-
+claude|--dangerously-skip-permissions|--append-system-prompt|Use short answers	-
+claude|--dangerously-skip-permissions|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--dangerously-skip-permissions|--permission-mode|plan	-
+claude|--dangerously-skip-permissions|--permission-mode=manual	-
+claude|--dangerously-skip-permissions|--dangerously-skip-permissions	-
+claude|--dangerously-skip-permissions|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--dangerously-skip-permissions|-p|prompt	-
+claude|fix the bug	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|fix the bug|-c	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|fix the bug|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|fix the bug|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|fix the bug|--model|sonnet	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|sonnet
+claude|fix the bug|--model=opus[1m]	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--model|opus[1m]
+claude|fix the bug|--model	-
+claude|fix the bug|--model=-c	-
+claude|fix the bug|--model=$(bad)	-
+claude|fix the bug|-r|other	-
+claude|fix the bug|--allowedTools|Read|Glob	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|fix the bug|--settings|local.json	-
+claude|fix the bug|--append-system-prompt|Use short answers	-
+claude|fix the bug|--name|Test session	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|fix the bug|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|fix the bug|--permission-mode=manual	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|manual
+claude|fix the bug|--dangerously-skip-permissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|fix the bug|fix the bug	-
+claude|fix the bug|-p|prompt	-
+claude|-p|prompt	-
+claude|-p|prompt|-c	-
+claude|-p|prompt|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|-p|prompt|--resume=b36ef561-ac47-4be2-867a-c7086df02dcb	-
+claude|-p|prompt|--model|sonnet	-
+claude|-p|prompt|--model=opus[1m]	-
+claude|-p|prompt|--model	-
+claude|-p|prompt|--model=-c	-
+claude|-p|prompt|--model=$(bad)	-
+claude|-p|prompt|-r|other	-
+claude|-p|prompt|--allowedTools|Read|Glob	-
+claude|-p|prompt|--settings|local.json	-
+claude|-p|prompt|--append-system-prompt|Use short answers	-
+claude|-p|prompt|--name|Test session	-
+claude|-p|prompt|--permission-mode|plan	-
+claude|-p|prompt|--permission-mode=manual	-
+claude|-p|prompt|--dangerously-skip-permissions	-
+claude|-p|prompt|fix the bug	-
+claude|-p|prompt|-p|prompt	-
+claude|fix it|--add-dir|../api|../web	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--add-dir|../api|../web|--verbose	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--add-dir=../api|fix it	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--add-dir|../api|setup-token	-
+claude|--add-dir|../api|../web|--print	-
+claude|--allowed-tools|Read|attach	-
+claude|--permission-mode|default	-
+claude|--permission-mode|acceptEdits	-
+claude|--permission-mode|dontAsk	-
+claude|--permission-mode|auto	-
+claude|--permission-mode|bypassPermissions	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--allow-dangerously-skip-permissions|--permission-mode|plan	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--permission-mode|plan
+claude|--settings={}|--permission-mode|plan	-
+claude|--mcp-config|tools.json	-
+claude|--strict-mcp-config|--mcp-config|tools.json	-
+claude|--disallowedTools|Edit	-
+claude|--tools|	-
+claude|--effort|high|--name|Review	claude|--resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+claude|--sandbox	-
+claude|--remote-control	-
+claude|--verbose|auto-mode	-
+codex	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|-s|read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only
+codex|-s|read-only|-s|read-only	-
+codex|-s|read-only|--sandbox=read-only	-
+codex|-s|read-only|-a|untrusted	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only|--ask-for-approval|untrusted
+codex|-s|read-only|--ask-for-approval=untrusted	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only|--ask-for-approval|untrusted
+codex|-s|read-only|--yolo	-
+codex|-s|read-only|--dangerously-bypass-approvals-and-sandbox	-
+codex|-s|read-only|--full-auto	-
+codex|-s|read-only|--sandbox|workspace-write	-
+codex|-s|read-only|--sandbox=danger-full-access	-
+codex|-s|read-only|--ask-for-approval=on-request	-
+codex|-s|read-only|--ask-for-approval|on-failure	-
+codex|-s|read-only|-a|never	-
+codex|-s|read-only|--config|approval_policy=never	-
+codex|-s|read-only|exec	-
+codex|-s|read-only|--search	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only
+codex|--sandbox=read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only
+codex|--sandbox=read-only|-s|read-only	-
+codex|--sandbox=read-only|--sandbox=read-only	-
+codex|--sandbox=read-only|-a|untrusted	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only|--ask-for-approval|untrusted
+codex|--sandbox=read-only|--ask-for-approval=untrusted	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only|--ask-for-approval|untrusted
+codex|--sandbox=read-only|--yolo	-
+codex|--sandbox=read-only|--dangerously-bypass-approvals-and-sandbox	-
+codex|--sandbox=read-only|--full-auto	-
+codex|--sandbox=read-only|--sandbox|workspace-write	-
+codex|--sandbox=read-only|--sandbox=danger-full-access	-
+codex|--sandbox=read-only|--ask-for-approval=on-request	-
+codex|--sandbox=read-only|--ask-for-approval|on-failure	-
+codex|--sandbox=read-only|-a|never	-
+codex|--sandbox=read-only|--config|approval_policy=never	-
+codex|--sandbox=read-only|exec	-
+codex|--sandbox=read-only|--search	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only
+codex|-a|untrusted	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--ask-for-approval|untrusted
+codex|-a|untrusted|-s|read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only|--ask-for-approval|untrusted
+codex|-a|untrusted|--sandbox=read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only|--ask-for-approval|untrusted
+codex|-a|untrusted|-a|untrusted	-
+codex|-a|untrusted|--ask-for-approval=untrusted	-
+codex|-a|untrusted|--yolo	-
+codex|-a|untrusted|--dangerously-bypass-approvals-and-sandbox	-
+codex|-a|untrusted|--full-auto	-
+codex|-a|untrusted|--sandbox|workspace-write	-
+codex|-a|untrusted|--sandbox=danger-full-access	-
+codex|-a|untrusted|--ask-for-approval=on-request	-
+codex|-a|untrusted|--ask-for-approval|on-failure	-
+codex|-a|untrusted|-a|never	-
+codex|-a|untrusted|--config|approval_policy=never	-
+codex|-a|untrusted|exec	-
+codex|-a|untrusted|--search	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--ask-for-approval|untrusted
+codex|--ask-for-approval=untrusted	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--ask-for-approval|untrusted
+codex|--ask-for-approval=untrusted|-s|read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only|--ask-for-approval|untrusted
+codex|--ask-for-approval=untrusted|--sandbox=read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only|--ask-for-approval|untrusted
+codex|--ask-for-approval=untrusted|-a|untrusted	-
+codex|--ask-for-approval=untrusted|--ask-for-approval=untrusted	-
+codex|--ask-for-approval=untrusted|--yolo	-
+codex|--ask-for-approval=untrusted|--dangerously-bypass-approvals-and-sandbox	-
+codex|--ask-for-approval=untrusted|--full-auto	-
+codex|--ask-for-approval=untrusted|--sandbox|workspace-write	-
+codex|--ask-for-approval=untrusted|--sandbox=danger-full-access	-
+codex|--ask-for-approval=untrusted|--ask-for-approval=on-request	-
+codex|--ask-for-approval=untrusted|--ask-for-approval|on-failure	-
+codex|--ask-for-approval=untrusted|-a|never	-
+codex|--ask-for-approval=untrusted|--config|approval_policy=never	-
+codex|--ask-for-approval=untrusted|exec	-
+codex|--ask-for-approval=untrusted|--search	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--ask-for-approval|untrusted
+codex|--yolo	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|--yolo|-s|read-only	-
+codex|--yolo|--sandbox=read-only	-
+codex|--yolo|-a|untrusted	-
+codex|--yolo|--ask-for-approval=untrusted	-
+codex|--yolo|--yolo	-
+codex|--yolo|--dangerously-bypass-approvals-and-sandbox	-
+codex|--yolo|--full-auto	-
+codex|--yolo|--sandbox|workspace-write	-
+codex|--yolo|--sandbox=danger-full-access	-
+codex|--yolo|--ask-for-approval=on-request	-
+codex|--yolo|--ask-for-approval|on-failure	-
+codex|--yolo|-a|never	-
+codex|--yolo|--config|approval_policy=never	-
+codex|--yolo|exec	-
+codex|--yolo|--search	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|--dangerously-bypass-approvals-and-sandbox	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|--dangerously-bypass-approvals-and-sandbox|-s|read-only	-
+codex|--dangerously-bypass-approvals-and-sandbox|--sandbox=read-only	-
+codex|--dangerously-bypass-approvals-and-sandbox|-a|untrusted	-
+codex|--dangerously-bypass-approvals-and-sandbox|--ask-for-approval=untrusted	-
+codex|--dangerously-bypass-approvals-and-sandbox|--yolo	-
+codex|--dangerously-bypass-approvals-and-sandbox|--dangerously-bypass-approvals-and-sandbox	-
+codex|--dangerously-bypass-approvals-and-sandbox|--full-auto	-
+codex|--dangerously-bypass-approvals-and-sandbox|--sandbox|workspace-write	-
+codex|--dangerously-bypass-approvals-and-sandbox|--sandbox=danger-full-access	-
+codex|--dangerously-bypass-approvals-and-sandbox|--ask-for-approval=on-request	-
+codex|--dangerously-bypass-approvals-and-sandbox|--ask-for-approval|on-failure	-
+codex|--dangerously-bypass-approvals-and-sandbox|-a|never	-
+codex|--dangerously-bypass-approvals-and-sandbox|--config|approval_policy=never	-
+codex|--dangerously-bypass-approvals-and-sandbox|exec	-
+codex|--dangerously-bypass-approvals-and-sandbox|--search	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|--full-auto	-
+codex|--full-auto|-s|read-only	-
+codex|--full-auto|--sandbox=read-only	-
+codex|--full-auto|-a|untrusted	-
+codex|--full-auto|--ask-for-approval=untrusted	-
+codex|--full-auto|--yolo	-
+codex|--full-auto|--dangerously-bypass-approvals-and-sandbox	-
+codex|--full-auto|--full-auto	-
+codex|--full-auto|--sandbox|workspace-write	-
+codex|--full-auto|--sandbox=danger-full-access	-
+codex|--full-auto|--ask-for-approval=on-request	-
+codex|--full-auto|--ask-for-approval|on-failure	-
+codex|--full-auto|-a|never	-
+codex|--full-auto|--config|approval_policy=never	-
+codex|--full-auto|exec	-
+codex|--full-auto|--search	-
+codex|--sandbox|workspace-write	-
+codex|--sandbox|workspace-write|-s|read-only	-
+codex|--sandbox|workspace-write|--sandbox=read-only	-
+codex|--sandbox|workspace-write|-a|untrusted	-
+codex|--sandbox|workspace-write|--ask-for-approval=untrusted	-
+codex|--sandbox|workspace-write|--yolo	-
+codex|--sandbox|workspace-write|--dangerously-bypass-approvals-and-sandbox	-
+codex|--sandbox|workspace-write|--full-auto	-
+codex|--sandbox|workspace-write|--sandbox|workspace-write	-
+codex|--sandbox|workspace-write|--sandbox=danger-full-access	-
+codex|--sandbox|workspace-write|--ask-for-approval=on-request	-
+codex|--sandbox|workspace-write|--ask-for-approval|on-failure	-
+codex|--sandbox|workspace-write|-a|never	-
+codex|--sandbox|workspace-write|--config|approval_policy=never	-
+codex|--sandbox|workspace-write|exec	-
+codex|--sandbox|workspace-write|--search	-
+codex|--sandbox=danger-full-access	-
+codex|--sandbox=danger-full-access|-s|read-only	-
+codex|--sandbox=danger-full-access|--sandbox=read-only	-
+codex|--sandbox=danger-full-access|-a|untrusted	-
+codex|--sandbox=danger-full-access|--ask-for-approval=untrusted	-
+codex|--sandbox=danger-full-access|--yolo	-
+codex|--sandbox=danger-full-access|--dangerously-bypass-approvals-and-sandbox	-
+codex|--sandbox=danger-full-access|--full-auto	-
+codex|--sandbox=danger-full-access|--sandbox|workspace-write	-
+codex|--sandbox=danger-full-access|--sandbox=danger-full-access	-
+codex|--sandbox=danger-full-access|--ask-for-approval=on-request	-
+codex|--sandbox=danger-full-access|--ask-for-approval|on-failure	-
+codex|--sandbox=danger-full-access|-a|never	-
+codex|--sandbox=danger-full-access|--config|approval_policy=never	-
+codex|--sandbox=danger-full-access|exec	-
+codex|--sandbox=danger-full-access|--search	-
+codex|--ask-for-approval=on-request	-
+codex|--ask-for-approval=on-request|-s|read-only	-
+codex|--ask-for-approval=on-request|--sandbox=read-only	-
+codex|--ask-for-approval=on-request|-a|untrusted	-
+codex|--ask-for-approval=on-request|--ask-for-approval=untrusted	-
+codex|--ask-for-approval=on-request|--yolo	-
+codex|--ask-for-approval=on-request|--dangerously-bypass-approvals-and-sandbox	-
+codex|--ask-for-approval=on-request|--full-auto	-
+codex|--ask-for-approval=on-request|--sandbox|workspace-write	-
+codex|--ask-for-approval=on-request|--sandbox=danger-full-access	-
+codex|--ask-for-approval=on-request|--ask-for-approval=on-request	-
+codex|--ask-for-approval=on-request|--ask-for-approval|on-failure	-
+codex|--ask-for-approval=on-request|-a|never	-
+codex|--ask-for-approval=on-request|--config|approval_policy=never	-
+codex|--ask-for-approval=on-request|exec	-
+codex|--ask-for-approval=on-request|--search	-
+codex|--ask-for-approval|on-failure	-
+codex|--ask-for-approval|on-failure|-s|read-only	-
+codex|--ask-for-approval|on-failure|--sandbox=read-only	-
+codex|--ask-for-approval|on-failure|-a|untrusted	-
+codex|--ask-for-approval|on-failure|--ask-for-approval=untrusted	-
+codex|--ask-for-approval|on-failure|--yolo	-
+codex|--ask-for-approval|on-failure|--dangerously-bypass-approvals-and-sandbox	-
+codex|--ask-for-approval|on-failure|--full-auto	-
+codex|--ask-for-approval|on-failure|--sandbox|workspace-write	-
+codex|--ask-for-approval|on-failure|--sandbox=danger-full-access	-
+codex|--ask-for-approval|on-failure|--ask-for-approval=on-request	-
+codex|--ask-for-approval|on-failure|--ask-for-approval|on-failure	-
+codex|--ask-for-approval|on-failure|-a|never	-
+codex|--ask-for-approval|on-failure|--config|approval_policy=never	-
+codex|--ask-for-approval|on-failure|exec	-
+codex|--ask-for-approval|on-failure|--search	-
+codex|-a|never	-
+codex|-a|never|-s|read-only	-
+codex|-a|never|--sandbox=read-only	-
+codex|-a|never|-a|untrusted	-
+codex|-a|never|--ask-for-approval=untrusted	-
+codex|-a|never|--yolo	-
+codex|-a|never|--dangerously-bypass-approvals-and-sandbox	-
+codex|-a|never|--full-auto	-
+codex|-a|never|--sandbox|workspace-write	-
+codex|-a|never|--sandbox=danger-full-access	-
+codex|-a|never|--ask-for-approval=on-request	-
+codex|-a|never|--ask-for-approval|on-failure	-
+codex|-a|never|-a|never	-
+codex|-a|never|--config|approval_policy=never	-
+codex|-a|never|exec	-
+codex|-a|never|--search	-
+codex|--config|approval_policy=never	-
+codex|--config|approval_policy=never|-s|read-only	-
+codex|--config|approval_policy=never|--sandbox=read-only	-
+codex|--config|approval_policy=never|-a|untrusted	-
+codex|--config|approval_policy=never|--ask-for-approval=untrusted	-
+codex|--config|approval_policy=never|--yolo	-
+codex|--config|approval_policy=never|--dangerously-bypass-approvals-and-sandbox	-
+codex|--config|approval_policy=never|--full-auto	-
+codex|--config|approval_policy=never|--sandbox|workspace-write	-
+codex|--config|approval_policy=never|--sandbox=danger-full-access	-
+codex|--config|approval_policy=never|--ask-for-approval=on-request	-
+codex|--config|approval_policy=never|--ask-for-approval|on-failure	-
+codex|--config|approval_policy=never|-a|never	-
+codex|--config|approval_policy=never|--config|approval_policy=never	-
+codex|--config|approval_policy=never|exec	-
+codex|--config|approval_policy=never|--search	-
+codex|exec	-
+codex|exec|-s|read-only	-
+codex|exec|--sandbox=read-only	-
+codex|exec|-a|untrusted	-
+codex|exec|--ask-for-approval=untrusted	-
+codex|exec|--yolo	-
+codex|exec|--dangerously-bypass-approvals-and-sandbox	-
+codex|exec|--full-auto	-
+codex|exec|--sandbox|workspace-write	-
+codex|exec|--sandbox=danger-full-access	-
+codex|exec|--ask-for-approval=on-request	-
+codex|exec|--ask-for-approval|on-failure	-
+codex|exec|-a|never	-
+codex|exec|--config|approval_policy=never	-
+codex|exec|exec	-
+codex|exec|--search	-
+codex|--search	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|--search|-s|read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only
+codex|--search|--sandbox=read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only
+codex|--search|-a|untrusted	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--ask-for-approval|untrusted
+codex|--search|--ask-for-approval=untrusted	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--ask-for-approval|untrusted
+codex|--search|--yolo	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|--search|--dangerously-bypass-approvals-and-sandbox	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|--search|--full-auto	-
+codex|--search|--sandbox|workspace-write	-
+codex|--search|--sandbox=danger-full-access	-
+codex|--search|--ask-for-approval=on-request	-
+codex|--search|--ask-for-approval|on-failure	-
+codex|--search|-a|never	-
+codex|--search|--config|approval_policy=never	-
+codex|--search|exec	-
+codex|--search|--search	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb
+codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only	codex|resume|b36ef561-ac47-4be2-867a-c7086df02dcb|--sandbox|read-only
