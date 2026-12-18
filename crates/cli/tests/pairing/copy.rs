@@ -976,3 +976,132 @@ async fn bracketed_sources_prefer_exact_names_and_allow_either_spelling() -> Res
     })
     .await?
 }
+
+#[tokio::test]
+async fn canceling_a_named_replacement_preserves_the_previous_file() -> Result<()> {
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let inbox = root.join("inbox");
+        kade_paths::private_directory(&inbox)?;
+        let host = Publisher::serve(
+            &root,
+            &["--allow", &id, "--write-dir", inbox.to_str().unwrap()],
+        )
+        .await?;
+        fs::write(inbox.join("existing"), b"original")?;
+        let data = vec![17; 4 * 1024 * 1024];
+        fs::write(root.join("source"), &data)?;
+        let remote = format!(":{}/existing", inbox.display());
+        let script = format!(
+            r#"
+            local ok, err = pcall(kade.cp, "source", "{remote}", {{
+                replace = true,
+                progress = function(index, done, total) return done < total end,
+            }})
+            assert(not ok and string.find(tostring(err), "Copy canceled", 1, true))
+        "#
+        );
+        let mut command = cli(&root, "client", "lua", &["-e", &script]);
+        command.env("XDG_RUNTIME_DIR", &root);
+        output(with_input(command, &host.ticket).await?)?;
+        time::timeout(Duration::from_secs(5), async {
+            while fs::read_dir(&inbox)?.count() != 1 {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        assert_eq!(fs::read(inbox.join("existing"))?, b"original");
+
+        output(
+            with_input(
+                cli(&root, "client", "cp", &["--replace", "source", &remote]),
+                &host.ticket,
+            )
+            .await?,
+        )?;
+        assert_eq!(fs::read(inbox.join("existing"))?, data);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn concurrent_uploads_commit_once_and_a_rebuilt_folder_receives_new_uploads() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    time::timeout(Duration::from_secs(45), async {
+        let (workspace, _socket) = workspace()?;
+        let root = fs::canonicalize(workspace.path())?;
+        let id = output(run(&root, "client", &["id"], "").await?)?;
+        let inbox = root.join("inbox");
+        kade_paths::private_directory(&inbox)?;
+        let other = output(run(&root, "other", &["id"], "").await?)?;
+        let grants = [
+            "--allow",
+            &id,
+            "--allow",
+            &other,
+            "--write-dir",
+            inbox.to_str().unwrap(),
+        ];
+        let link = root.join("linked-inbox");
+        symlink(&inbox, &link)?;
+        {
+            let mut linked = Publisher::serve(
+                &root,
+                &["--allow", &id, "--write-dir", link.to_str().unwrap()],
+            )
+            .await?;
+            assert!(linked.message().await?.contains("unavailable"));
+            fs::write(root.join("attempt"), b"denied")?;
+            let path = format!(":{}/attempt", link.display());
+            let request = cli(&root, "client", "cp", &["attempt", &path]);
+            assert!(!with_input(request, &linked.ticket).await?.status.success());
+            assert!(!inbox.join("attempt").exists());
+            linked.child.kill().await?;
+        }
+        let host = Publisher::serve(&root, &grants).await?;
+        let copy = |args: &[&str]| with_input(cli(&root, "client", "cp", args), &host.ticket);
+
+        fs::write(root.join("first"), b"first")?;
+        fs::write(root.join("second"), b"second")?;
+        let target = format!(":{}/new", inbox.display());
+        let a = ["first", &target];
+        let b = ["second", &target];
+        let second = with_input(cli(&root, "other", "cp", &b), &host.ticket);
+        let (a, b) = tokio::join!(copy(&a), second);
+        let a = a?;
+        let b = b?;
+        assert_ne!(a.status.success(), b.status.success());
+        let (expected, losing) = if a.status.success() {
+            ("first", b)
+        } else {
+            ("second", a)
+        };
+        assert!(
+            String::from_utf8_lossy(&losing.stderr).contains("remote destination already exists")
+        );
+        assert_eq!(fs::read_to_string(inbox.join("new"))?, expected);
+
+        let former = root.join("former-inbox");
+        fs::rename(&inbox, &former)?;
+        symlink(&former, &inbox)?;
+        let other_target = format!(":{}/later", inbox.display());
+        assert!(!copy(&["first", &other_target]).await?.status.success());
+        assert!(!former.join("later").exists());
+        fs::remove_file(&inbox)?;
+        kade_paths::private_directory(&inbox)?;
+        fs::set_permissions(&inbox, fs::Permissions::from_mode(0o775))?;
+        assert!(!copy(&["first", &target]).await?.status.success());
+        assert!(!inbox.join("new").exists());
+        fs::set_permissions(&inbox, fs::Permissions::from_mode(0o755))?;
+        output(copy(&["first", &target]).await?)?;
+        assert_eq!(fs::read_to_string(inbox.join("new"))?, "first");
+        assert_eq!(fs::read_to_string(former.join("new"))?, expected);
+        Ok(())
+    })
+    .await?
+}
