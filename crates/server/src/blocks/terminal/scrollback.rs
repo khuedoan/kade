@@ -50,3 +50,66 @@ impl TerminalProcess {
         recv.recv_timeout(remaining).ok()?
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn lean_restore_text() {
+        fn decode(codes: &str) -> String {
+            codes
+                .split(',')
+                .filter(|code| *code != "-")
+                .map(|code| char::from_u32(code.parse().unwrap()).unwrap())
+                .collect()
+        }
+
+        let traces = include_str!("../../../tests/fixtures/scrollback.tsv");
+        assert_eq!(traces.lines().count(), 46);
+
+        for trace in traces.lines() {
+            let [input, padding, retained]: [&str; 3] =
+                trace.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let padding: usize = padding.parse().unwrap();
+
+            for (fill, rendered) in [("x", "x"), ("\n", "\r\n")] {
+                let mut input = decode(input);
+                input.push_str(&fill.repeat(padding));
+
+                let mut expected = decode(retained);
+                expected.push_str(&rendered.repeat(padding));
+                expected.push_str("\r\n[Kade restored previous output]\r\n");
+
+                let (mut inbox, output) = Inbox::new();
+                restore(&input, &output);
+
+                assert_eq!(
+                    output.len(),
+                    expected.len().div_ceil(FRAME_LIMIT),
+                    "{trace}"
+                );
+                assert!(output.len() <= 9, "{trace}");
+
+                for chunk in expected.as_bytes().chunks(FRAME_LIMIT) {
+                    let Request::Output(Output::Display(data)) = inbox.next(true, Duration::ZERO)
+                    else {
+                        panic!("expected only display text for {trace}");
+                    };
+
+                    assert_eq!(&*data, chunk, "{trace}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replay_cannot_issue_terminal_commands() {
+        let visible = display("first\nsecond\x1b]52;c;test\x07\u{9b}");
+        assert_eq!(
+            visible,
+            b"first\r\nsecond]52;c;test\r\n[Kade restored previous output]\r\n"
+        );
+    }
+}
