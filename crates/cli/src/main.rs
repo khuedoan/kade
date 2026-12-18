@@ -3,6 +3,7 @@
 mod accounts;
 mod api;
 mod cli;
+mod copy;
 mod forward;
 mod peer;
 mod publish;
@@ -41,6 +42,8 @@ enum Operation {
     /// Discover and call the workspace API.
     #[command(subcommand)]
     Api(api::WorkspaceApi),
+    /// Copy files between local and remote machines.
+    Cp(copy::Copy),
     /// Forward TCP ports or Unix sockets through a host.
     #[command(subcommand, visible_alias = "fwd")]
     Forward(forward::Command),
@@ -112,6 +115,7 @@ fn run() -> Result<ExitCode> {
             options.run()
         }
         Operation::Forward(command) => command.run(server),
+        Operation::Cp(command) => return command.run(server),
         Operation::Completions { shell } => {
             cli::require_local(server.as_ref(), "completions")?;
             let mut command = public_commands(Kade::command());

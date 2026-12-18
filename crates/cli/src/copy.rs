@@ -325,3 +325,305 @@ fn upload_targets<'a>(
         })
         .collect()
 }
+
+impl Copy {
+    pub(super) fn run(&self, server: Option<Selector>) -> Result<ExitCode> {
+        let mut last = None;
+        let observe = |event: CopyEvent<'_>| match event {
+            CopyEvent::Progress {
+                index,
+                items,
+                done,
+                total,
+            } if self.progress => {
+                let percent = (done * 100).checked_div(total).unwrap_or(100);
+                if last != Some((index, percent)) {
+                    eprintln!("{}/{items}  {percent}%", index + 1);
+                    last = Some((index, percent));
+                }
+            }
+            CopyEvent::Saved(path) => {
+                let path = path.to_string_lossy();
+                if path.contains(display_control) {
+                    println!("{path:?}");
+                } else {
+                    println!("{path}");
+                }
+            }
+            _ => (),
+        };
+        let interrupted = Cell::new(None);
+        let result = self.files.transfer(Selection::Cli(server), observe, || {
+            let signal = super::exit_signal()?;
+            Ok(async {
+                interrupted.set(Some(signal.await));
+            })
+        });
+        match (result, interrupted.get()) {
+            (Err(error), Some(status)) => {
+                eprintln!("Error: {error:?}");
+                Ok(status)
+            }
+            (result, _) => result.map(|_| ExitCode::SUCCESS),
+        }
+    }
+}
+
+impl Files {
+    fn layout(
+        &self,
+        route: &Route,
+        path: &str,
+        count: usize,
+        wildcard: bool,
+    ) -> Result<CopyLayout> {
+        let directory = match route {
+            Route::Download(_) => path.ends_with(path::is_separator) || matches!(path, "." | ".."),
+            Route::Upload { .. } => path.ends_with('/'),
+        };
+        if self.no_target_directory {
+            ensure!(
+                count == 1 && !wildcard && !path.is_empty() && !directory,
+                "Use -T with one source and an exact destination path"
+            );
+            return Ok(CopyLayout::Exact);
+        }
+        if directory || count > 1 || (wildcard && self.recursive) {
+            return Ok(CopyLayout::Directory);
+        }
+        Ok(CopyLayout::Automatic)
+    }
+
+    pub(crate) fn transfer<C: Future<Output = ()>>(
+        &self,
+        selection: Selection<'_>,
+        observe: impl FnMut(CopyEvent<'_>),
+        cancel: impl FnOnce() -> io::Result<C>,
+    ) -> Result<Vec<PathBuf>> {
+        let pool = ClientPool::default();
+        let result = self.copy(&pool, selection, observe, cancel);
+        pool.close();
+        result.map_err(copy_diagnostic)
+    }
+
+    fn private_batch(&self, from: Option<&Client>, sources: &[&str]) -> Result<Sha256> {
+        let mut hash = Sha256::new();
+        hash_field(&mut hash, b"kade private copy");
+        if let Some(from) = from {
+            hash_field(&mut hash, b"remote");
+            hash_field(&mut hash, from.target_id().as_str().as_bytes());
+        } else {
+            hash_field(&mut hash, b"local");
+            hash_field(
+                &mut hash,
+                env::current_dir()?.as_os_str().as_encoded_bytes(),
+            );
+        }
+        hash.update([0, u8::from(self.source_flags.literal)]);
+        for source in sources {
+            hash_field(&mut hash, source.as_bytes());
+        }
+        Ok(hash)
+    }
+
+    fn select_remote<'a, C: Future<Output = ()>>(
+        &self,
+        client: &Client,
+        sources: Vec<&'a str>,
+        syntax: SourceSyntax,
+        cancel: impl FnOnce() -> io::Result<C>,
+    ) -> Result<(SelectedSources<'a>, Pin<Box<C>>)> {
+        let mut stopped = {
+            let _guard = client.device().runtime().enter();
+            Box::pin(cancel()?)
+        };
+        let selection = client.file_selection(stopped.as_mut())?;
+        let selected = select_sources(
+            sources,
+            syntax,
+            self.paths.follow_parents,
+            |pattern, syntax, mode, limit| {
+                Ok(selection.select(
+                    pattern,
+                    syntax,
+                    mode,
+                    self.recursive,
+                    limit,
+                    stopped.as_mut(),
+                )?)
+            },
+        )?;
+        Ok((selected, stopped))
+    }
+
+    fn copy<C: Future<Output = ()>>(
+        &self,
+        pool: &ClientPool,
+        selection: Selection<'_>,
+        observe: impl FnMut(CopyEvent<'_>),
+        cancel: impl FnOnce() -> io::Result<C>,
+    ) -> Result<Vec<PathBuf>> {
+        let options = self.write.options(self.recursive)?;
+        let syntax = self.source_flags.syntax()?;
+        let Plan {
+            route,
+            sources,
+            path,
+        } = route::resolve(self, pool, selection)?;
+        ensure!(
+            !self.paths.group_writable || matches!(route, Route::Download(_)),
+            "Use --group-writable for local destinations. For uploads, ask the publisher owner for a --write-group-tree grant"
+        );
+        let private = (path.is_empty() && matches!(route, Route::Upload { .. }))
+            .then(|| self.private_batch(route.publisher(), &sources))
+            .transpose()?;
+        let selector = route.publisher().filter(|_| {
+            sources
+                .iter()
+                .any(|source| syntax.request(source, self.paths.follow_parents).is_some())
+        });
+        let (selected, cancellation) = if let Some(client) = selector {
+            let (selected, stopped) = self.select_remote(client, sources, syntax, cancel)?;
+            (selected, Cancellation::Started(stopped))
+        } else {
+            let selected = SelectedSources {
+                paths: sources.into_iter().map(Cow::Borrowed).collect(),
+                expanded: false,
+            };
+            (selected, Cancellation::Deferred(cancel))
+        };
+        let matches = selected.paths;
+        let layout = self.layout(&route, path, matches.len(), selected.expanded)?;
+        let local_sources;
+        let local_targets;
+        let uploads;
+        let relays;
+        let downloads;
+        let batch = match &route {
+            Route::Upload { from, to } => {
+                let targets = upload_targets(&matches, to, path, private.as_ref(), layout);
+                let sources = matches.iter().map(Cow::as_ref).zip(targets);
+                if let Some(client) = from {
+                    relays = sources.collect::<Vec<_>>();
+                    Transfer::Relay(client, &relays, options)
+                } else {
+                    local_sources = sources
+                        .map(|(source, target)| Ok((self.paths.local_path(source)?, target)))
+                        .collect::<Result<Vec<_>>>()?;
+                    uploads = local_sources
+                        .iter()
+                        .map(|(source, target)| (source.as_ref(), *target))
+                        .collect::<Vec<_>>();
+                    Transfer::Upload(&uploads, options)
+                }
+            }
+            Route::Download(origin) => {
+                if let Err(error) = BatchReceiver::Client.reserve_descriptors(matches.len()) {
+                    tracing::debug!(%error, "Cannot raise the download file descriptor limit");
+                }
+
+                local_targets = destinations(
+                    &self.paths.local_destination(path, layout)?,
+                    &matches,
+                    layout,
+                )?;
+                downloads = matches
+                    .iter()
+                    .map(Cow::as_ref)
+                    .zip(local_targets.iter().map(PathBuf::as_path))
+                    .collect::<Vec<_>>();
+                let targets = if self.paths.group_writable {
+                    LocalTargets::group_writable(&downloads)
+                } else {
+                    LocalTargets::new(&downloads)
+                };
+                match origin {
+                    Origin::Machine(client) => Transfer::Download(client, targets, options),
+                    Origin::Block(host, block) => {
+                        let CopyOptions::Files(mode, CopyPermissions::Private) = options else {
+                            anyhow::bail!("Copy regular files from a block to a local path");
+                        };
+                        Transfer::Block(host, *block, targets, mode)
+                    }
+                }
+            }
+        };
+
+        copy_batch(batch, &matches, &route, observe, cancellation)
+    }
+}
+
+fn copy_diagnostic(error: anyhow::Error) -> anyhow::Error {
+    let issue = error.chain().find_map(|cause| {
+        let mut file = cause.downcast_ref::<FileError>();
+        if let Some(FileError::DownloadPublication { source, .. }) = file {
+            file = Some(source.as_ref());
+        }
+        let io = match file {
+            Some(FileError::Io(inner)) => inner,
+            _ => cause.downcast_ref::<io::Error>()?,
+        };
+        CopyIssue::find(io)
+    });
+    let advice = match issue {
+        Some(CopyIssue::LinkedParent) => {
+            "Use --follow-parents to resolve the selected directory links"
+        }
+        Some(CopyIssue::GroupWritable) => {
+            "Use --group-writable to accept group writes on this download"
+        }
+        Some(CopyIssue::DifferentFile) => {
+            "Use --replace for files or -r --refresh for a recursive copy"
+        }
+        Some(CopyIssue::DifferentMember) => "Use -r --refresh to update changed entries",
+        None => return error,
+    };
+    error.context(advice)
+}
+
+fn copy_batch<C: Future<Output = ()>>(
+    batch: Transfer<'_>,
+    matches: &[Cow<'_, str>],
+    route: &Route,
+    mut observe: impl FnMut(CopyEvent<'_>),
+    cancellation: Cancellation<impl FnOnce() -> io::Result<C>, C>,
+) -> Result<Vec<PathBuf>> {
+    let mut started = None;
+    let result = batch.copy(
+        |event| {
+            if let CopyEvent::Started(index) = event {
+                started = Some(index);
+            }
+            observe(event);
+        },
+        || match cancellation {
+            Cancellation::Deferred(start) => start().map(Box::pin),
+            Cancellation::Started(signal) => Ok(signal),
+        },
+    );
+    if let Some(index) = started
+        && !matches!(
+            &result,
+            Err(FileError::UploadCommit(_)
+                | FileError::UploadRejected(_)
+                | FileError::UploadUnconfirmed(_)
+                | FileError::DownloadPublication { .. })
+        )
+    {
+        let operation = match route {
+            Route::Upload { from: Some(_), .. } => "relay",
+            Route::Upload { from: None, .. } => "upload",
+            Route::Download(_) => "download",
+        };
+        result.with_context(|| {
+            format!(
+                "Cannot {operation} {:?} (item {} of {})",
+                matches[index],
+                index + 1,
+                matches.len()
+            )
+        })
+    } else {
+        Ok(result?)
+    }
+}
