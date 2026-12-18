@@ -4,6 +4,7 @@ mod action;
 mod automation;
 mod client;
 mod destination;
+mod focus;
 mod inspect;
 mod list;
 mod stream;
@@ -79,6 +80,8 @@ pub(super) enum WorkspaceCommand {
     Automation(automation::Automation),
     #[command(flatten)]
     Desktop(client::Desktop),
+    /// Move focus by pane, direction or window.
+    Focus(focus::Focus),
 }
 
 impl Command {
@@ -116,6 +119,7 @@ impl WorkspaceCommand {
             Self::Activity(Activity::Watch) => stream::activity(destination),
             Self::Tty { name } => tty::attach(destination, &stream::binding(destination, &name)?),
             Self::Desktop(action) => action.run(destination),
+            Self::Focus(action) => action.run(destination),
             Self::Automation(action) => stream::request(destination, &action.command(destination)?),
         }
     }
