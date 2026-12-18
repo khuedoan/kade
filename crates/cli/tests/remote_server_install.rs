@@ -991,3 +991,130 @@ fn a_publisher_service_failure_stops_before_pairing_or_saving() -> Result<()> {
     assert_eq!(serde_json::from_slice::<Value>(&saved.stdout)?, json!([]));
     Ok(())
 }
+
+#[test]
+fn named_upload_grants_require_labeled_ssh_setup() -> Result<()> {
+    let account = Account::try_new()?;
+    for args in [
+        vec!["--write-dir", "/home/alice/incoming"],
+        vec![URI, "--write-dir", "/home/alice/incoming", "--yes"],
+        vec![URI, "--write-tree", "/home/alice/tree", "--yes"],
+        vec![URI, "--write-group-tree", "/home/alice/team", "--yes"],
+        vec![URI, "--clear-write-dirs", "--yes"],
+    ] {
+        rejected(
+            &account
+                .cli()?
+                .args(["server", "install"])
+                .args(args)
+                .output()?,
+            "Use --label",
+        );
+    }
+    for path in ["incoming", "/home/alice/new\nline"] {
+        rejected(
+            &account
+                .install()?
+                .args(["--label", "Studio", "--write-dir", path, "--yes"])
+                .output()?,
+            "Use an absolute Linux directory path",
+        );
+    }
+    rejected(
+        &account
+            .install()?
+            .args([
+                "--label",
+                "Studio",
+                "--write-dir",
+                "/home/alice/incoming",
+                "--clear-write-dirs",
+                "--yes",
+            ])
+            .output()?,
+        "cannot be used with",
+    );
+    assert!(!account.root.path().join("ssh.log").exists());
+    Ok(())
+}
+
+#[test]
+fn tree_grant_approval_identifies_the_scope_and_group() -> Result<()> {
+    let account = Account::try_new()?;
+    let output = account
+        .install()?
+        .env("MOCK_PUBLISHER", "0")
+        .args([
+            "--label",
+            "Studio",
+            "--write-tree",
+            "/home/alice/project",
+            "--write-group-tree",
+            "/home/alice/our work",
+            "--yes",
+        ])
+        .output()?;
+    rejected(&output, "Could not enable the workspace publisher");
+    let notice = String::from_utf8(output.stderr)?;
+    assert!(notice.contains("/home/alice/project and its owned subdirectories"));
+    assert!(notice.contains("/home/alice/our work and its owned subdirectories, including paths writable by a group that the account belongs to"));
+    assert!(fs::read_to_string(account.service_log())?.ends_with(
+        "install-stage\npublisher\n--write-tree\n/home/alice/project\n--write-group-tree\n/home/alice/our work\n"
+    ));
+    Ok(())
+}
+
+#[test]
+fn named_upload_grants_arrive_as_separate_arguments() -> Result<()> {
+    let account = Account::try_new()?;
+    let paths = [
+        "/home/alice/incoming ' ;$() %h \"quotes\"",
+        "/home/alice/other directory",
+    ];
+    let output = account
+        .install()?
+        .env("MOCK_PUBLISHER", "0")
+        .args([
+            "--label",
+            "Studio",
+            "--write-dir",
+            paths[0],
+            "--write-dir",
+            paths[1],
+            "--yes",
+        ])
+        .output()?;
+    rejected(&output, "Could not enable the workspace publisher");
+    let notice = String::from_utf8(output.stderr)?;
+    assert!(notice.contains(&format!("{paths:?}")));
+    assert!(notice.contains("Every device that the publisher authorizes"));
+    assert!(
+        fs::read_to_string(account.service_log())?.ends_with(&format!(
+            "install-stage\npublisher\n--write-dir\n{}\n--write-dir\n{}\n",
+            paths[0], paths[1]
+        ))
+    );
+
+    let output = account
+        .cli()?
+        .env("MOCK_PUBLISHER", "0")
+        .env("MOCK_STAGES", "0")
+        .args([
+            "server",
+            "install",
+            URI,
+            "--label",
+            "Studio",
+            "--clear-write-dirs",
+            "--yes",
+        ])
+        .output()?;
+    rejected(&output, "Could not enable the workspace publisher");
+    assert!(String::from_utf8(output.stderr)?.contains("Remove all named upload grants"));
+    assert!(
+        fs::read_to_string(account.service_log())?
+            .ends_with("--enable-workspace-publisher\n--clear-write-dirs\n")
+    );
+    assert!(!account.root.path().join("bootstrap.log").exists());
+    Ok(())
+}
