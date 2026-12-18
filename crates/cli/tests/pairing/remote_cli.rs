@@ -593,3 +593,119 @@ async fn shared_hosts(desk: &Path, ticket: &str) -> Result<Value> {
     let response = output(super::with_input(command, ticket).await?)?;
     Ok(parse(&response)?["value"].clone())
 }
+
+#[tokio::test]
+async fn remote_tty_attaches_and_detaches_from_a_live_shell() -> Result<()> {
+    time::timeout(Duration::from_secs(30), async {
+        let rig = Workspaces::start().await?;
+        let desk = &rig.desk;
+        let unix = format!("unix://{}", rig.build.join("tty.sock").display());
+        call(desk, &["-S", &unix, "session", "new", "Work"]).await?;
+        let window = window(desk, &["-S", &rig.ticket]).await?;
+        let block = window["layout"]["blocks"][0].as_str().context("block id")?;
+        let pty = native_pty_system().openpty(PtySize {
+            rows: 22,
+            cols: 87,
+            ..PtySize::default()
+        })?;
+        let tty = File::options()
+            .read(true)
+            .write(true)
+            .open(pty.master.tty_name().context("PTY name")?)?;
+        let mut attach = cli(desk, &["-S", &rig.ticket, "tty", block])
+            .stdin(tty.try_clone()?)
+            .stdout(tty.try_clone()?)
+            .stderr(Stdio::piped())
+            .spawn()?;
+        while termios::tcgetattr(&tty)?
+            .local_modes
+            .contains(LocalModes::ICANON)
+        {
+            ensure!(
+                attach.try_wait()?.is_none(),
+                "TTY exited before it entered raw mode"
+            );
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let read = pty.master.try_clone_reader()?;
+        thread::spawn(move || {
+            for line in BufReader::new(read).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut writer = pty.master.take_writer()?;
+        writer.write_all(b"printf '\\137tty\\n'; stty size\r")?;
+        expect_line(&mut receiver, "_tty").await?;
+        expect_line(&mut receiver, "22 87").await?;
+        writer.write_all(b"\x1d")?;
+        output(attach.wait_with_output().await?)?;
+        assert!(
+            termios::tcgetattr(&tty)?
+                .local_modes
+                .contains(LocalModes::ICANON)
+        );
+        assert!(
+            call(desk, &["-S", &rig.ticket, "capture", block])
+                .await?
+                .contains("_tty")
+        );
+        Ok(())
+    })
+    .await?
+}
+
+async fn expect_line(receiver: &mut mpsc::UnboundedReceiver<String>, expected: &str) -> Result<()> {
+    while let Some(line) = receiver.recv().await {
+        if line.rsplit('\r').next() == Some(expected) {
+            return Ok(());
+        }
+    }
+    anyhow::bail!("Terminal closed before printing {expected}")
+}
+
+#[tokio::test]
+async fn copy_uses_the_selected_host_for_unnamed_endpoints() -> Result<()> {
+    time::timeout(Duration::from_secs(35), async {
+        let rig = Workspaces::start().await?;
+        let desk = &rig.desk;
+        let from = rig.build.join("original");
+        fs::write(&from, b"remote")?;
+        let source = format!(":{}", from.display());
+        call(desk, &["hosts", "add", "Build", &rig.ticket, "--local"]).await?;
+        let mut download = cli(desk, &["-S", "build", "cp", &source, "download"]);
+        download.env("KADE_SERVER", "unknown");
+        output(download.output().await?)?;
+        assert_eq!(fs::read(desk.join("download"))?, b"remote");
+
+        let upload = cli(desk, &["cp", "download", ":"])
+            .env("KADE_SERVER", "Build")
+            .output()
+            .await?;
+        let path = PathBuf::from(output(upload)?);
+        assert!(path.canonicalize()?.starts_with(rig.build.canonicalize()?));
+        assert_eq!(fs::read(path)?, b"remote");
+
+        let named = format!("BUILD{source}");
+        let explicit = cli(desk, &["cp", &named, "explicit"])
+            .env("KADE_SERVER", "unknown")
+            .output()
+            .await?;
+        output(explicit)?;
+        assert_eq!(fs::read(desk.join("explicit"))?, b"remote");
+
+        let script = format!("kade.cp('{source}', 'from-script')");
+        call(desk, &["-S", "Build", "lua", "-e", &script]).await?;
+        assert_eq!(fs::read(desk.join("from-script"))?, b"remote");
+        let denied = cli(desk, &["cp", "-S", "Build", &source, "denied"])
+            .env("KADE_IDENTITY_FILE", desk.join("another-device"))
+            .output()
+            .await?;
+        assert!(!denied.status.success(), "{denied:?}");
+        assert!(!desk.join("denied").exists());
+        Ok(())
+    })
+    .await?
+}
