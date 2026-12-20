@@ -1,0 +1,335 @@
+//! A client with no desktop, CLI commands or server internals drives two real hosts.
+
+use super::fixture::{Host as Server, private_runtime, wait_for};
+use super::undo::set_undo_period;
+use anyhow::{Context as _, Result, bail, ensure};
+use kade_client::api::window_id;
+use kade_client::host::{Change, Host};
+use kade_client::hub::{Hub, Inbox};
+use kade_client::session::demand::{Request, ViewTerminal};
+use kade_client::session::structure::{
+    self, Focus, LaunchDirectory, LaunchTarget, PaneClose, Rejection, Submission,
+};
+use kade_client::terminal::ScreenStatus;
+use kade_client::terminal::viewer::{Event, InputSender, Message, ViewerPlan};
+use kade_client::workspace::work::{Dispatch, Finished, Reply, Work};
+use kade_client::workspace::{SessionSave, Workspace};
+use kade_client::{PaneBinding, PaneId};
+use kade_protocol::api::window::{
+    LayoutEdit, SplitDirection, SplitRatio, SplitResize, TiledLayout,
+};
+use kade_protocol::terminal::{Claim, ControlState, Event as Record, Geometry, Input};
+use kade_protocol::{ProcessRef, SessionId, WindowId};
+use std::convert::Infallible;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+use tokio::task::spawn_blocking;
+use tokio::time::{sleep, timeout};
+
+const WAIT: Duration = Duration::from_secs(15);
+
+struct Client {
+    host: Host,
+    hub: Hub,
+    inbox: Inbox,
+    state: Workspace,
+    window: WindowId,
+}
+
+enum Target {
+    Window(Option<SessionId>),
+    Split(ProcessRef),
+}
+
+struct Screen {
+    input: InputSender,
+    events: mpsc::Receiver<Message>,
+}
+
+impl Client {
+    async fn connect(server: &Server, window: WindowId) -> Result<Self> {
+        let (mut hub, inbox) = Hub::new();
+        let host = hub.connect(Host::directory(server.root())?);
+        let mut client = Self {
+            hub,
+            inbox,
+            host,
+            state: Workspace::default(),
+            window,
+        };
+        client.wait(Workspace::connected).await?;
+        Ok(client)
+    }
+
+    async fn wait(&mut self, ready: impl Fn(&Workspace) -> bool + Send + Sync) -> Result<()> {
+        timeout(WAIT, async {
+            while !ready(&self.state) {
+                let message = self.inbox.next().await.context("host feed stopped")?;
+                let Some(update) = self.hub.receive(message) else {
+                    continue;
+                };
+                match update.change {
+                    Change::Connected(_) | Change::Workspace => {
+                        let current = update.current.context("missing workspace")?;
+                        self.state.update(&current.workspace);
+                    }
+                    Change::Disconnected => self.state.disconnect(),
+                    Change::Connecting | Change::Activity | Change::Notice(_) => (),
+                }
+            }
+            Ok(())
+        })
+        .await
+        .context("no matching workspace revision")?
+    }
+
+    fn undo_work(&self) -> Result<Work> {
+        let now = Instant::now();
+        let offer = self.state.undo_offer(now).context("no Undo")?;
+        self.state
+            .undo_work(&self.host, &offer, now)
+            .context("Undo changed")
+    }
+
+    async fn restore_editor(&mut self, editor: ProcessRef) -> Result<()> {
+        let work = self.undo_work()?;
+        let Some(Finished::Undone(result)) = self.state.finish(work.run(), Instant::now()) else {
+            bail!("lost Undo");
+        };
+        result?;
+        assert!(self.state.take_restored().is_none());
+        self.wait(|s| s.process("editor") == Some(editor)).await?;
+        let selection = self
+            .state
+            .take_restored()
+            .context("no confirmed selection")??;
+        assert_eq!(selection.windows[0].1, Some(editor.block));
+        assert!(
+            self.state
+                .live()
+                .unwrap()
+                .version
+                .observes(&selection.version)
+        );
+        Ok(())
+    }
+
+    fn attach(&self, pane: PaneId, name: String, plan: ViewerPlan) -> Result<Screen> {
+        let (tx, events) = mpsc::sync_channel(16);
+        let input = self
+            .state
+            .attach(&self.host, pane, name, plan, move |event| {
+                tx.send(event).is_ok()
+            })
+            .context("viewer is stale or already attached")?;
+        Ok(Screen { input, events })
+    }
+
+    async fn create_session(&mut self, name: &str) -> Result<SessionId> {
+        let work = self
+            .state
+            .save_session_work(&self.host, SessionSave::Create(Some(name.into())))?;
+        let expected = self.state.pending_session().context("missing save")?.id();
+        let Some(Finished::SessionSaved(result)) = self.state.finish(work.run(), Instant::now())
+        else {
+            bail!("lost session save");
+        };
+        let id = result?.id;
+        assert_eq!(id, expected);
+        self.wait(|s| s.session_name(id) == Some(name)).await?;
+        Ok(id)
+    }
+
+    async fn launch(&mut self, at: Target) -> Result<(ProcessRef, Screen)> {
+        let (id, name, anchor, target) = match at {
+            Target::Window(session) => (
+                test_pane(1),
+                format!("shell-{}", self.window),
+                None,
+                LaunchTarget::Window {
+                    session: session.into(),
+                    directory: LaunchDirectory::Default,
+                },
+            ),
+            Target::Split(process) => (
+                test_pane(2),
+                "editor".to_owned(),
+                Some(process),
+                LaunchTarget::Split {
+                    anchor: test_pane(1),
+                    direction: SplitDirection::Right,
+                    bounds: None,
+                },
+            ),
+        };
+        let launch = self.state.launch_pane(self.window, id, target)?;
+        let Submission::Send(ready) = launch.submission else {
+            bail!("launch queued in an idle window")
+        };
+        let screen = self.attach(id, name.clone(), ViewerPlan::Managed(launch.worker))?;
+        ensure!(matches!(
+            self.state
+                .dispatch_structure(&self.host, ready, |_| Geometry::INITIAL, |_| anchor),
+            Dispatch::Viewer
+        ));
+        let Message::Mutation(reply) = screen.events.recv_timeout(WAIT)? else {
+            bail!("missing placement receipt before the first frame")
+        };
+        let Some(Finished::Structure(result)) = self.state.finish(reply, Instant::now()) else {
+            bail!("lost launch");
+        };
+        let structure::Change::Registered {
+            terminal: PaneBinding { pane, process },
+            ..
+        } = result.result?
+        else {
+            bail!("no process in launch reply")
+        };
+        assert_eq!(pane, id);
+        self.wait(|s| s.process(&name) == Some(process)).await?;
+        Ok((process, screen))
+    }
+
+    async fn execute(&mut self, change: Submission) -> Result<()> {
+        let Submission::Send(ready) = change else {
+            bail!("edit queued in an idle window")
+        };
+        let Dispatch::Worker(work) = self.state.dispatch_structure(
+            &self.host,
+            ready,
+            |_| unreachable!(),
+            |_| unreachable!(),
+        ) else {
+            bail!("edit waited for a launch")
+        };
+        let Some(Finished::Structure(edit)) = self.state.finish(work.run(), Instant::now()) else {
+            bail!("lost edit");
+        };
+        edit.result?;
+        let window = self.window;
+        self.wait(|s| !s.pending_write(window)).await
+    }
+
+    async fn resize_and_focus(&mut self, shell: ProcessRef, editor: ProcessRef) -> Result<Focus> {
+        let window = self.window;
+        let resize = LayoutEdit::Split(SplitResize::Divider {
+            first: shell,
+            second: editor,
+            ratio: SplitRatio::from_percent(65).unwrap(),
+        });
+        let edit = self.state.edit_layout(window, resize)?.submission;
+        self.execute(edit).await?;
+        let tab = self.state.tab(window).context("missing split")?;
+        assert!(
+            matches!(&tab.layout.tree, TiledLayout::Split { ratio, .. } if ratio.percent() == 65)
+        );
+        let focus = Focus::Block(shell);
+        let change = self
+            .state
+            .select(window, focus)?
+            .context("new split never took focus")?;
+        self.execute(change).await?;
+        assert_eq!(
+            self.state.tab(window).unwrap().focus.focused_block_id,
+            shell.block
+        );
+
+        Ok(focus)
+    }
+
+    fn editor(&self, process: ProcessRef) -> Result<Screen> {
+        let plan = self
+            .state
+            .viewer_plan(
+                ViewTerminal {
+                    name: "editor",
+                    process: Some(process),
+                    status: &ScreenStatus::Dormant,
+                },
+                Request::Focus,
+            )
+            .context("editor no longer visible")?;
+        self.attach(test_pane(2), "editor".into(), plan)
+    }
+}
+
+impl Screen {
+    fn shell_pid(&mut self) -> Result<u32> {
+        self.input
+            .try_send(Input::ClaimControl(Claim::Request, [1; 16]))?;
+        let mut output = Vec::new();
+        let deadline = Instant::now() + WAIT;
+        while output.len() < 65536 {
+            let message = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            let Message::Pane(viewer, Event::Terminal { generation, event }) = message else {
+                bail!("terminal stopped before sending its process ID")
+            };
+            ensure!(viewer.active_pane().is_some());
+            match self.input.apply(generation, event, Ok::<_, Infallible>)? {
+                Record::Control(ControlState::Controlling) => {
+                    self.input
+                        .try_send(Input::UserBytes(b"printf '\\001%s\\002' \"$$\"\r".to_vec()))?;
+                }
+                Record::InputRejected => bail!("host rejected input"),
+                Record::Output(bytes) => {
+                    output.extend(bytes);
+                    if let Some((_, rest)) = String::from_utf8_lossy(&output).split_once('\x01')
+                        && let Some((pid, _)) = rest.split_once('\x02')
+                    {
+                        return Ok(pid.parse()?);
+                    }
+                }
+                _ => (),
+            }
+        }
+        bail!("no process ID in the first 64 KiB")
+    }
+}
+
+#[tokio::test]
+async fn a_tab_edit_and_its_reply_belong_to_the_original_host_and_view() -> Result<()> {
+    let server = Server::new();
+    let window = window_id();
+    let mut client = Client::connect(&server, window).await?;
+    let (_, screen) = client.launch(Target::Window(None)).await?;
+    let edit = || client.state.tab_title(window, Some("Build".into()));
+    let another_client = Host::socket(client.host.workspace_socket().context("missing socket")?)?;
+    assert!(matches!(
+        client.state.catalog_work(&another_client, edit()?),
+        Err(Rejection::HostChanged)
+    ));
+
+    let snapshot = client
+        .hub
+        .server(client.host.identity())
+        .context("missing host")?
+        .current()
+        .context("missing snapshot")?;
+    let mut other = Workspace::default();
+    other.update(&snapshot.workspace);
+    assert!(matches!(
+        other.catalog_work(&client.host, edit()?),
+        Err(Rejection::TabChanged)
+    ));
+
+    let work = client.state.catalog_work(&client.host, edit()?)?;
+    assert!(other.finish(work.run(), Instant::now()).is_none());
+    client
+        .wait(|state| {
+            state
+                .tab(window)
+                .is_some_and(|tab| tab.layout.name == "Build")
+        })
+        .await?;
+    drop((screen, client));
+    server.stop();
+    Ok(())
+}
+
+fn test_pane(number: usize) -> PaneId {
+    kade_client::PaneIds::new()
+        .nth(number - 1)
+        .expect("pane fixture ID")
+}
