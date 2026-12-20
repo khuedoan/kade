@@ -641,3 +641,180 @@ fn lean_selection_traces() {
         tabs = current;
     }
 }
+
+fn block_edits(db: &Connection) {
+    db.execute_batch(
+        "CREATE TRIGGER reject_edit BEFORE UPDATE OF snapshot ON workspaces
+         BEGIN SELECT RAISE(ABORT, 'failed workspace edit'); END;",
+    )
+    .unwrap();
+}
+
+fn three_panes(socket: &Path) -> WindowView {
+    let tab = create(socket);
+    let id = tab.id.to_string();
+    let split: WindowView = fixture::json(
+        socket,
+        &[
+            "window",
+            "split",
+            &id,
+            &tab.layout.blocks[0].to_string(),
+            "down",
+        ],
+    );
+    fixture::json(
+        socket,
+        &[
+            "window",
+            "split",
+            &id,
+            &split.layout.blocks[1].to_string(),
+            "right",
+        ],
+    )
+}
+
+#[test]
+fn lean_pane_selection() {
+    let host = Host::persistent();
+    let tab = three_panes(&host.socket);
+    for line in include_str!("../fixtures/pane-selection.tsv").lines() {
+        replay_pane_close(&host, &tab, line);
+    }
+}
+
+fn positions(ids: &str) -> impl Iterator<Item = usize> + '_ {
+    ids.bytes()
+        .filter(|&b| b != b'-')
+        .map(|b| usize::from(b - b'a'))
+}
+
+fn pane_targets(tab: &WindowView, initial: &Catalog, ids: &str) -> Vec<ProcessRef> {
+    positions(ids)
+        .map(|i| {
+            tab.layout
+                .blocks
+                .get(i)
+                .and_then(|&block| initial.terminal(block))
+                .map_or_else(fixture::stale_process, |pane| {
+                    pane.process(initial.version.epoch)
+                })
+        })
+        .collect()
+}
+
+fn replay_pane_close(host: &Host, tab: &WindowView, line: &str) {
+    let socket = &host.socket;
+    let db = Connection::open(host.path("kade/resume.sqlite3")).unwrap();
+    let [ids, saved, revision, visible, hidden, restored] =
+        line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+    let (initial, original) = fixture::observe(socket)();
+    let blocks = |ids: &str| {
+        positions(ids)
+            .map(|i| tab.layout.blocks[i])
+            .collect::<Vec<_>>()
+    };
+    let targets = pane_targets(tab, &initial, ids);
+    let close = close_id();
+    let request = |terminals| {
+        fixture::workspace_tabs(
+            socket,
+            &ApiRequest::Window(WindowRequest::CloseBlocks {
+                at: initial.version,
+                client: None,
+                source: tab.id,
+                terminals,
+                close,
+            }),
+        )
+    };
+    let undo = || {
+        fixture::workspace_tabs(
+            socket,
+            &ApiRequest::Client(ClientRequest::UndoClose {
+                client: None,
+                target: CloseTarget::Blocks(close),
+            }),
+        )
+    };
+    let before = initial.version.revision;
+    if saved == "false" {
+        block_edits(&db);
+    }
+    let result = request(targets.clone());
+    if saved == "false" {
+        db.execute_batch("DROP TRIGGER reject_edit").unwrap();
+    }
+    let delta = revision.parse::<u64>().unwrap();
+    assert_eq!(result.is_ok(), delta == 1, "{line}: {result:?}");
+    if delta == 1 {
+        let receipt = result.unwrap();
+        assert!(receipt.is_empty(), "{line}");
+        assert_eq!(
+            request(targets.into_iter().rev().collect()).unwrap(),
+            receipt
+        );
+
+        let second = initial.terminal(tab.layout.blocks[1]).unwrap();
+        request(vec![second.process(initial.version.epoch)]).unwrap_err();
+        block_edits(&db);
+        undo().unwrap_err();
+        db.execute_batch("DROP TRIGGER reject_edit").unwrap();
+    } else {
+        undo().unwrap_err();
+    }
+    let (current, tabs) = fixture::observe(socket)();
+    assert_eq!(current.version.revision, before + delta, "{line}");
+    assert_eq!(
+        tabs.iter()
+            .flat_map(|t| t.layout.blocks.clone())
+            .collect::<Vec<_>>(),
+        blocks(visible),
+        "{line}"
+    );
+    let absent = tab
+        .layout
+        .blocks
+        .iter()
+        .copied()
+        .filter(|&block| current.terminal(block).is_none())
+        .collect::<Vec<_>>();
+    assert_eq!(absent, blocks(hidden), "{line}");
+    check_saved_edits(&db, &current.sessions, &tabs, line);
+    if delta == 1 {
+        assert_eq!(undo().unwrap(), slice::from_ref(tab), "{line}");
+        assert_eq!(undo().unwrap(), slice::from_ref(tab), "{line}");
+    }
+    let (after, tabs) = fixture::observe(socket)();
+    assert_eq!(after.version.revision, before + 2 * delta, "{line}");
+    assert_eq!(after.terminals, initial.terminals, "{line}");
+    assert_eq!(tabs, original, "{line}");
+    let restored_panes = after
+        .terminals
+        .iter()
+        .filter(|pane| tab.layout.blocks.contains(&pane.block_id))
+        .map(|pane| pane.block_id)
+        .collect::<Vec<_>>();
+    assert_eq!(restored_panes, blocks(restored), "{line}");
+    check_saved_edits(&db, &after.sessions, &tabs, line);
+}
+
+fn check_saved_edits(db: &Connection, sessions: &[SessionView], tabs: &[WindowView], line: &str) {
+    let snapshot: String = db
+        .query_row("SELECT snapshot FROM workspaces", [], |row| row.get(0))
+        .unwrap();
+    let saved: Value = serde_json::from_str(&snapshot).unwrap();
+
+    assert_eq!(saved["sessions"], json!(sessions), "{line}");
+    assert_eq!(saved["windows"], json!(tabs), "{line}");
+}
+
+fn window_pids(socket: &Path, tab: &WindowView) -> Vec<String> {
+    let (catalog, _) = fixture::observe(socket)();
+    tab.layout
+        .blocks
+        .iter()
+        .map(|&block| tabs::pid(socket, &catalog.terminal(block).unwrap().name))
+        .collect()
+}

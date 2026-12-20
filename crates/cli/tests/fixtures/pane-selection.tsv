@@ -1,0 +1,14 @@
+-	false	0	abc	-	abc
+-	true	0	abc	-	abc
+a	false	0	abc	-	abc
+a	true	1	bc	a	abc
+ac	false	0	abc	-	abc
+ac	true	1	b	ac	abc
+ca	false	0	abc	-	abc
+ca	true	1	b	ac	abc
+abc	false	0	abc	-	abc
+abc	true	1	-	abc	abc
+aba	false	0	abc	-	abc
+aba	true	0	abc	-	abc
+acx	false	0	abc	-	abc
+acx	true	0	abc	-	abc
