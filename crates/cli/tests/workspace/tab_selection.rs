@@ -1045,3 +1045,141 @@ fn window_pids(socket: &Path, tab: &WindowView) -> Vec<String> {
         .map(|&block| tabs::pid(socket, &catalog.terminal(block).unwrap().name))
         .collect()
 }
+
+#[test]
+fn lean_session_edits_publish_only_after_storage_succeeds() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    let work: SessionCreateReceipt = fixture::json(&socket, &["session", "new", "Work"]);
+    let tab: WindowView = fixture::json(&socket, &["window", "new", "--session", "Work"]);
+    let id = tab.id.to_string();
+    let tab: WindowView = fixture::json(
+        &socket,
+        &[
+            "window",
+            "split",
+            &id,
+            &tab.layout.blocks[0].to_string(),
+            "down",
+        ],
+    );
+
+    let pids = || window_pids(&socket, &tab);
+    let owners = pids();
+    let initial = fixture::observe(&socket)().0.version.revision;
+
+    let db = Connection::open(runtime.path().join("kade/resume.sqlite3")).unwrap();
+    let work_id = work.id.to_string();
+    let mut empty = String::new();
+    let mut steps = 0;
+
+    for line in include_str!("../fixtures/session-edit.tsv").lines() {
+        let [edit, commit, revision, names, visible] =
+            line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let args: &[&str] = match edit {
+            "create" => &["new", "Empty"],
+            "create-with-windows" => &["new", "Tools", "--window", "{}", "--window", "{}"],
+            "rename" => &["rename", &work_id, "Build"],
+            "order" => &["order", &empty, "--before", &work_id],
+            "close" => &["close", &work_id],
+            "undo" => &["undo", &work_id],
+            "delete" => &["delete", &empty],
+            _ => panic!("Unknown edit {line}"),
+        };
+
+        if commit == "false" {
+            block_edits(&db);
+        }
+
+        let output = fixture::cli(&socket)
+            .arg("session")
+            .args(args)
+            .output()
+            .unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.success(), commit == "true", "{line} {error}");
+        if commit == "false" {
+            assert!(error.contains("failed workspace edit"), "{line} {error}");
+            db.execute_batch("DROP TRIGGER reject_edit").unwrap();
+        } else if edit == "create" {
+            empty = serde_json::from_slice::<SessionCreateReceipt>(&output.stdout)
+                .unwrap()
+                .id
+                .to_string();
+        }
+
+        let (catalog, tabs) = fixture::observe(&socket)();
+        let sessions = catalog.sessions;
+        assert_eq!(
+            catalog.version.revision - initial,
+            revision.parse::<u64>().unwrap(),
+            "{line}"
+        );
+        assert_eq!(
+            sessions
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            names,
+            "{line}"
+        );
+
+        assert_eq!(tabs.len(), visible.parse::<usize>().unwrap(), "{line}");
+        assert_eq!(
+            catalog.terminals.len(),
+            1 + tabs
+                .iter()
+                .map(|window| window.layout.blocks.len())
+                .sum::<usize>(),
+            "{line}"
+        );
+        if !tabs.is_empty() {
+            assert_eq!(tabs.first(), Some(&tab));
+            assert_eq!(owners, pids());
+        }
+
+        check_saved_edits(&db, &sessions, &tabs, line);
+        steps += 1;
+    }
+
+    assert_eq!(steps, 14);
+
+    let (before, windows) = fixture::observe(&socket)();
+    host.crash();
+    let (_restarted, socket) = fixture::spawn_host(runtime.path(), true);
+    let (catalog, restored) = fixture::observe(&socket)();
+    assert_eq!(catalog.sessions, before.sessions);
+    assert_eq!(restored, windows);
+}
+
+#[test]
+fn retrying_a_session_change_needs_no_save_or_revision() {
+    let host = Host::persistent();
+    let first: SessionCreateReceipt = host.json(&["session", "new", "First"]);
+    let last: SessionCreateReceipt = host.json(&["session", "new", "Last"]);
+    let rename = ApiRequest::Session(SessionRequest::Rename {
+        id: first.id,
+        name: "Build".into(),
+    });
+    let reorder = ApiRequest::Session(SessionRequest::Move {
+        id: last.id,
+        before: Some(first.id),
+    });
+    host.edit(&rename);
+    host.edit(&reorder);
+    let (before, _) = fixture::observe(&host.socket)();
+    let db = Connection::open(host.path("kade/resume.sqlite3")).unwrap();
+    block_edits(&db);
+
+    host.edit(&rename);
+    host.edit(&reorder);
+    host.reject(&ApiRequest::Session(SessionRequest::Move {
+        id: last.id,
+        before: None,
+    }));
+    let (after, _) = fixture::observe(&host.socket)();
+    assert_eq!(after.sessions, before.sessions);
+    assert_eq!(after.version, before.version);
+    db.execute_batch("DROP TRIGGER reject_edit").unwrap();
+}

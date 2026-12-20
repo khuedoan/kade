@@ -1,0 +1,14 @@
+create	false	0	Work	1
+create	true	1	Work,Empty	1
+rename	false	1	Work,Empty	1
+rename	true	2	Build,Empty	1
+order	false	2	Build,Empty	1
+order	true	3	Empty,Build	1
+close	false	3	Empty,Build	1
+close	true	4	Empty	0
+undo	false	4	Empty	0
+undo	true	5	Empty,Build	1
+delete	false	5	Empty,Build	1
+delete	true	6	Build	1
+create-with-windows	false	6	Build	1
+create-with-windows	true	7	Build,Tools	3
