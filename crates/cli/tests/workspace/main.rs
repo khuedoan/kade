@@ -9,3 +9,4 @@ mod listing;
 mod support;
 mod tabs;
 mod targets;
+mod undo;
