@@ -800,6 +800,233 @@ fn replay_pane_close(host: &Host, tab: &WindowView, line: &str) {
     check_saved_edits(&db, &after.sessions, &tabs, line);
 }
 
+#[test]
+fn pane_close_rejects_duplicates_and_retries_only_the_original_owner() {
+    let host = Host::new();
+    let tab = three_panes(&host.socket);
+    let (initial, _) = fixture::observe(&host.socket)();
+    let close = close_id();
+    let pane = initial.terminal(tab.layout.blocks[0]).unwrap();
+    let process = pane.process(initial.version.epoch);
+    let request = |source, terminals| {
+        ApiRequest::Window(WindowRequest::CloseBlocks {
+            at: initial.version,
+            client: None,
+            source,
+            terminals,
+            close,
+        })
+    };
+    host.reject(&request(tab.id, vec![process, process]));
+    assert_eq!(fixture::observe(&host.socket)().0.version, initial.version);
+    let same = request(tab.id, vec![process]);
+    host.edit(&same);
+    host.edit(&same);
+    host.reject(&request(window_id(), vec![process]));
+    assert_eq!(
+        fixture::observe(&host.socket)().0.version.revision,
+        initial.version.revision + 1
+    );
+    assert_eq!(
+        host.tab(&ApiRequest::Client(ClientRequest::UndoClose {
+            client: None,
+            target: CloseTarget::Blocks(close)
+        })),
+        tab
+    );
+}
+
+#[test]
+fn pane_undo_preserves_order_after_a_hidden_or_visible_shell_exits() {
+    for (hidden, exit) in [(2, 0), (1, 1)] {
+        let host = Host::new();
+        let mut tab = three_panes(&host.socket);
+        let marker = host.path("exit");
+        let script = format!(
+            "while [ ! -e '{}' ]; do sleep .02; done; exit",
+            marker.display()
+        );
+        let (catalog, _) = fixture::observe(&host.socket)();
+        let exited = tab.layout.blocks[exit];
+        let name = &catalog.terminal(exited).unwrap().name;
+        host.run(&["send", "--submit", name, &script]);
+        let close = close_id();
+        host.edit(&ApiRequest::Window(WindowRequest::CloseBlocks {
+            at: host.version(),
+            client: None,
+            source: tab.id,
+            terminals: tab.layout.blocks[..hidden]
+                .iter()
+                .map(|&block| {
+                    catalog
+                        .terminal(block)
+                        .unwrap()
+                        .process(catalog.version.epoch)
+                })
+                .collect(),
+            close,
+        }));
+        fs::write(&marker, "").unwrap();
+        fixture::wait_for("pane to exit", || {
+            (!host.run(&["terminals"]).contains(name.as_str())).then_some(())
+        });
+        tab.layout = tab.layout.visible(|p| *p != exited).unwrap();
+        if tab.focus.focused_block_id == exited {
+            tab.focus.focused_block_id = fixture::catalog_tab(&host.socket, tab.id)
+                .expect("the visible pane survived")
+                .focus
+                .focused_block_id;
+        }
+        let undo = ApiRequest::Client(ClientRequest::UndoClose {
+            client: None,
+            target: CloseTarget::Blocks(close),
+        });
+        assert_eq!(host.tab(&undo), tab);
+        assert_eq!(host.tab(&undo), tab);
+    }
+}
+
+#[test]
+fn pane_undo_keeps_the_group_when_a_swap_replaces_one_of_its_panes() {
+    let host = Host::new();
+    let mut tab = three_panes(&host.socket);
+    let other = create(&host.socket);
+    let [closed, _, outgoing] = tab.layout.blocks[..] else {
+        panic!("expected three panes");
+    };
+    let incoming = other.layout.blocks[0];
+    let name = host.name(closed);
+    let before = host.process(&name);
+    host.run(&["block", "close", &name]);
+    host.run(&["block", "swap", &host.name(outgoing), &host.name(incoming)]);
+
+    let restored = host.undo(&["undo"]);
+    tab.layout.blocks[2] = incoming;
+    assert_eq!(restored.id, tab.id);
+    assert_eq!(restored.layout, tab.layout);
+    assert_eq!(host.process(&name), before);
+    let (_, windows) = fixture::observe(&host.socket)();
+    let swapped = windows.iter().find(|w| w.id == other.id).unwrap();
+    assert_eq!(swapped.layout.blocks, [outgoing]);
+}
+
+#[test]
+fn pane_undo_restores_its_divider_and_keeps_the_live_divider_and_focus() {
+    let host = Host::new();
+    let tab = three_panes(&host.socket);
+    let id = tab.id.to_string();
+    let [top, closed, neighbor] = tab.layout.blocks[..] else {
+        panic!("expected three panes");
+    };
+    let [top, closed, neighbor] = [top, closed, neighbor].map(|pane| host.name(pane));
+    let process = host.process(&closed);
+    let pid = tabs::pid(&host.socket, &closed);
+
+    host.run(&["window", "resize-divider", &id, &closed, &neighbor, "70"]);
+    host.run(&["block", "close", &closed]);
+    host.run(&["window", "resize-divider", &id, &top, &neighbor, "35"]);
+    host.run(&["block", "focus", &neighbor, "--zoom"]);
+
+    let restored = host.undo(&["undo"]);
+    assert_eq!(host.process(&closed), process);
+    assert_eq!(tabs::pid(&host.socket, &closed), pid);
+    assert_eq!(
+        restored.focus.zoomed_block_id,
+        Some(host.process(&neighbor).block)
+    );
+    assert_eq!(
+        restored.layout.blocks,
+        host.blocks([&top, &neighbor, &closed])
+    );
+    assert_eq!(
+        serde_json::to_value(&restored.layout.tree).unwrap(),
+        json!({
+            "k": "s", "d": "y", "r": 0.35,
+            "a": {"k": "p", "i": 0},
+            "b": {
+                "k": "s", "d": "x", "r": 0.7,
+                "a": {"k": "p", "i": 2},
+                "b": {"k": "p", "i": 1}
+            }
+        })
+    );
+}
+
+#[test]
+fn pane_undo_restores_floating_layers_after_a_split_and_keeps_the_new_layer() {
+    let host = Host::new();
+    let tab = three_panes(&host.socket);
+    let id = tab.id.to_string();
+    let [top, first, second] = tab.layout.blocks[..] else {
+        panic!("expected three panes");
+    };
+    let [top, first, second] = [top, first, second].map(|pane| host.name(pane));
+    let bounds = FloatingBounds {
+        x: 40,
+        y: 50,
+        width: 400,
+        height: 300,
+    };
+    let layer = |edit| {
+        host.edit(&ApiRequest::Window(WindowRequest::Layer {
+            id: tab.id,
+            edit,
+        }));
+    };
+    for pane in [&first, &second] {
+        layer(FloatingEdit::Float {
+            pane: host.process(pane),
+            bounds,
+        });
+    }
+    layer(FloatingEdit::Minimize {
+        pane: host.process(&first),
+    });
+    host.run(&["block", "close", &first, &second]);
+    let split: WindowView = host.json(&["window", "split", &id, &top, "right"]);
+    let new = host.process(&host.name(split.layout.blocks[1]));
+    let new_bounds = FloatingBounds { x: 200, ..bounds };
+    layer(FloatingEdit::Float {
+        pane: new,
+        bounds: new_bounds,
+    });
+
+    let restored = host.undo(&["undo"]);
+    let layers: Vec<_> = restored
+        .layout
+        .floating
+        .iter()
+        .map(|group| {
+            let pane = restored.layout.blocks[usize::from(group.pane)];
+            (pane, group.bounds, group.minimized)
+        })
+        .collect();
+    assert_eq!(
+        layers,
+        [
+            (host.process(&first).block, bounds, true),
+            (host.process(&second).block, bounds, false),
+            (new.block, new_bounds, false),
+        ]
+    );
+    assert_eq!(
+        serde_json::to_value(&restored.layout.tree).unwrap(),
+        json!({
+            "k": "s", "d": "x", "r": 0.5, "e": true,
+            "a": {
+                "k": "s", "d": "y", "r": 0.5, "e": true,
+                "a": {"k": "p", "i": 0},
+                "b": {
+                    "k": "s", "d": "x", "r": 0.5, "e": true,
+                    "a": {"k": "p", "i": 2},
+                    "b": {"k": "p", "i": 3}
+                }
+            },
+            "b": {"k": "p", "i": 1}
+        })
+    );
+}
+
 fn check_saved_edits(db: &Connection, sessions: &[SessionView], tabs: &[WindowView], line: &str) {
     let snapshot: String = db
         .query_row("SELECT snapshot FROM workspaces", [], |row| row.get(0))
