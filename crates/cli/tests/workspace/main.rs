@@ -4,6 +4,7 @@
 
 mod chunks;
 mod cli;
+mod clients;
 mod config;
 mod control;
 mod fixture;
