@@ -245,3 +245,201 @@ fn close_receipts_keep_the_original_reservation() {
         }
     }
 }
+
+#[test]
+fn a_tab_review_matches_every_owner_and_process_before_the_first_close_only() {
+    let host = Host::new();
+    let session: SessionCreateReceipt = host.json(&["session", "new", "Work"]);
+    let first = tab(&host);
+    let second = tab(&host);
+    let other = tab(&host);
+    let close = close_id();
+    let (catalog, _) = fixture::observe(&host.socket)();
+    let contents = |window: &WindowView| {
+        let terminal = catalog.terminal(window.layout.blocks[0]).unwrap();
+        WindowContents {
+            session: window.session,
+            terminals: vec![terminal.process(catalog.version.epoch)],
+        }
+    };
+    let selection = [second.id, first.id];
+    let reviewed = |guard| {
+        ApiRequest::Window(WindowRequest::Close {
+            selection: selection.to_vec(),
+            guard: WindowCloseGuard::Contents(guard),
+            at: catalog.version,
+            client: None,
+            close,
+        })
+    };
+    let targets = [(first.id, contents(&first)), (second.id, contents(&second))];
+    let mut missing = targets.clone();
+    missing[1] = (other.id, contents(&other));
+    host.reject(&reviewed(missing.into()));
+    let mut changed = targets.clone();
+    changed[1].1.terminals[0].process = contents(&other).terminals[0].process;
+    host.reject(&reviewed(changed.into()));
+    assert_eq!(host.version(), catalog.version);
+
+    let transfer = |session| {
+        host.edit(&ApiRequest::Window(WindowRequest::Transfer {
+            selection: vec![first.id],
+            session,
+        }));
+    };
+    transfer(Some(session.id));
+    let moved = host.version();
+    let request = reviewed(targets.into());
+    host.reject(&request);
+    assert_eq!(host.version(), moved);
+
+    transfer(None);
+    let before = host.version();
+    drop(fixture::send(&host.socket, &request));
+    fixture::wait_for("both reviewed tabs close before the retry", || {
+        let (_, windows) = fixture::observe(&host.socket)();
+        matches!(&windows[..], [remaining] if remaining.id == other.id).then_some(())
+    });
+    host.edit(&request);
+    assert_eq!(host.version().revision, before.revision + 1);
+    let restored = receipt(&host, &undo(CloseTarget::Selection(close), None));
+    host.edit(&request);
+    assert_eq!(host.version(), restored.version);
+    let (_, windows) = fixture::observe(&host.socket)();
+    assert_eq!(
+        windows.iter().map(|window| window.id).collect::<Vec<_>>(),
+        [first.id, second.id, other.id]
+    );
+}
+
+#[test]
+fn a_reviewed_close_replays_only_with_its_original_guard() {
+    let host = Host::new();
+    let window = tab(&host);
+    let at = host.version();
+    let close = close_id();
+    let reviewed = ApiRequest::Window(WindowRequest::Close {
+        guard: WindowCloseGuard::Catalog,
+        at,
+        close,
+        client: None,
+        selection: vec![window.id],
+    });
+    host.edit(&reviewed);
+    let closed = host.version();
+    host.edit(&reviewed);
+    let changed = close_tabs(at, close, None, vec![window.id]);
+    assert!(failure(&host, &changed).contains("already in use"));
+    assert_eq!(host.version(), closed);
+
+    let restored = receipt(&host, &undo(CloseTarget::Selection(close), None));
+    host.edit(&reviewed);
+    assert_eq!(host.version(), restored.version);
+    assert!(fixture::catalog_tab(&host.socket, window.id).is_some());
+}
+
+#[test]
+fn independent_closes_can_share_a_catalog_revision() {
+    let host = Host::new();
+    let first = tab(&host);
+    let second = tab(&host);
+    let at = host.version();
+    let first_client = Some(ClientId(window_id().0));
+    let second_client = Some(ClientId(window_id().0));
+    let close = close_id();
+    let pending = close_tabs(at, close, first_client, vec![first.id]);
+
+    host.edit(&close_tabs(at, close_id(), second_client, vec![second.id]));
+    host.edit(&pending);
+    let closed = host.version();
+    assert_eq!(closed.revision, at.revision + 2);
+    assert!(fixture::catalog_tab(&host.socket, first.id).is_none());
+    assert!(fixture::catalog_tab(&host.socket, second.id).is_none());
+
+    let restored = receipt(&host, &undo(CloseTarget::Selection(close), first_client));
+    host.edit(&pending);
+    assert_eq!(host.version(), restored.version);
+    assert!(fixture::catalog_tab(&host.socket, first.id).is_some());
+    assert!(fixture::catalog_tab(&host.socket, second.id).is_none());
+}
+
+#[test]
+fn lost_tab_close_and_undo_replies_replay_without_an_edit() {
+    let host = Host::new();
+    let first = tab(&host);
+    let unrelated = tab(&host);
+    let last = tab(&host);
+    let mut catalog = fixture::observe(&host.socket);
+    let (before, windows) = catalog();
+    let client = Some(ClientId(window_id().0));
+    let other = Some(ClientId(window_id().0));
+    let id = close_id();
+    let selection = vec![last.id, first.id];
+    let close = close_tabs(before.version, id, client, selection.clone());
+    let restore = undo(CloseTarget::Selection(id), client);
+    let restore_other = undo(CloseTarget::Selection(id), other);
+    let mut events = fixture::send(
+        &host.socket,
+        &ApiRequest::Server(ServerRequest::Events { ports: None }),
+    );
+    assert_eq!(frame::read_frame(&mut events).unwrap(), (b'r', vec![]));
+
+    drop(fixture::send(&host.socket, &close));
+    let (closed, remaining) = catalog();
+    assert_eq!(closed.version.revision, before.version.revision + 1);
+    assert_eq!(
+        remaining.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+        [unrelated.id]
+    );
+    for _ in 0..2 {
+        assert_eq!(next_event(&mut events)["kind"], "pane_closed");
+    }
+    host.run(&["api", "request", &serde_json::to_string(&close).unwrap()]);
+    host.edit(&close_tabs(
+        before.version,
+        id,
+        client,
+        vec![first.id, last.id],
+    ));
+    for conflict in [
+        close_tabs(before.version, id, other, selection),
+        close_tabs(before.version, id, client, vec![unrelated.id]),
+        close_tabs(closed.version, id, client, vec![last.id, first.id]),
+    ] {
+        assert!(failure(&host, &conflict).contains("already in use"));
+    }
+    host.reject(&restore_other);
+    assert_eq!(host.version(), closed.version);
+
+    drop(fixture::send(&host.socket, &restore));
+    let (restored, reopened) = catalog();
+    assert_eq!(reopened, windows);
+    assert_eq!(restored.version.revision, closed.version.revision + 1);
+    for _ in 0..2 {
+        assert_eq!(next_event(&mut events)["kind"], "pane_restored");
+    }
+    let replay = receipt(&host, &restore);
+    assert_eq!(replay.version, restored.version);
+    assert_eq!(replay.windows, [reopened[0].clone(), reopened[2].clone()]);
+    host.reject(&restore_other);
+    host.edit(&close);
+    assert_eq!(host.version(), restored.version);
+
+    let later = close_id();
+    host.edit(&close_tabs(restored.version, later, client, vec![first.id]));
+    let (later_closed, _) = catalog();
+    assert_eq!(later_closed.version.revision, restored.version.revision + 1);
+    let event = next_event(&mut events);
+    assert_eq!(event["kind"], "pane_closed");
+    assert_eq!(
+        event["process"]["block"],
+        first.layout.blocks[0].to_string()
+    );
+    host.reject(&restore);
+    host.edit(&close);
+    assert_eq!(host.version(), later_closed.version);
+    receipt(&host, &undo(CloseTarget::Selection(later), client));
+    host.reject(&restore);
+    host.edit(&close);
+    assert_eq!(fixture::observe(&host.socket)().1, windows);
+}
