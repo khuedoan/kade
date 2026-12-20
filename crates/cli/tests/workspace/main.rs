@@ -12,6 +12,7 @@ mod listing;
 mod support;
 mod tabs;
 mod targets;
+mod terminal;
 mod terminfo;
 mod tty;
 mod undo;
