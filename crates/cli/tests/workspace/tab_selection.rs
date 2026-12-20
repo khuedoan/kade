@@ -1183,3 +1183,236 @@ fn retrying_a_session_change_needs_no_save_or_revision() {
     assert_eq!(after.version, before.version);
     db.execute_batch("DROP TRIGGER reject_edit").unwrap();
 }
+
+#[test]
+fn a_transfer_moves_live_and_held_shells_to_the_same_session() {
+    let host = Host::persistent();
+    let session: SessionCreateReceipt = host.json(&["session", "new", "Build"]);
+    let window = three_panes(&host.socket);
+    let before = fixture::observe(&host.socket)().0;
+    let close = close_id();
+    host.edit(&ApiRequest::Window(WindowRequest::CloseBlocks {
+        at: before.version,
+        source: window.id,
+        terminals: pane_targets(&window, &before, "ac"),
+        client: None,
+        close,
+    }));
+    let transfer = ApiRequest::Window(WindowRequest::Transfer {
+        selection: vec![window.id],
+        session: Some(session.id),
+    });
+    let moved = host.tab(&transfer);
+    let (catalog, _) = fixture::observe(&host.socket)();
+    assert_eq!(
+        catalog.terminal(window.layout.blocks[1]).unwrap().session,
+        Some(session.id)
+    );
+    assert_eq!(host.tab(&transfer), moved);
+    assert_eq!(fixture::observe(&host.socket)().0.version, catalog.version);
+
+    host.edit(&ApiRequest::Client(ClientRequest::UndoClose {
+        client: None,
+        target: CloseTarget::Blocks(close),
+    }));
+    let check_scope = |host: &Host| {
+        let (catalog, windows) = fixture::observe(&host.socket)();
+        let tab = windows.iter().find(|entry| entry.id == window.id).unwrap();
+        assert_eq!(tab.layout, window.layout);
+        assert_eq!(tab.session, Some(session.id));
+        for &block in &window.layout.blocks {
+            assert_eq!(catalog.terminal(block).unwrap().session, Some(session.id));
+        }
+        catalog
+    };
+    let restored = check_scope(&host);
+    for &block in &window.layout.blocks {
+        assert_eq!(
+            before.terminal(block).unwrap().process_id,
+            restored.terminal(block).unwrap().process_id
+        );
+    }
+    check_scope(&host.restart());
+}
+
+#[test]
+fn a_move_requires_an_anchor_in_a_selected_session() {
+    let host = Host::new();
+    let [first, last] = [(); 2].map(|()| create(&host.socket).id);
+    host.run(&["session", "new", "Work"]);
+    let work: WindowView = host.json(&["window", "new", "--session", "Work"]);
+    let observe = || {
+        let (catalog, windows) = fixture::observe(&host.socket)();
+        (catalog.version, windows)
+    };
+    let initial = observe();
+    for (source, anchor) in [(first, work.id), (work.id, last)] {
+        let output = host
+            .command()
+            .args([
+                "window",
+                "move",
+                &source.to_string(),
+                "--before",
+                &anchor.to_string(),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains(&anchor.to_string())
+        );
+        host.reject(&ApiRequest::Window(WindowRequest::Move {
+            selection: vec![source],
+            before: Some(anchor),
+        }));
+        assert_eq!(observe(), initial);
+    }
+    host.run(&[
+        "window",
+        "move",
+        &last.to_string(),
+        "--before",
+        &first.to_string(),
+    ]);
+    let (_, reordered) = observe();
+    let ungrouped: Vec<_> = reordered
+        .iter()
+        .filter(|tab| tab.session.is_none())
+        .map(|tab| tab.id)
+        .collect();
+    assert_eq!(ungrouped, [last, first]);
+}
+
+#[test]
+fn a_move_across_sessions_keeps_the_selected_windows_in_catalog_order() {
+    let host = Host::persistent();
+    for name in ["A", "B"] {
+        host.run(&["session", "new", name]);
+    }
+    let [anchor, other, last] = ["A", "B", "A"].map(|session| {
+        let window: WindowView = host.json(&["window", "new", "--session", session]);
+        window.id
+    });
+    let ids = |host: &Host| {
+        fixture::observe(&host.socket)()
+            .1
+            .iter()
+            .map(|window| window.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&host), [anchor, last, other]);
+    host.run(&[
+        "window",
+        "move",
+        &other.to_string(),
+        &last.to_string(),
+        "--before",
+        &anchor.to_string(),
+    ]);
+    assert_eq!(ids(&host), [last, anchor, other]);
+    host.run(&["window", "session", "A", &other.to_string()]);
+    assert_eq!(ids(&host), [last, other, anchor]);
+    assert_eq!(ids(&host.restart()), [last, other, anchor]);
+}
+
+#[test]
+fn transfer_keeps_interleaved_window_order_across_undo_and_restart() {
+    let host = Host::persistent();
+    for name in ["A", "B"] {
+        host.run(&["session", "new", name]);
+    }
+    let [first, middle, last] = ["A", "B", "A"].map(|session| {
+        let window: WindowView = host.json(&["window", "new", "--session", session]);
+        window.id
+    });
+    let db = Connection::open(host.path("kade/resume.sqlite3")).unwrap();
+    let (original, initial) = fixture::observe(&host.socket)();
+    let [a, b]: [SessionView; 2] = original.sessions.try_into().unwrap();
+    let ids = |windows: &[WindowView]| windows.iter().map(|entry| entry.id).collect::<Vec<_>>();
+    assert_eq!(ids(&initial), [first, last, middle]);
+    let global = [initial[0].clone(), initial[2].clone(), initial[1].clone()];
+    check_saved_edits(&db, &[a.clone(), b.clone()], &global, "interleaved windows");
+
+    let snapshot = || {
+        db.query_row("SELECT snapshot FROM workspaces", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    let reject = |args: &[&str]| {
+        let saved = snapshot();
+        let (before, windows) = fixture::observe(&host.socket)();
+        let mut command = host.command();
+        block_edits(&db);
+        let output = command.args(args).output().unwrap();
+        assert!(!output.status.success(), "{args:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("failed workspace edit"), "{args:?} {error}");
+        let (after, visible) = fixture::observe(&host.socket)();
+        assert_eq!(after.version, before.version);
+        assert_eq!(after.sessions, before.sessions);
+        assert_eq!(after.terminals, before.terminals);
+        assert_eq!(visible, windows);
+        assert_eq!(snapshot(), saved);
+        db.execute_batch("DROP TRIGGER reject_edit").unwrap();
+    };
+
+    let rename = ["session", "rename", "A", "Build"];
+    reject(&rename);
+    host.run(&rename);
+    let named = SessionView {
+        name: "Build".into(),
+        ..a
+    };
+    let middle = middle.to_string();
+    let transfer = ["window", "session", "Build", &middle];
+    reject(&transfer);
+    host.run(&transfer);
+
+    let (transferred, windows) = fixture::observe(&host.socket)();
+    assert_eq!(transferred.sessions, [named.clone(), b.clone()]);
+    let [first, moved, last] = windows.as_slice() else {
+        panic!("expected three transferred windows");
+    };
+    assert_eq!(moved.id.to_string(), middle);
+    assert_eq!(first.id, initial[0].id);
+    assert_eq!(last.id, initial[1].id);
+    assert!(
+        windows
+            .iter()
+            .all(|window| window.session == Some(named.id))
+    );
+    check_saved_edits(&db, &transferred.sessions, &windows, "transfer");
+
+    host.run(&["window", "close", &middle]);
+    assert_eq!(
+        ids(&fixture::observe(&host.socket)().1),
+        [first.id, last.id]
+    );
+    host.run(&["undo"]);
+    assert_eq!(fixture::observe(&host.socket)().1, windows);
+
+    let close = ["session", "close", "Build"];
+    reject(&close);
+    host.run(&close);
+    let (closed, visible) = fixture::observe(&host.socket)();
+    assert_eq!(closed.sessions, [b]);
+    assert_eq!(visible, Vec::<WindowView>::new());
+
+    let undo = ["session", "undo", "Build"];
+    reject(&undo);
+    host.run(&undo);
+    let (restored, visible) = fixture::observe(&host.socket)();
+    assert_eq!(restored.sessions, transferred.sessions);
+    assert_eq!(restored.terminals, transferred.terminals);
+    assert_eq!(visible, windows);
+    drop(db);
+
+    let restarted = host.restart();
+    let (catalog, visible) = fixture::observe(&restarted.socket)();
+    assert_eq!(catalog.sessions, restored.sessions);
+    assert_eq!(visible, windows);
+}
