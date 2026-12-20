@@ -14,6 +14,7 @@ mod fixture;
 mod flow;
 mod graphics;
 mod listing;
+mod lua;
 #[path = "../support/mod.rs"]
 mod support;
 mod tabs;
