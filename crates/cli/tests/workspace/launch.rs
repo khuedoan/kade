@@ -441,3 +441,254 @@ fn directed_splits_size_the_new_pane_and_publish_labels_and_focus() {
 
     assert_eq!(catalog()["terminals"].as_array().unwrap().len(), 7);
 }
+
+#[test]
+fn kept_job_finishes_before_dismissal_and_env_is_local() {
+    let host = Host::new();
+    let output = host
+        .command()
+        .env("KADE_TEST_COPY", "copied")
+        .args([
+            "run",
+            "--wait",
+            "--keep-open",
+            "--env",
+            "KADE_TEST_COPY",
+            "--env",
+            "KADE_TEST_JOB=a = b",
+            "--env",
+            "COLORTERM=custom",
+            "--label",
+            "Build",
+            "--",
+            "sh",
+            "-c",
+            r#"printf '%s %s %s' "$KADE_TEST_JOB" "$KADE_TEST_COPY" "$COLORTERM"; exit 7"#,
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    let name = str::from_utf8(&output.stdout).unwrap().trim();
+    assert!(host.run(&["terminals"]).contains(name));
+    assert!(host.run(&["capture", name]).contains("a = b copied custom"));
+
+    host.run(&["send", name, "\r"]);
+    fixture::wait_for("kept job to close", || {
+        (!host.run(&["terminals"]).contains(name)).then_some(())
+    });
+    assert!(host.run(&["capture", name]).contains("a = b copied custom"));
+
+    host.run(&[
+        "run",
+        "--wait",
+        "--",
+        "sh",
+        "-c",
+        r#"test -z "$KADE_TEST_JOB$KADE_TEST_COPY" &&
+           test "$TERM/$COLORTERM/$TERM_PROGRAM" = xterm-256color/truecolor/Kade"#,
+    ]);
+}
+
+#[test]
+fn a_program_and_a_window_keep_separate_receipts_for_the_same_request_id() {
+    let host = Host::new();
+    let window = fixture::new_tab("0123456789abcdef0123456789abcdef".parse().unwrap());
+    let ApiRequest::Window(WindowRequest::Launch { request_id, .. }) = &window else {
+        unreachable!()
+    };
+    let run = |focus| {
+        ApiRequest::Terminal(TerminalRequest::Run {
+            request_id: *request_id,
+            session: None,
+            argv: None,
+            cwd: None,
+            wait: false,
+            options: LaunchOptions {
+                focus: Some(focus),
+                ..LaunchOptions::default()
+            },
+        })
+    };
+    let send = |request: &ApiRequest| {
+        frame::read_frame(&mut fixture::send(&host.socket, request)).unwrap()
+    };
+    let placement = host.tab(&window);
+    let (tag, data) = send(&run(false));
+    assert_eq!(tag, b'm', "{}", String::from_utf8_lossy(&data));
+    let program: TerminalBinding = serde_json::from_slice(&data).unwrap();
+    assert!(!placement.layout.blocks.contains(&program.process.block));
+    let version = fixture::observe(&host.socket)().0.version;
+
+    assert_eq!(send(&run(true)).0, b'e');
+    assert_eq!(send(&run(false)), (tag, data));
+    assert_eq!(host.tab(&window), placement);
+    assert_eq!(fixture::observe(&host.socket)().0.version, version);
+}
+
+#[test]
+fn failed_shell_saves_release_the_process_and_reserve_no_receipt() {
+    let host = Host::persistent();
+    let tab = host.tab(&fixture::new_tab(
+        "0123456789abcdef0123456789abcdef".parse().unwrap(),
+    ));
+    let db = Connection::open(host.root().join("kade/resume.sqlite3")).unwrap();
+    let mut create = fixture::new_tab("0123456789abcdef0123456789abcdee".parse().unwrap());
+    let mut split = fixture::split(
+        tab.id,
+        "new-pane",
+        host.process(&host.name(tab.layout.blocks[0])),
+        SplitAxis::Horizontal,
+    );
+    for command in [&mut create, &mut split] {
+        let ApiRequest::Window(WindowRequest::Launch { options, .. }) = command else {
+            unreachable!()
+        };
+        options.focus = Some(true);
+    }
+    let detached = ApiRequest::Terminal(TerminalRequest::Run {
+        request_id: RequestId::new([5; 16]).unwrap(),
+        session: None,
+        argv: None,
+        cwd: None,
+        wait: false,
+        options: LaunchOptions {
+            focus: Some(true),
+            ..LaunchOptions::default()
+        },
+    });
+
+    let observe = || serde_json::to_value(fixture::observe(&host.socket)()).unwrap();
+    let before = observe();
+    let terminals = host.run(&["terminals"]);
+    db.execute_batch(
+        "CREATE TRIGGER fail_save BEFORE UPDATE ON workspaces
+         BEGIN SELECT RAISE(ABORT, 'launch storage failure'); END;",
+    )
+    .unwrap();
+    for command in [&create, &split, &detached] {
+        let (tag, error) = frame::read_frame(&mut fixture::send(&host.socket, command)).unwrap();
+        assert_eq!(tag, b'e');
+        assert!(
+            Rejection::decode(&error)
+                .unwrap()
+                .to_string()
+                .contains("launch storage failure")
+        );
+        assert_eq!(observe(), before);
+        assert_eq!(host.run(&["terminals"]), terminals);
+    }
+
+    db.execute_batch("DROP TRIGGER fail_save").unwrap();
+    for command in [&create, &split, &detached] {
+        let send = || frame::read_frame(&mut fixture::send(&host.socket, command)).unwrap();
+        let revision = fixture::observe(&host.socket)().0.version.revision;
+        let reply = send();
+        assert!(matches!(reply.0, b't' | b'm'));
+        assert_eq!(send(), reply);
+        assert_eq!(
+            fixture::observe(&host.socket)().0.version.revision,
+            revision + 1
+        );
+    }
+    let expected = fixture::observe(&host.socket)();
+    drop(db);
+    let host = host.restart();
+    let (catalog, tabs) = fixture::observe(&host.socket)();
+    assert_eq!(tabs, expected.1);
+    let ids = |panes: &[TerminalResource]| panes.iter().map(|p| p.block_id).collect::<Vec<_>>();
+    assert_eq!(ids(&catalog.terminals), ids(&expected.0.terminals));
+}
+
+#[test]
+fn a_failed_save_kills_a_shell_that_ignores_hangup() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let socket = root.join("tty.sock");
+    let shell = root.join("stubborn");
+    fixture::write_executable(
+        &shell,
+        "#!/bin/sh\ntrap '' HUP\necho $$ >> \"$HOME/pids\"\nwhile [ -e \"$HOME/pids\" ]; do sleep 1; done\n",
+    );
+    let mut host = fixture::spawn_host_at(root, &socket, &shell, true);
+    let pids = || fs::read_to_string(root.join("pids")).unwrap_or_default();
+    fixture::wait_for("the first shell", || {
+        (pids().lines().count() == 1).then_some(())
+    });
+
+    let db = Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    db.execute_batch(
+        // Count long enough for the shell to install its trap.
+        "CREATE TRIGGER fail_save BEFORE UPDATE ON workspaces BEGIN
+             SELECT count(*) FROM (WITH RECURSIVE n(i) AS
+                 (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000000) SELECT i FROM n);
+             SELECT RAISE(ABORT, 'launch storage failure');
+         END;",
+    )
+    .unwrap();
+    let tab = fixture::new_tab("0123456789abcdef0123456789abcdee".parse().unwrap());
+    fixture::workspace_request(&socket, &tab).unwrap_err();
+
+    let pids = pids();
+    let pid = pids.lines().nth(1).expect("the launch reached the shell");
+    fixture::wait_for("the failed launch to stop", || {
+        (!fixture::alive(pid)).then_some(())
+    });
+    host.crash();
+}
+
+#[test]
+fn an_exited_shell_disappears_even_when_the_checkpoint_fails() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let socket = root.join("tty.sock");
+    let log = root.join("checkpoint.log");
+    let mut host = fixture::ready_host(
+        fixture::host_command(root, Path::new("/bin/sh"), true)
+            .env("RUST_LOG", "warn")
+            .stderr(fs::File::create(&log).unwrap()),
+        &socket,
+    );
+    let create = fixture::new_tab("0123456789abcdef0123456789abcdef".parse().unwrap());
+    let tab = fixture::workspace_request(&socket, &create)
+        .unwrap()
+        .unwrap();
+    let before = fixture::observe(&socket)().0;
+    let name = &before.terminal(tab.layout.blocks[0]).unwrap().name;
+    let database = Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    database
+        .execute_batch(
+            "CREATE TRIGGER fail_exit_checkpoint BEFORE UPDATE ON workspaces
+             BEGIN SELECT RAISE(ABORT, 'private checkpoint detail'); END;",
+        )
+        .unwrap();
+
+    fixture::run(&socket, &["send", "--submit", name, "exit"]);
+    fixture::wait_for("exited shell removed from catalog", || {
+        let (catalog, windows) = fixture::observe(&socket)();
+        (!windows.iter().any(|window| window.id == tab.id)).then(|| {
+            assert!(catalog.process(name).is_none());
+            assert_eq!(catalog.version.revision, before.version.revision + 1);
+        })
+    });
+    let log = fs::read_to_string(log).unwrap();
+    let diagnostic = log
+        .lines()
+        .find(|line| line.contains("Cannot checkpoint workspace"))
+        .expect("a failed checkpoint has a diagnostic");
+    assert!(diagnostic.contains("ConstraintViolation"), "{diagnostic}");
+    assert!(
+        !diagnostic.contains("private checkpoint detail"),
+        "{diagnostic}"
+    );
+    assert!(!diagnostic.contains(root.to_str().unwrap()), "{diagnostic}");
+
+    database
+        .execute_batch("DROP TRIGGER fail_exit_checkpoint")
+        .unwrap();
+    host.stop();
+    let (_host, socket) = fixture::spawn_host(root, true);
+    let (catalog, windows) = fixture::observe(&socket)();
+    assert!(catalog.process(name).is_none());
+    assert!(!windows.iter().any(|window| window.id == tab.id));
+}
