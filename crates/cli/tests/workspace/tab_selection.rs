@@ -547,3 +547,97 @@ fn batch_edits_and_individual_edits_use_the_same_message_framing() {
     assert_eq!(receipt.version, host.version());
     assert_eq!(fixture::observe(&host.socket)().1, [activated(b)]);
 }
+
+#[test]
+fn lean_selection_traces() {
+    let host = Host::new();
+    let mut tabs: Vec<_> = (0..4).map(|_| create(&host.socket)).collect();
+
+    for trace in include_str!("../fixtures/tab-selection.tsv").lines() {
+        let [selected, gap, moved, visible, affected, active]: [&str; 6] =
+            trace.split('\t').collect::<Vec<_>>().try_into().unwrap();
+
+        let indices = |value: &str| {
+            value
+                .bytes()
+                .filter(|&b| b != b'-')
+                .map(|digit| usize::from(digit - b'0'))
+                .collect::<Vec<_>>()
+        };
+        let entries = |text: &str| {
+            indices(text)
+                .into_iter()
+                .map(|index| tabs[index].clone())
+                .collect::<Vec<_>>()
+        };
+
+        let gap: usize = gap.parse().unwrap();
+        let range = window_move_range(
+            tabs.len(),
+            &indices(selected),
+            (gap != tabs.len()).then_some(gap),
+        );
+        assert_eq!(
+            range.ok().map(Iterator::collect::<Vec<_>>),
+            (affected != "!").then(|| indices(affected)),
+            "{trace}"
+        );
+
+        let selected = entries(selected);
+        let ids: Vec<_> = selected.iter().rev().map(|entry| entry.id).collect();
+        let before = match gap.cmp(&tabs.len()) {
+            Ordering::Less => Some(tabs[gap].id),
+            Ordering::Equal => None,
+            Ordering::Greater => Some(window_id()),
+        };
+
+        let result = fixture::workspace_tabs(
+            &host.socket,
+            &ApiRequest::Window(WindowRequest::Move {
+                selection: ids.clone(),
+                before,
+            }),
+        );
+        assert_eq!(result.is_err(), moved == "!", "{trace}, {result:?}");
+        let expected = if moved == "!" {
+            tabs.clone()
+        } else {
+            entries(moved)
+        };
+        let current = fixture::observe(&host.socket)().1;
+        assert_eq!(current, expected, "{trace}");
+
+        if gap == tabs.len() && !ids.is_empty() {
+            let close = close_id();
+            fixture::workspace_tabs(
+                &host.socket,
+                &ApiRequest::Window(WindowRequest::Close {
+                    guard: WindowCloseGuard::Selection,
+                    at: host.version(),
+                    selection: ids,
+                    client: None,
+                    close,
+                }),
+            )
+            .unwrap();
+            let mut remaining = entries(visible);
+            let active = indices(active).first().map(|&index| tabs[index].id);
+            for window in &mut remaining {
+                window.focus.is_active = Some(window.id) == active;
+            }
+            assert_eq!(fixture::observe(&host.socket)().1, remaining, "{trace}");
+            let restored = fixture::workspace_tabs(
+                &host.socket,
+                &ApiRequest::Client(ClientRequest::UndoClose {
+                    client: None,
+                    target: CloseTarget::Selection(close),
+                }),
+            )
+            .unwrap();
+            assert_eq!(restored, selected, "{trace}");
+            assert_eq!(fixture::observe(&host.socket)().1, current, "{trace}");
+        }
+
+        tabs = current;
+    }
+}
