@@ -692,3 +692,255 @@ fn an_exited_shell_disappears_even_when_the_checkpoint_fails() {
     assert!(catalog.process(name).is_none());
     assert!(!windows.iter().any(|window| window.id == tab.id));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_tabs_start_login_shells_unless_a_command_is_configured() {
+    for (config, expected) in [
+        ("return {}", "/bin/zsh .zshenv .zprofile .zshrc .zlogin"),
+        (
+            r#"return { terminal = { startup_command = { "/bin/zsh" } } }"#,
+            "/bin/sh .zshenv .zshrc",
+        ),
+    ] {
+        let runtime = fixture::private_runtime();
+        let root = runtime.path();
+        fs::create_dir_all(root.join("config/kade")).unwrap();
+        fs::write(root.join("config/kade/config.lua"), config).unwrap();
+        for file in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
+            fs::write(root.join(file), format!("kade_files+=' {file}'\n")).unwrap();
+        }
+
+        let socket = root.join("tty.sock");
+        let _host = fixture::spawn_host_at(root, &socket, Path::new("/bin/zsh"), false);
+        let run = |args: &[&str]| fixture::run(&socket, args);
+        run(&[
+            "window",
+            "new",
+            "--label",
+            "probe",
+            "--env",
+            "SHELL=/bin/sh",
+        ]);
+
+        let report = r#"printf '%s\n' "$SHELL$kade_files" > "$HOME/seen""#;
+        run(&["send", "--submit", "probe", report]);
+        let files = fixture::wait_for("the new tab to report its startup files", || {
+            fs::read_to_string(root.join("seen"))
+                .ok()
+                .filter(|s| s.ends_with('\n'))
+        });
+        assert_eq!(files.trim_end(), expected, "{config}");
+    }
+}
+
+fn login_tools(root: &Path) -> PathBuf {
+    let shell = root.join("zsh");
+    fixture::write_executable(
+        &shell,
+        "#!/bin/sh\nif [ \"$1\" = -l ]; then . \"$HOME/.zprofile\"; shift; fi\nexec /bin/sh \"$@\"\n",
+    );
+    for name in ["private tools", "replacement tools", "working directory"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    for (directory, tool) in [
+        ("private tools", "kade-profile-tool"),
+        ("replacement tools", "kade-reloaded-tool"),
+    ] {
+        fixture::write_executable(
+            &root.join(directory).join(tool),
+            r#"#!/bin/sh
+printf '%s\000' "$PWD" "$KADE_SOCKET" "$TERM_PROGRAM" "${KADE_PROFILE_PRIVATE-unset}" "$@" > "$HOME/result"
+"#,
+        );
+    }
+
+    write_profile(root, "private tools");
+    fs::write(root.join(".zlogout"), "printf 'profile logout\\n'\n").unwrap();
+    if Path::new("/bin/zsh").exists() {
+        PathBuf::from("/bin/zsh")
+    } else {
+        shell
+    }
+}
+
+fn write_profile(root: &Path, directory: &str) {
+    fs::write(
+        root.join(".zprofile"),
+        format!(
+            "case $- in *i*) return ;; esac\n\
+                 printf 'profile output\\n'; printf x >> \"$HOME/profile-runs\"\n\
+                 export KADE_PROFILE_PRIVATE=secret KADE_SOCKET=wrong TERM_PROGRAM=wrong\n\
+                 export PATH=\"$HOME/{directory}:$PATH\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+fn check_login_command(root: &Path, socket: &Path, prefix: &[&str], tool: &str) {
+    let cwd = root.join("working directory");
+    let pwd = cwd.to_str().unwrap();
+    let literal = [
+        "",
+        "two words",
+        "$(touch injected); >",
+        "quote'\"\nand newline",
+    ];
+    let mut args = prefix.to_vec();
+    args.extend(["--cwd", pwd, "--wait", "--", tool]);
+    args.extend(literal);
+    fixture::run(socket, &args);
+    let mut expected = vec![pwd, socket.to_str().unwrap(), "Kade", "unset"];
+    expected.extend(literal);
+    expected.push("");
+    assert_eq!(
+        fs::read(root.join("result")).unwrap(),
+        expected.join("\0").as_bytes()
+    );
+    assert!(!cwd.join("injected").exists());
+}
+
+fn reject_login_command(socket: &Path, args: &[&str], expected: &str) {
+    let output = fixture::cli(socket).args(args).output().unwrap();
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, b"");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains(expected), "{error}");
+    assert!(!error.contains("private tools"), "{error}");
+}
+
+#[test]
+fn login_path_launches_workspace_programs_with_literal_arguments() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let socket = root.join("tty.sock");
+    let shell = login_tools(root);
+    let _host = fixture::spawn_host_with_path(
+        root,
+        &socket,
+        &shell,
+        false,
+        Some(&fixture::search_path(&[])),
+    );
+    let check = |prefix: &[&str], tool: &str| check_login_command(root, &socket, prefix, tool);
+    let reject = |args: &[&str], expected: &str| reject_login_command(&socket, args, expected);
+
+    check(&["run"], "kade-profile-tool");
+    check(&["window", "new"], "kade-profile-tool");
+    let anchor: WindowView = fixture::json(&socket, &["window", "new"]);
+    let id = anchor.id.to_string();
+    let block = anchor.layout.blocks[0].to_string();
+    check(&["window", "split", &id, &block], "kade-profile-tool");
+    fixture::run(
+        &socket,
+        &[
+            "lua",
+            "-e",
+            r#"assert(kade.run {argv = {"kade-profile-tool"}}:wait(5000) == 0)"#,
+        ],
+    );
+    assert_eq!(fs::read(root.join("profile-runs")).unwrap(), b"x");
+
+    reject(
+        &["window", "new", "--", "missing-profile-tool"],
+        "Unable to spawn",
+    );
+    reject(&["run", "--", "./kade-profile-tool"], "does not exist");
+    reject(
+        &[
+            "run",
+            "--env",
+            "PATH=/usr/bin:/bin",
+            "--",
+            "kade-profile-tool",
+        ],
+        "Unable to spawn",
+    );
+    reject(
+        &[
+            "run",
+            "--env",
+            "KADE_SOCKET=wrong",
+            "--",
+            "kade-profile-tool",
+        ],
+        "KADE_SOCKET",
+    );
+    assert_eq!(fs::read(root.join("profile-runs")).unwrap(), b"x");
+
+    fixture::run(&socket, &["run", "--wait", "--", "true"]);
+    write_profile(root, "replacement tools");
+    reject(&["run", "--", "kade-reloaded-tool"], "Unable to spawn");
+    let config = root.join("config/kade/config.lua");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "return {").unwrap();
+    let reply = fixture::cli(&socket)
+        .args(["config", "reload", "--json"])
+        .output()
+        .unwrap();
+    assert!(!reply.status.success());
+    reject(&["run", "--", "kade-reloaded-tool"], "Unable to spawn");
+    assert_eq!(fs::read(root.join("profile-runs")).unwrap(), b"x");
+    fs::remove_file(&config).unwrap();
+    let reply: serde_json::Value = fixture::json(&socket, &["config", "reload", "--json"]);
+    assert_eq!(reply["outcome"], "applied");
+    check(&["run"], "kade-reloaded-tool");
+    reject(&["run", "--", "kade-profile-tool"], "Unable to spawn");
+    assert_eq!(fs::read(root.join("profile-runs")).unwrap(), b"xx");
+
+    fs::write(
+        config,
+        r#"return { terminal = { startup_command = { "kade-reloaded-tool", "startup" } } }"#,
+    )
+    .unwrap();
+    fixture::run(&socket, &["config", "reload"]);
+    fixture::run(&socket, &["window", "new", "--wait"]);
+    assert!(
+        fs::read(root.join("result"))
+            .unwrap()
+            .ends_with(b"startup\0")
+    );
+    assert_eq!(fs::read(root.join("profile-runs")).unwrap(), b"xxx");
+}
+
+#[test]
+fn a_stalled_login_profile_leaves_the_workspace_writer_available() {
+    use std::process::Stdio;
+
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let socket = root.join("tty.sock");
+    let shell = root.join("zsh");
+    fixture::write_executable(
+        &shell,
+        r#"#!/bin/sh
+if [ "$1" = -l ]; then
+    printf '%s\n' "$$" >> "$HOME/sampling"
+    exec sleep 20
+fi
+exec /bin/sh "$@"
+"#,
+    );
+    let _host = fixture::spawn_host_at(root, &socket, &shell, false);
+    let window: WindowView = fixture::json(&socket, &["window", "new"]);
+    let id = window.id.to_string();
+    let mut first = fixture::cli(&socket)
+        .args(["run", "--wait", "--", "true"])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let process = fixture::wait_for("login profile", || {
+        fs::read_to_string(root.join("sampling"))
+            .ok()
+            .filter(|text| text.ends_with('\n'))
+    });
+    fixture::run(&socket, &["window", "rename", &id, "During profile"]);
+    assert!(first.try_wait().unwrap().is_none());
+    let status = fixture::wait_for("fallback after profile timeout", || {
+        first.try_wait().unwrap()
+    });
+    assert!(status.success());
+    assert!(!fixture::alive(process.trim()));
+    fixture::run(&socket, &["run", "--wait", "--", "true"]);
+    assert_eq!(fs::read_to_string(root.join("sampling")).unwrap(), process);
+}
