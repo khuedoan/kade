@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod activity;
+mod api_errors;
 mod automation;
 mod chunks;
 mod cli;
