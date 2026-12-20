@@ -644,3 +644,192 @@ fn resize_tab(host: &Host, updates: &mut Updates, resize: SplitResize, ratio: u3
 
     tab
 }
+
+fn rename_and_restore(host: &Host, updates: &mut Updates, split: &WindowView) {
+    let pane = &host.name(split.layout.blocks[0]);
+    let resized = resize_tab(
+        host,
+        updates,
+        SplitResize::Pane {
+            pane: host.process("new-split"),
+            amount: 5,
+        },
+        45,
+    );
+    assert_eq!(resized.layout.blocks, split.layout.blocks);
+
+    let mut expected = resize_tab(
+        host,
+        updates,
+        SplitResize::Divider {
+            first: host.process(pane),
+            second: host.process("new-split"),
+            ratio: SplitRatio::from_percent(64).unwrap(),
+        },
+        64,
+    );
+
+    for name in [split.layout.name.as_str(), "Renamed"] {
+        host.edit(&ApiRequest::Window(WindowRequest::Rename {
+            id: DESTINATION,
+            name: Some(name.into()),
+        }));
+
+        expected.layout.name = name.into();
+        expected.layout.automatic_name = false;
+        assert_eq!(updates().1.as_slice(), slice::from_ref(&expected));
+    }
+
+    let original = pid(&host.socket, pane);
+    host.edit(&fixture::close_tab(&host.socket, DESTINATION));
+    let (catalog, hidden) = updates();
+    assert!(catalog.terminals.iter().all(|entry| entry.name != *pane));
+    assert_eq!(hidden.len(), 0);
+    assert!(fixture::alive(&original));
+
+    assert_eq!(
+        host.tab(&fixture::resolve_undo(host, None, UndoSelector::Window(DESTINATION)).unwrap()),
+        expected
+    );
+    assert_eq!(updates().1, [expected]);
+    assert_eq!(pid(&host.socket, pane), original);
+}
+
+fn move_attached_pane(host: &Host, updates: &mut Updates, pane: &str) -> (String, String) {
+    let source = host.tab(&fixture::new_tab(SOURCE));
+    let (before, _) = updates();
+    let moving = host.name(source.layout.blocks[0]);
+    let moving_pid = pid(&host.socket, &moving);
+    let mut existing = host.attach(AttachMode::Plain, &moving);
+    assert_eq!(frame::read_frame(&mut existing).unwrap().0, b'o');
+
+    let move_pane = |after: kade_protocol::ProcessRef| {
+        ApiRequest::Block(BlockRequest::Move {
+            focus: MoveFocus::Follow,
+            request_id: request_id(),
+            pane: host.process(&moving),
+            from: MoveSource::Window(SOURCE),
+            to: MoveDestination::Split(MoveSplit {
+                id: DESTINATION,
+                anchor: Some(after.into()),
+                axis: SplitAxis::Horizontal,
+                side: SplitSide::After,
+                ratio: None,
+            }),
+        })
+    };
+
+    host.reject(&move_pane(fixture::stale_process()));
+    let moved = host.tab(&move_pane(host.process("new-split")));
+    assert_eq!(
+        moved.layout.blocks,
+        host.blocks([pane, "new-split", &moving])
+    );
+
+    let (after, tabs) = updates();
+    assert_eq!(after.terminals, before.terminals);
+    assert_eq!(after.version.revision, before.version.revision + 1);
+    assert_eq!(moved.id, DESTINATION);
+    assert_eq!(tabs.as_slice(), slice::from_ref(&moved));
+    assert_eq!(host.tab(&move_pane(host.process("new-split"))), moved);
+    assert_eq!(pid(&host.socket, &moving), moving_pid);
+
+    let marker = host.path("moved-pid");
+    frame::write_frame(
+        &mut existing,
+        b'i',
+        format!("echo $$ > '{}'\r", marker.display()).as_bytes(),
+    )
+    .unwrap();
+
+    let attached_pid = fixture::wait_for("moved shell wrote its PID", || {
+        let text = fs::read_to_string(&marker).ok()?;
+        text.ends_with('\n').then_some(text)
+    });
+    assert_eq!(attached_pid.trim(), moving_pid);
+
+    (moving, moving_pid)
+}
+
+#[test]
+fn hosted_tab_edits_preserve_shells_attachments_and_split_geometry() {
+    let host = Host::new();
+    let mut updates = fixture::observe(&host.socket);
+    updates();
+    let split = create_split_tab(&host, &mut updates);
+    rename_and_restore(&host, &mut updates, &split);
+
+    let pane = &host.name(split.layout.blocks[0]);
+    let (moving, moving_pid) = move_attached_pane(&host, &mut updates, pane);
+    let expected_panes = host.blocks([pane, "new-split", &moving]);
+
+    let close = ApiRequest::Window(WindowRequest::CloseBlocks {
+        at: host.version(),
+        client: None,
+        source: DESTINATION,
+        terminals: vec![host.process(&moving)],
+        close: CLOSED,
+    });
+    host.edit(&close);
+    let (catalog, closed) = updates();
+    host.edit(&close);
+    assert_eq!(
+        fixture::observe(&host.socket)().0.version.revision,
+        catalog.version.revision
+    );
+    assert!(catalog.terminals.iter().all(|entry| entry.name != moving));
+    assert_eq!(closed[0].layout.blocks, split.layout.blocks);
+    assert!(fixture::alive(&moving_pid));
+
+    resize_tab(
+        &host,
+        &mut updates,
+        SplitResize::Pane {
+            pane: host.process(pane),
+            amount: 5,
+        },
+        69,
+    );
+
+    let reopened = host.tab(&ApiRequest::Client(ClientRequest::UndoClose {
+        client: None,
+        target: CloseTarget::Blocks(CLOSED),
+    }));
+    assert_eq!(updates().1.as_slice(), slice::from_ref(&reopened));
+    assert_eq!(reopened.layout.blocks, expected_panes);
+
+    let geometry = |percent, top, bottom_right| {
+        TiledLayout::join(
+            SplitAxis::Vertical,
+            SplitRatio::from_percent(percent).unwrap(),
+            percent == 50,
+            TiledLayout::Pane { pane: top },
+            TiledLayout::join(
+                SplitAxis::Horizontal,
+                SplitRatio::from_percent(50).unwrap(),
+                true,
+                TiledLayout::Pane { pane: 1 },
+                TiledLayout::Pane { pane: bottom_right },
+            ),
+        )
+    };
+
+    assert_eq!(reopened.layout.tree, geometry(69, 0, 2));
+    assert_eq!(pid(&host.socket, &moving), moving_pid);
+
+    host.edit(&ApiRequest::Window(WindowRequest::Arrange {
+        id: DESTINATION,
+        pane: host.process(pane),
+        target: host.process(&moving),
+        placement: PanePlacement::Swap,
+    }));
+    let (_, swapped) = updates();
+    assert_eq!(swapped[0].layout.tree, geometry(69, 2, 0));
+    assert_eq!(swapped[0].layout.blocks, expected_panes);
+    assert_eq!(pid(&host.socket, &moving), moving_pid);
+
+    let balanced = resize_tab(&host, &mut updates, SplitResize::Balance, 50);
+    assert_eq!(balanced.layout.tree, geometry(50, 2, 0));
+    assert_eq!(balanced.layout.blocks, expected_panes);
+    assert_eq!(pid(&host.socket, &moving), moving_pid);
+}
