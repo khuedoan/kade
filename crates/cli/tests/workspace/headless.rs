@@ -328,6 +328,206 @@ async fn a_tab_edit_and_its_reply_belong_to_the_original_host_and_view() -> Resu
     Ok(())
 }
 
+#[tokio::test]
+async fn split_focus_input_reconnect_and_undo_are_isolated_by_host() -> Result<()> {
+    let window = window_id();
+    let left = Server::new();
+    let right = Server::new();
+    let mut a = Client::connect(&left, window).await?;
+    let mut b = Client::connect(&right, window).await?;
+    let id = a.create_session("Development").await?;
+    let mut selected = a
+        .hub
+        .subscribe(a.host.identity(), Some(id))
+        .context("missing session")?;
+    let idle = a.create_session("Idle").await?;
+    let idle_feed = a
+        .hub
+        .subscribe(a.host.identity(), Some(idle))
+        .context("missing idle session")?;
+    let untouched = idle_feed.current().context("missing idle structure")?;
+    let (shell, _) = a.launch(Target::Window(Some(id))).await?;
+    let (other, _) = b.launch(Target::Window(None)).await?;
+    assert_ne!(shell.boot, other.boot);
+    let (editor, mut screen) = a.launch(Target::Split(shell)).await?;
+    let (independent, mut other_screen) = b.launch(Target::Split(other)).await?;
+    assert!(timeout(WAIT, selected.changed()).await?);
+    let session = selected.current().context("missing structure")?;
+    assert_eq!(session.active_window(), Some(window));
+    assert!(session.blocks().get(shell.block).is_some());
+    assert!(session.blocks().get(editor.block).is_some());
+    assert!(Arc::ptr_eq(
+        &untouched,
+        &idle_feed.current().context("lost idle session")?
+    ));
+    let pid = screen.shell_pid()?;
+    let other_pid = other_screen.shell_pid()?;
+    assert_ne!(pid, other_pid);
+    drop((screen, other_screen));
+
+    let focus = a.resize_and_focus(shell, editor).await?;
+    a.state.disconnect();
+    assert!(matches!(
+        a.state.select(window, focus),
+        Err(Rejection::Disconnected)
+    ));
+    a.hub.disconnect(a.host.identity());
+    assert!(selected.current().is_none());
+    a.host = a.hub.connect(a.host);
+    a.wait(Workspace::connected).await?;
+    let restored = a
+        .hub
+        .subscribe(a.host.identity(), Some(id))
+        .context("missing restored session")?;
+    assert_eq!(
+        restored
+            .current()
+            .context("missing restored structure")?
+            .active_window(),
+        Some(window)
+    );
+    assert_eq!(a.editor(editor)?.shell_pid()?, pid);
+
+    let close = vec![PaneClose {
+        process: editor,
+        title: "Editor".into(),
+    }];
+    let edit = a.state.close_panes(window, close)?;
+    a.execute(edit).await?;
+    a.wait(|s| s.undo_label(Instant::now()).is_some()).await?;
+    assert!(a.state.process("editor").is_none());
+    assert!(
+        restored
+            .current()
+            .context("missing closed structure")?
+            .blocks()
+            .get(editor.block)
+            .is_none()
+    );
+    assert_eq!(
+        a.state.undo_label(Instant::now()).as_deref(),
+        Some("Editor")
+    );
+    assert!(b.state.undo_label(Instant::now()).is_none());
+    assert_eq!(b.editor(independent)?.shell_pid()?, other_pid);
+
+    a.restore_editor(editor).await?;
+    assert!(
+        restored
+            .current()
+            .context("missing restored structure")?
+            .blocks()
+            .get(editor.block)
+            .is_some()
+    );
+    assert_eq!(a.editor(editor)?.shell_pid()?, pid);
+    drop((a, b));
+    left.stop();
+    right.stop();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_tab_close_cannot_take_an_unreviewed_split() -> Result<()> {
+    let server = Server::new();
+    let window = window_id();
+    let mut owner = Client::connect(&server, window).await?;
+    let (shell, _shell_screen) = owner.launch(Target::Window(None)).await?;
+    let mut reviewer = Client::connect(&server, window).await?;
+    reviewer.wait(|s| s.tab(window).is_some()).await?;
+    let prepare = |client: &Client| -> Result<Work> {
+        let tab = client.state.review_tab(window, Some(shell))?;
+        let request = client.state.close_tabs(window, vec![tab], "Tab".into())?;
+        Ok(client.state.close_work(&client.host, request)?)
+    };
+    let pending = prepare(&reviewer)?;
+    let (editor, _editor_screen) = owner.launch(Target::Split(shell)).await?;
+    let split = server.version();
+    let Some(Finished::Closed(result)) = reviewer.state.finish(pending.run(), Instant::now())
+    else {
+        bail!("lost close response");
+    };
+    assert!(result.is_err(), "close took a new pane without review");
+    assert_eq!(server.version(), split);
+    reviewer
+        .wait(|s| s.process("editor") == Some(editor))
+        .await?;
+    assert_eq!(
+        reviewer.state.tab(window).unwrap().layout.blocks,
+        [shell.block, editor.block]
+    );
+    assert!(reviewer.state.undo_label(Instant::now()).is_none());
+
+    let confirmed = prepare(&reviewer)?;
+    let sibling = window_id();
+    let mut other = Client::connect(&server, sibling).await?;
+    let (survivor, _other_screen) = other.launch(Target::Window(None)).await?;
+    let Some(Finished::Closed(result)) = reviewer.state.finish(confirmed.run(), Instant::now())
+    else {
+        bail!("lost confirmed close response");
+    };
+    result?;
+    owner.wait(|s| s.tab(window).is_none()).await?;
+    assert_eq!(
+        owner.state.tab(sibling).unwrap().layout.blocks,
+        [survivor.block]
+    );
+    drop((owner, reviewer, other));
+    server.stop();
+    Ok(())
+}
+
+#[tokio::test]
+async fn close_and_undo_an_empty_session_from_a_headless_view() -> Result<()> {
+    let server = Server::new();
+    let mut client = Client::connect(&server, window_id()).await?;
+    let id = client.create_session("Work").await?;
+    let another_host = Host::directory(server.root())?;
+    assert!(matches!(
+        client
+            .state
+            .save_session_work(&another_host, SessionSave::Rename(id, "Other".into())),
+        Err(Rejection::HostChanged)
+    ));
+    assert!(client.state.pending_session().is_none());
+
+    let request = client.state.close_session(id, None)?;
+    let work = client.state.close_work(&client.host, request)?;
+    let Some(Finished::Closed(result)) = client.state.finish(work.run(), Instant::now()) else {
+        bail!("lost session close");
+    };
+    assert!(result?.expires_in.is_some());
+    client
+        .wait(|state| state.session_name(id).is_none())
+        .await?;
+    assert!(matches!(
+        client
+            .state
+            .save_session_work(&client.host, SessionSave::Rename(id, "Other".into())),
+        Err(Rejection::SessionClosed)
+    ));
+    assert_eq!(
+        client.state.undo_label(Instant::now()).as_deref(),
+        Some("Work")
+    );
+
+    let work = client.undo_work()?;
+    let Some(Finished::Undone(result)) = client.state.finish(work.run(), Instant::now()) else {
+        bail!("lost session Undo");
+    };
+    result?;
+    client
+        .wait(|state| state.session_name(id) == Some("Work"))
+        .await?;
+    let restored = client
+        .state
+        .take_restored()
+        .context("missing restored session")??;
+    assert_eq!(restored.session, Some(id));
+    assert_eq!(restored.windows, []);
+    Ok(())
+}
+
 fn test_pane(number: usize) -> PaneId {
     kade_client::PaneIds::new()
         .nth(number - 1)
