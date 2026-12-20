@@ -34,4 +34,5 @@ mod terminal;
 mod terminfo;
 mod tty;
 mod undo;
+mod update;
 mod window_build;
