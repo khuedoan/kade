@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+mod activity;
 mod chunks;
 mod cli;
 mod clients;
