@@ -4,6 +4,7 @@
 
 mod cli;
 mod config;
+mod control;
 mod fixture;
 mod listing;
 #[path = "../support/mod.rs"]
