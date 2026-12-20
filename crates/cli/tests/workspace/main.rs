@@ -18,6 +18,7 @@ mod launch;
 mod launch_attach;
 mod listing;
 mod lua;
+mod session_creation;
 #[path = "../support/mod.rs"]
 mod support;
 mod tabs;
