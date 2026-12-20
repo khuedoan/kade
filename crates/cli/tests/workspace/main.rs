@@ -15,6 +15,7 @@ mod fixture;
 mod flow;
 mod graphics;
 mod launch;
+mod launch_attach;
 mod listing;
 mod lua;
 #[path = "../support/mod.rs"]
