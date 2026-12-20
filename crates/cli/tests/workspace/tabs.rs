@@ -833,3 +833,236 @@ fn hosted_tab_edits_preserve_shells_attachments_and_split_geometry() {
     assert_eq!(balanced.layout.blocks, expected_panes);
     assert_eq!(pid(&host.socket, &moving), moving_pid);
 }
+
+#[test]
+fn separate_panes_can_be_adopted_once_as_a_tab_without_replacing_its_shells() {
+    let host = Host::new();
+    host.tab(&fixture::new_tab(DESTINATION));
+
+    let second = fixture::detached_shell(&host.socket);
+
+    let mut updates = fixture::observe(&host.socket);
+    updates();
+    let members = ["main", second.as_str()];
+    let before = members.map(|member| pid(&host.socket, member));
+
+    let layout = TiledLayout::join(
+        SplitAxis::Vertical,
+        SplitRatio::from_percent(63).unwrap(),
+        false,
+        TiledLayout::Pane { pane: 0 },
+        TiledLayout::Pane { pane: 1 },
+    );
+    let tab = shared("Main", &members, layout);
+    let adopt = |id: WindowId, tab: WindowLayout<String>| {
+        ApiRequest::Window(WindowRequest::Create {
+            id,
+            layout: tab.map_blocks(|name| host.process(&name)),
+            before: Some(DESTINATION),
+        })
+    };
+
+    let adopted_id: WindowId = "abcdefabcdefabcdefabcdefabcdabcd".parse().unwrap();
+    let alternate = "abcdefabcdefabcdefabcdefabcdabce".parse().unwrap();
+    let adopted = host.tab(&adopt(adopted_id, tab.clone()));
+    let (_, tabs) = updates();
+    assert_eq!(tabs[1].id, DESTINATION);
+    assert_eq!(tabs[0], adopted);
+    assert_eq!(host.tab(&adopt(alternate, tab)), adopted);
+
+    let partial = shared("Another", &["main"], TiledLayout::Pane { pane: 0 });
+    host.reject(&adopt(alternate, partial));
+
+    host.edit(&ApiRequest::Window(WindowRequest::CloseBlocks {
+        at: host.version(),
+        client: None,
+        source: adopted_id,
+        terminals: vec![host.process(&second)],
+        close: CLOSED,
+    }));
+    let (catalog, closed) = updates();
+    assert!(catalog.terminals.iter().all(|entry| entry.name != second));
+    assert_eq!(closed[0].layout.blocks, host.blocks(["main"]));
+    assert_eq!(pid(&host.socket, &second), before[1]);
+
+    assert_eq!(
+        host.tab(&ApiRequest::Client(ClientRequest::UndoClose {
+            client: None,
+            target: CloseTarget::Blocks(CLOSED)
+        })),
+        adopted
+    );
+    let (_, restored) = updates();
+    assert_eq!(restored, tabs);
+    assert_eq!(members.map(|member| pid(&host.socket, member)), before);
+}
+
+pub(super) fn adopt_main(process: kade_protocol::ProcessRef, id: WindowId) -> ApiRequest {
+    ApiRequest::Window(WindowRequest::Create {
+        id,
+        layout: WindowLayout {
+            name: "Adopted shell".into(),
+            automatic_name: false,
+            blocks: vec![process],
+            tree: TiledLayout::Pane { pane: 0 },
+            floating: Vec::new(),
+        },
+        before: None,
+    })
+}
+
+#[test]
+fn adopting_a_layout_with_a_minimized_first_pane_focuses_a_visible_one() {
+    let host = Host::new();
+    let second = fixture::detached_shell(&host.socket);
+    let mut layout = shared(
+        "Work",
+        &["main", &second],
+        TiledLayout::join(
+            SplitAxis::Vertical,
+            SplitRatio::from_percent(50).unwrap(),
+            false,
+            TiledLayout::Pane { pane: 0 },
+            TiledLayout::Pane { pane: 1 },
+        ),
+    );
+    layout.floating.push(
+        serde_json::from_value(
+            json!({"i": 0, "b": {"x": 0, "y": 0, "w": 256, "h": 222}, "m": true}),
+        )
+        .unwrap(),
+    );
+    let adopted = host.tab(&ApiRequest::Window(WindowRequest::Create {
+        id: SOURCE,
+        layout: layout.map_blocks(|name| host.process(&name)),
+        before: None,
+    }));
+    assert_eq!(adopted.focus.focused_block_id, host.blocks([&second])[0]);
+    assert_eq!(fixture::catalog_tab(&host.socket, SOURCE), Some(adopted));
+}
+
+#[test]
+fn host_catalog_matches_lean_tab_traces() {
+    let id: WindowId = "0123456789abcdef0123456789abcdef".parse().unwrap();
+
+    for line in include_str!("../fixtures/tab-identity.tsv").lines() {
+        let [actions, expected, undo_replies]: [&str; 3] =
+            line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let host = Host::new();
+        assert_eq!(actions.split(',').count(), expected.len());
+        assert_eq!(expected.len(), undo_replies.len());
+
+        let mut original = None;
+        let mut undo = None;
+        let initial = fixture::observe(&host.socket)().0;
+        let mut revision = initial.version.revision;
+        let main = initial.process("main").unwrap();
+        let mut was_visible = false;
+
+        for ((action, visibility), undo_reply) in actions
+            .split(',')
+            .zip(expected.bytes())
+            .zip(undo_replies.bytes())
+        {
+            let run = |command: &ApiRequest| fixture::workspace_request(&host.socket, command);
+            let result = match action {
+                "create" => run(&fixture::new_tab(id)),
+                "adopt" => run(&adopt_main(main, id)),
+                "close" => run(&fixture::close_tab(&host.socket, id)),
+                "undo" => fixture::resolve_undo(&host, None, UndoSelector::Window(id)).and_then(
+                    |command| {
+                        let result = run(&command);
+                        if result.is_ok() {
+                            undo = Some(command);
+                        }
+                        result
+                    },
+                ),
+                "retry-undo" => run(undo.as_ref().expect("previous Undo")),
+                _ => panic!("Unknown model action {action}"),
+            };
+
+            let undoing = matches!(action, "undo" | "retry-undo");
+            if undoing {
+                assert_eq!(result.is_ok(), undo_reply == b'1', "{actions} at {action}");
+            }
+            let (catalog, tabs) = fixture::observe(&host.socket)();
+            let visible = visibility == b'1';
+            revision += u64::from(visible != was_visible);
+            let already_open = was_visible;
+            was_visible = visible;
+
+            let context = format!("{actions} at {action}: {result:?}");
+            assert_eq!(catalog.version.revision, revision, "{context}");
+            assert_eq!(tabs.len(), usize::from(visible), "{context}");
+
+            if let Some(current) = tabs.first() {
+                assert_eq!(current.id, id, "{context}");
+                let first: &WindowView = original.get_or_insert_with(|| current.clone());
+                assert_eq!(current, first, "{context}");
+                if action == "adopt"
+                    && first.layout.blocks != [catalog.process("main").unwrap().block]
+                    || action == "create" && already_open
+                    || undoing && undo_reply == b'0'
+                {
+                    assert!(result.is_err(), "{context}");
+                } else {
+                    assert_eq!(result.as_ref().unwrap().as_ref(), Some(first), "{context}");
+                }
+            } else if action == "close" && already_open {
+                assert_eq!(result, Ok(None), "{context}");
+            } else {
+                assert!(result.is_err(), "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn structural_selectors_share_one_order_and_reject_ambiguous_labels() {
+    let host = Host::new();
+    let session: SessionCreateReceipt = host.json(&["session", "new", "Project"]);
+    let first: WindowView =
+        host.json(&["window", "new", "--session", &session.id.to_string()[12..]]);
+    let second: WindowView = host.json(&["window", "new", "--session", "project"]);
+    let first_id = first.id.to_string();
+    let second_id = second.id.to_string();
+    host.run(&["window", "rename", "1", "Editor"]);
+    host.run(&["window", "rename", "2", "editor"]);
+    let bad = host
+        .command()
+        .args(["window", "close", "EDITOR"])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&bad.stderr);
+    assert!(!bad.status.success());
+    assert!(
+        error.contains(&first_id) && error.contains(&second_id),
+        "{error}"
+    );
+    host.run(&["window", "rename", "2", "Tests"]);
+    host.run(&["window", "move", "tests", "--before", "1"]);
+    let script = format!(
+        r#"
+        assert(kade.window("EDITOR").id == "{first_id}")
+        assert(kade.window("2").id == "{first_id}")
+        assert(kade.window("1").id == "{second_id}")
+    "#
+    );
+    host.run(&["lua", "-e", &script]);
+    host.run(&[
+        "block",
+        "rename",
+        &first.layout.blocks[0].to_string(),
+        "Build logs",
+    ]);
+    host.run(&["block", "focus", "build logs"]);
+    let (_, windows) = fixture::observe(&host.socket)();
+    assert!(
+        windows
+            .iter()
+            .any(|w| w.id == first.id && w.focus.is_active)
+    );
+    host.run(&["session", "rename", "project", "Work"]);
+    assert_eq!(host.json::<SessionView>(&["session", "list"]).name, "Work");
+}
