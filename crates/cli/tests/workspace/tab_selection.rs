@@ -225,3 +225,325 @@ fn cli_moves_and_restores_a_noncontiguous_selection_in_one_revision() {
         serde_json::to_value(initial.terminals).unwrap()
     );
 }
+
+#[test]
+fn assignment_keeps_labels_and_undo_respects_closed_sessions() {
+    let host = Host::new();
+
+    for name in ["Work", "Home", "Review"] {
+        host.run(&["session", "new", name]);
+    }
+
+    let tab = |name| host.json::<WindowView>(&["window", "new", "--session", name]);
+    let a = tab("Work");
+    let b = tab("Home");
+    let c = tab("Review");
+    host.run(&["window", "rename", &b.id.to_string(), "Tab 2"]);
+    host.run(&["window", "rename", &c.id.to_string(), "Tab 2"]);
+
+    let result = host.run(&[
+        "window",
+        "session",
+        "Review",
+        &b.id.to_string(),
+        &a.id.to_string(),
+    ]);
+    let assigned: Vec<WindowView> = result
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+
+    assert_eq!(assigned.len(), 2);
+    assert_eq!(assigned[0].id, a.id);
+    assert_eq!(assigned[0].layout.name, "Tab 2");
+    assert_eq!(assigned[1].id, b.id);
+    assert_eq!(assigned[1].layout.name, "Tab 2");
+    assert!(assigned.iter().all(|entry| entry.session == c.session));
+
+    host.run(&["window", "session", "--none", &b.id.to_string()]);
+    let saved = fixture::observe(&host.socket)().1;
+    let close = close_id();
+    let undo = || {
+        fixture::workspace_tabs(
+            &host.socket,
+            &ApiRequest::Client(ClientRequest::UndoClose {
+                client: None,
+                target: CloseTarget::Selection(close),
+            }),
+        )
+    };
+
+    fixture::workspace_tabs(
+        &host.socket,
+        &ApiRequest::Window(WindowRequest::Close {
+            guard: WindowCloseGuard::Selection,
+            at: host.version(),
+            selection: vec![b.id, a.id],
+            client: None,
+            close,
+        }),
+    )
+    .unwrap();
+
+    host.run(&["session", "close", "Review"]);
+    assert!(undo().unwrap_err().contains("Restore session"));
+    assert_eq!(fixture::observe(&host.socket)().1.len(), 0);
+
+    host.run(&["session", "undo", "Review"]);
+    let mut restored = undo().unwrap();
+    restored.sort_by_key(|entry| entry.session.is_none());
+    let closed: Vec<_> = saved
+        .iter()
+        .filter(|entry| [&a.id, &b.id].contains(&&entry.id))
+        .cloned()
+        .collect();
+    assert_eq!(restored, closed);
+    assert_eq!(fixture::observe(&host.socket)().1, saved);
+    let mut replayed = undo().unwrap();
+    replayed.sort_by_key(|entry| entry.session.is_none());
+    assert_eq!(replayed, restored);
+}
+
+#[test]
+fn session_assignment_keeps_matching_labels_across_undo() {
+    let host = Host::new();
+    let [first, second, reserved] = ["Work", "Home", "Review"].map(|name| {
+        host.run(&["session", "new", name]);
+        host.json::<WindowView>(&["window", "new", "--session", name])
+    });
+    host.run(&["window", "close", &reserved.id.to_string()]);
+
+    let request = ApiRequest::Window(WindowRequest::Transfer {
+        selection: vec![second.id, first.id],
+        session: reserved.session,
+    });
+    let before = fixture::observe(&host.socket)().0.version.revision;
+    let assigned = fixture::workspace_tabs(&host.socket, &request).unwrap();
+    let (after, visible) = fixture::observe(&host.socket)();
+
+    assert_eq!(after.version.revision, before + 1);
+    assert_eq!(assigned, visible);
+    assert_eq!(assigned[0].id, first.id);
+    assert_eq!(assigned[0].layout.name, "Tab 2");
+    assert_eq!(assigned[1].id, second.id);
+    assert_eq!(assigned[1].layout.name, "Tab 2");
+
+    let retry = fixture::workspace_tabs(&host.socket, &request).unwrap();
+    assert_eq!(retry, assigned);
+    assert_eq!(
+        fixture::observe(&host.socket)().0.version.revision,
+        after.version.revision
+    );
+
+    let restored = host.undo(&["window", "undo", &reserved.id.to_string()]);
+    assert_eq!(restored, reserved);
+}
+
+#[test]
+fn placing_a_detached_shell_and_assigning_it_uses_one_tab_slot() {
+    let runtime = fixture::private_runtime();
+    let config = runtime.path().join("config/kade");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.lua"),
+        "return { workspace = { max_tabs = 1 } }",
+    )
+    .unwrap();
+    let host = Host::start(runtime);
+    let session: SessionCreateReceipt = host.json(&["session", "new", "Work"]);
+    let id = window_id();
+    let tab = tabs::shared("Shell", &["main"], TiledLayout::Pane { pane: 0 })
+        .map_blocks(|name| host.process(&name));
+    host.tab(&ApiRequest::Window(WindowRequest::Create {
+        id,
+        layout: tab,
+        before: None,
+    }));
+    let owned = host.tab(&ApiRequest::Window(WindowRequest::Transfer {
+        selection: vec![id],
+        session: Some(session.id),
+    }));
+    assert_eq!(owned.id, id);
+    assert_eq!(owned.session.as_ref(), Some(&session.id));
+    host.reject(&fixture::new_tab(window_id()));
+    assert_eq!(host.json::<WindowView>(&["window", "list"]), owned);
+}
+
+#[test]
+fn rejected_edits_preserve_visibility_and_undo() {
+    let runtime = fixture::private_runtime();
+    let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+    let a = create(&socket);
+    let b = create(&socket);
+    let review: SessionCreateReceipt = fixture::json(&socket, &["session", "new", "Review"]);
+    let main = window_id();
+    fixture::workspace_tabs(
+        &socket,
+        &ApiRequest::Window(WindowRequest::Create {
+            id: main,
+            layout: tabs::shared("Main", &["main"], TiledLayout::Pane { pane: 0 })
+                .map_blocks(|name| fixture::process(&socket, &name)),
+            before: Some(a.id),
+        }),
+    )
+    .unwrap();
+    let (before, expected) = fixture::observe(&socket)();
+    let close = close_id();
+    let request = |change| fixture::workspace_tabs(&socket, &ApiRequest::Window(change));
+    let hide = |selection| WindowRequest::Close {
+        guard: WindowCloseGuard::Selection,
+        at: before.version,
+        selection,
+        client: None,
+        close,
+    };
+    let selected = || vec![main, b.id];
+    let undo = || {
+        fixture::workspace_tabs(
+            &socket,
+            &ApiRequest::Client(ClientRequest::UndoClose {
+                client: None,
+                target: CloseTarget::Selection(close),
+            }),
+        )
+    };
+
+    let unchanged = || {
+        let (after, tabs) = fixture::observe(&socket)();
+        assert_eq!(after.version.revision, before.version.revision);
+        assert_eq!(tabs, expected);
+        assert_eq!(after.terminals.len(), before.terminals.len());
+        undo().unwrap_err();
+    };
+
+    for ids in [
+        vec![],
+        vec![window_id()],
+        vec![main, window_id()],
+        vec![main, main],
+    ] {
+        request(hide(ids)).unwrap_err();
+        unchanged();
+    }
+
+    for before in [window_id(), b.id] {
+        request(WindowRequest::Move {
+            selection: selected(),
+            before: Some(before),
+        })
+        .unwrap_err();
+        unchanged();
+    }
+
+    let db = Connection::open(runtime.path().join("kade/resume.sqlite3")).unwrap();
+    let reject = "CREATE TRIGGER fail_save BEFORE UPDATE ON workspaces
+                  BEGIN SELECT RAISE(ABORT, 'tab selection storage failure'); END;";
+    let permit = "DROP TRIGGER fail_save";
+
+    db.execute_batch(reject).unwrap();
+    for edit in [
+        hide(selected()),
+        WindowRequest::Transfer {
+            selection: selected(),
+            session: Some(review.id),
+        },
+        WindowRequest::Move {
+            selection: selected(),
+            before: Some(a.id),
+        },
+    ] {
+        let error = request(edit).unwrap_err();
+        assert!(error.contains("tab selection storage failure"), "{error}");
+        unchanged();
+    }
+
+    db.execute_batch(permit).unwrap();
+    request(hide(selected())).unwrap();
+    assert_eq!(fixture::observe(&socket)().1, slice::from_ref(&a));
+    request(hide(vec![a.id])).unwrap_err();
+
+    db.execute_batch(reject).unwrap();
+    undo().unwrap_err();
+    assert_eq!(fixture::observe(&socket)().1, slice::from_ref(&a));
+    db.execute_batch(permit).unwrap();
+
+    let restored = undo().unwrap();
+    assert_eq!(restored[0].id, main);
+    assert_eq!(restored[0], expected[0]);
+    assert_eq!(fixture::observe(&socket)().1, [restored[0].clone(), a, b]);
+}
+
+#[test]
+fn undo_only_restores_surviving_shells() {
+    let host = Host::new();
+    let a = create(&host.socket);
+    let b = create(&host.socket);
+    let close = close_id();
+
+    let marker = host.path("exit");
+    let script = format!(
+        "while [ ! -e '{}' ]; do sleep .02; done; exit",
+        marker.display()
+    );
+    let shell = host.name(a.layout.blocks[0]);
+    host.run(&["send", "--submit", &shell, &script]);
+
+    fixture::workspace_tabs(
+        &host.socket,
+        &ApiRequest::Window(WindowRequest::Close {
+            guard: WindowCloseGuard::Selection,
+            at: host.version(),
+            selection: vec![b.id, a.id],
+            client: None,
+            close,
+        }),
+    )
+    .unwrap();
+
+    fs::write(&marker, "").unwrap();
+    fixture::wait_for("closed shell to exit", || {
+        (!host.run(&["terminals"]).contains(&shell)).then_some(())
+    });
+
+    assert_eq!(
+        fixture::workspace_tabs(
+            &host.socket,
+            &ApiRequest::Client(ClientRequest::UndoClose {
+                client: None,
+                target: CloseTarget::Selection(close)
+            })
+        )
+        .unwrap(),
+        [activated(b.clone())]
+    );
+    assert_eq!(fixture::observe(&host.socket)().1, [activated(b)]);
+}
+
+#[test]
+fn batch_edits_and_individual_edits_use_the_same_message_framing() {
+    let host = Host::new();
+    let a = create(&host.socket);
+    let b = create(&host.socket);
+    let large = |command: &ApiRequest| {
+        let mut stream = UnixStream::connect(&host.socket).unwrap();
+        let mut bytes = serde_json::to_vec(command).unwrap();
+        bytes.resize(2 * frame::FRAME_LIMIT + 3, b' ');
+        frame::write_message(&mut stream, COMMAND, &bytes).unwrap();
+        stream
+    };
+
+    let mut moved = large(&ApiRequest::Window(WindowRequest::Move {
+        selection: vec![a.id],
+        before: None,
+    }));
+    assert_eq!(frame::read_frame(&mut moved).unwrap(), (b'x', Vec::new()));
+    assert_eq!(fixture::observe(&host.socket)().1, [b.clone(), a.clone()]);
+    let request = fixture::close_tab(&host.socket, a.id);
+    let receipt = fixture::read_close_receipt(large(&request)).unwrap();
+    let ApiRequest::Window(WindowRequest::Close { close, .. }) = request else {
+        unreachable!()
+    };
+    assert_eq!(receipt.close, close);
+    assert_eq!(receipt.version, host.version());
+    assert_eq!(fixture::observe(&host.socket)().1, [activated(b)]);
+}
