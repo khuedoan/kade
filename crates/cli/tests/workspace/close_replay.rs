@@ -585,3 +585,140 @@ fn an_old_close_cannot_close_a_tab_after_host_restart() {
     host.reject(&undo(CloseTarget::Selection(id), None));
     assert_eq!(host.version(), before);
 }
+
+#[test]
+fn lost_session_close_and_undo_replies_replay_on_the_original_host_run() {
+    let host = Host::persistent();
+    let work: SessionCreateReceipt = host.json(&["session", "new", "Work"]);
+    let window: WindowView = host.json(&["window", "new", "--session", "Work"]);
+    let selection = session_close(&host, work.id);
+    let client = Some(ClientId(window_id().0));
+    let other = Some(ClientId(window_id().0));
+    let close = close_session(selection, client);
+    let restore = undo(CloseTarget::Session(selection), client);
+    let mut catalog = fixture::observe(&host.socket);
+    let (before, windows) = catalog();
+
+    drop(fixture::send(&host.socket, &close));
+    let (closed, remaining) = catalog();
+    assert_eq!(closed.version.revision, before.version.revision + 1);
+    assert!(closed.sessions.is_empty() && remaining.is_empty());
+    host.edit(&close);
+
+    let holds = |client| fixture::closed_sessions(&host, client);
+    assert_eq!(
+        holds(client),
+        [ClosedSession {
+            session: work.clone().into_session(),
+            selection
+        }]
+    );
+    assert_eq!(holds(other), []);
+    host.reject(&undo(CloseTarget::Session(selection), other));
+    assert_eq!(host.version(), closed.version);
+
+    drop(fixture::send(&host.socket, &restore));
+    let (restored, reopened) = catalog();
+    assert_eq!(restored.version.revision, closed.version.revision + 1);
+    assert_eq!(restored.sessions, [work.into_session()]);
+    assert_eq!(reopened, windows);
+    assert_eq!(
+        receipt(&host, &restore),
+        RestoreReceipt {
+            version: restored.version,
+            windows,
+        }
+    );
+    assert_eq!(holds(client), []);
+    host.edit(&close);
+    assert_eq!(host.version(), restored.version);
+
+    let host = host.restart();
+    let restarted = host.version();
+    assert_ne!(restarted.epoch, restored.version.epoch);
+    assert!(failure(&host, &close).contains("catalog version is out of date"));
+    host.reject(&restore);
+    assert_eq!(host.version(), restarted);
+    assert!(fixture::catalog_tab(&host.socket, window.id).is_some());
+}
+
+#[test]
+fn session_close_checks_its_own_members_after_an_unrelated_edit() {
+    let host = Host::new();
+    let work: SessionCreateReceipt = host.json(&["session", "new", "Work"]);
+    let session = work.id;
+    let empty = close_session(session_close(&host, session), None);
+    let other: SessionCreateReceipt = host.json(&["session", "new", "Other"]);
+    host.edit(&empty);
+    host.run(&["undo"]);
+    let before_window = close_session(session_close(&host, session), None);
+    let work_tab: WindowView = host.json(&["window", "new", "--session", "Work"]);
+    host.reject(&before_window);
+    let before_service = close_session(session_close(&host, session), None);
+    host.run(&["block", "new", "--kind", "listen-tunnel", "Work"]);
+    host.reject(&before_service);
+    let anchor = host.process(&host.name(work_tab.layout.blocks[0]));
+    let before_split = close_session(session_close(&host, session), None);
+    let split = host.tab(&fixture::split(
+        work_tab.id,
+        "second",
+        anchor,
+        SplitAxis::Horizontal,
+    ));
+    host.reject(&before_split);
+
+    let selected = close_session(session_close(&host, session), None);
+    host.run(&["session", "rename", "Work", "Project"]);
+    host.run(&["window", "rename", &work_tab.id.to_string(), "Editor"]);
+    host.run(&["block", "focus", &anchor.block.to_string(), "--zoom"]);
+    host.run(&[
+        "window",
+        "resize-divider",
+        &work_tab.id.to_string(),
+        &anchor.block.to_string(),
+        &split.layout.blocks[1].to_string(),
+        "35",
+    ]);
+    let other_tab: WindowView = host.json(&["window", "new", "--session", "Other"]);
+    host.edit(&selected);
+    let closed = host.version();
+    host.edit(&selected);
+    assert_eq!(host.version(), closed);
+    assert!(fixture::catalog_tab(&host.socket, work_tab.id).is_none());
+    assert_eq!(
+        fixture::catalog_tab(&host.socket, other_tab.id)
+            .unwrap()
+            .session,
+        Some(other.id)
+    );
+}
+
+#[test]
+fn close_by_id_accepts_new_members_and_replays_only_the_same_guard() {
+    let host = Host::new();
+    let work: SessionCreateReceipt = host.json(&["session", "new", "Work"]);
+    let selection = session_close(&host, work.id);
+    let pending = close_session_by_id(selection);
+    let late: WindowView = host.json(&["window", "new", "--session", "Work"]);
+    let reviewed = close_session(selection, None);
+    let newer = host.version();
+    assert!(failure(&host, &reviewed).contains("catalog version is out of date"));
+    assert_eq!(host.version(), newer);
+
+    host.edit(&pending);
+    let closed = host.version();
+    assert_eq!(closed.revision, newer.revision + 1);
+    assert!(fixture::catalog_tab(&host.socket, late.id).is_none());
+    let restored = receipt(&host, &undo(CloseTarget::Session(selection), None));
+    assert_eq!(restored.windows, [late]);
+    host.edit(&pending);
+    assert!(failure(&host, &reviewed).contains("already in use"));
+    let competing = SessionClose {
+        close: close_id(),
+        ..selection
+    };
+    assert!(
+        failure(&host, &close_session_by_id(competing)).contains("catalog version is out of date")
+    );
+    assert_eq!(host.version(), restored.version);
+}
