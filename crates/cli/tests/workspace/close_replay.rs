@@ -443,3 +443,145 @@ fn lost_tab_close_and_undo_replies_replay_without_an_edit() {
     host.edit(&close);
     assert_eq!(fixture::observe(&host.socket)().1, windows);
 }
+
+#[test]
+fn lost_pane_replies_replay_only_the_exact_process_selection() {
+    let host = Host::new();
+    let created = tab(&host);
+    let anchor = host.process(&host.name(created.layout.blocks[0]));
+    host.tab(&fixture::split(
+        created.id,
+        "build",
+        anchor,
+        SplitAxis::Horizontal,
+    ));
+    let split = fixture::catalog_tab(&host.socket, created.id).unwrap();
+    let second = host.process(&host.name(split.layout.blocks[1]));
+    host.tab(&fixture::split(
+        created.id,
+        "logs",
+        second,
+        SplitAxis::Vertical,
+    ));
+    let mut catalog = fixture::observe(&host.socket);
+    let (before, windows) = catalog();
+    let [build, logs] = ["build", "logs"].map(|name| before.process(name).unwrap());
+    let id = close_id();
+    let close = |source, terminals| {
+        ApiRequest::Window(WindowRequest::CloseBlocks {
+            source,
+            terminals,
+            at: before.version,
+            close: id,
+            client: None,
+        })
+    };
+    let exact = close(created.id, vec![build, logs]);
+    drop(fixture::send(&host.socket, &exact));
+    let (closed, remaining) = catalog();
+    assert_eq!(closed.version.revision, before.version.revision + 1);
+    assert_eq!(remaining[0].layout.blocks, [anchor.block]);
+    host.edit(&exact);
+    host.edit(&close(created.id, vec![logs, build]));
+    for conflict in [
+        close(created.id, vec![anchor]),
+        close(window_id(), vec![build, logs]),
+        close_tabs(before.version, id, None, vec![created.id]),
+    ] {
+        assert!(failure(&host, &conflict).contains("already in use"));
+    }
+    assert_eq!(host.version(), closed.version);
+
+    let restore = undo(CloseTarget::Blocks(id), None);
+    drop(fixture::send(&host.socket, &restore));
+    let (restored, reopened) = catalog();
+    assert_eq!(restored.version.revision, closed.version.revision + 1);
+    assert_eq!(reopened, windows);
+    assert_eq!(
+        receipt(&host, &restore),
+        RestoreReceipt {
+            version: restored.version,
+            windows,
+        }
+    );
+    host.edit(&exact);
+    assert_eq!(host.version(), restored.version);
+}
+
+#[test]
+fn rejected_close_and_undo_saves_leave_no_replay_result() {
+    let host = Host::persistent();
+    let tab = tab(&host);
+    let initial = host.version();
+    let id = close_id();
+    let close = close_tabs(initial, id, None, vec![tab.id]);
+    let undo = undo(CloseTarget::Selection(id), None);
+    let db = Connection::open(host.path("kade/resume.sqlite3")).unwrap();
+    let reject = "CREATE TRIGGER fail_replay_save BEFORE UPDATE ON workspaces
+                  BEGIN SELECT RAISE(ABORT, 'close replay storage failure'); END;";
+    let permit = "DROP TRIGGER fail_replay_save";
+
+    db.execute_batch(reject).unwrap();
+    assert!(failure(&host, &close).contains("close replay storage failure"));
+    host.reject(&undo);
+    assert_eq!(host.version(), initial);
+    db.execute_batch(permit).unwrap();
+    host.edit(&close);
+    let closed = host.version();
+    assert_eq!(closed.revision, initial.revision + 1);
+
+    db.execute_batch(reject).unwrap();
+    assert!(failure(&host, &undo).contains("close replay storage failure"));
+    host.edit(&close);
+    assert_eq!(host.version(), closed);
+    db.execute_batch(permit).unwrap();
+    let restored = receipt(&host, &undo);
+    assert_eq!(restored.version.revision, closed.revision + 1);
+
+    db.execute_batch(reject).unwrap();
+    assert_eq!(receipt(&host, &undo), restored);
+    host.edit(&close);
+    assert_eq!(host.version(), restored.version);
+}
+
+#[test]
+fn evicted_close_ids_cannot_close_restored_tabs() {
+    let host = Host::new();
+    let old = tab(&host);
+    let other = tab(&host);
+    let id = close_id();
+    let close = close_tabs(host.version(), id, None, vec![old.id]);
+    host.edit(&close);
+    receipt(&host, &undo(CloseTarget::Selection(id), None));
+    let mut latest = None;
+    for _ in 0..128 {
+        let id = close_id();
+        let close = close_tabs(host.version(), id, None, vec![other.id]);
+        host.edit(&close);
+        receipt(&host, &undo(CloseTarget::Selection(id), None));
+        latest = Some(close);
+    }
+    let before = host.version();
+    host.edit(&latest.unwrap());
+    assert!(failure(&host, &close).contains("catalog version is out of date"));
+    let reused = close_tabs(before, id, None, vec![other.id]);
+    assert!(failure(&host, &reused).contains("already in use"));
+    assert_eq!(host.version(), before);
+    assert!(fixture::catalog_tab(&host.socket, old.id).is_some());
+}
+
+#[test]
+fn an_old_close_cannot_close_a_tab_after_host_restart() {
+    let host = Host::persistent();
+    let tab = tab(&host);
+    let id = close_id();
+    let close = close_tabs(host.version(), id, None, vec![tab.id]);
+    host.edit(&close);
+    receipt(&host, &undo(CloseTarget::Selection(id), None));
+    let host = host.restart();
+    let before = host.version();
+    assert!(fixture::catalog_tab(&host.socket, tab.id).is_some());
+    assert!(failure(&host, &close).contains("catalog version is out of date"));
+    host.reject(&undo(CloseTarget::Selection(id), None));
+    assert_eq!(host.version(), before);
+}
