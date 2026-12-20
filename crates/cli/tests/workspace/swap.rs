@@ -287,3 +287,236 @@ fn cross_window_cli_swap_keeps_single_pane_windows_and_processes() {
     expected[1] = windows[1].clone();
     assert_eq!(updates().1, expected);
 }
+
+#[test]
+fn cross_window_swap_saves_both_split_layouts_and_replays_the_exact_request() {
+    let host = Host::persistent();
+    host.run(&["session", "new", "work"]);
+    let left: WindowView = host.json(&["window", "new", "--session", "work"]);
+    let right: WindowView = host.json(&["window", "new", "--session", "work"]);
+    let a = left.focus.focused_block_id;
+    let b = right.focus.focused_block_id;
+    let first = placed(&host, &left, a);
+    let left_split = host.tab(&fixture::split(
+        left.id,
+        "left-split",
+        first.process,
+        SplitAxis::Horizontal,
+    ));
+    let second = placed(&host, &right, b);
+    let right_split = host.tab(&fixture::split(
+        right.id,
+        "right-split",
+        second.process,
+        SplitAxis::Vertical,
+    ));
+    for (window, percent) in [(&left_split, "69"), (&right_split, "32")] {
+        host.run(&[
+            "window",
+            "resize-divider",
+            &window.id.to_string(),
+            &window.layout.blocks[0].to_string(),
+            &window.layout.blocks[1].to_string(),
+            percent,
+        ]);
+    }
+    float(&host, second);
+    host.run(&["block", "focus", &right_split.layout.blocks[1].to_string()]);
+    host.run(&["block", "focus", &left_split.layout.blocks[1].to_string()]);
+    let mut updates = fixture::observe(&host.socket);
+    let (before, windows) = updates();
+    let key = request_id();
+    let command = swap(before.version, key, first, second);
+
+    let db = Connection::open(host.path("kade/resume.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_swap BEFORE UPDATE OF snapshot ON workspaces
+         BEGIN SELECT RAISE(ABORT, 'failed swap save'); END;",
+    )
+    .unwrap();
+    assert!(
+        commit(&host, &command)
+            .unwrap_err()
+            .contains("failed swap save")
+    );
+    let (unchanged, actual) = fixture::observe(&host.socket)();
+    assert_eq!(unchanged.version, before.version);
+    assert_eq!(actual, windows);
+    db.execute_batch("DROP TRIGGER reject_swap").unwrap();
+
+    drop(fixture::send(&host.socket, &command));
+    let (after, exchanged) = updates();
+    let version = commit(&host, &command).unwrap();
+    let mut expected = windows;
+    expected[0].layout.blocks[0] = b;
+    expected[1].layout.blocks[0] = a;
+    assert_eq!(exchanged, expected);
+    assert_eq!(after.version, version);
+    assert_eq!(version.revision, before.version.revision + 1);
+    let conflict = commit(&host, &swap(before.version, key, second, first)).unwrap_err();
+    assert!(conflict.contains("Request ID was used with different arguments"));
+    assert!(
+        commit(&host, &swap(before.version, request_id(), first, second))
+            .unwrap_err()
+            .contains("Pane is no longer in this tab")
+    );
+    assert_eq!(host.version(), version);
+
+    drop(updates);
+    drop(db);
+    let host = host.restart();
+    assert_eq!(fixture::observe(&host.socket)().1, exchanged);
+}
+
+#[test]
+fn same_window_swap_preserves_zoom_until_the_block_changes_layer_type() {
+    let host = Host::new();
+    let tab: WindowView = host.json(&["window", "new"]);
+    let a = tab.focus.focused_block_id;
+    let first = placed(&host, &tab, a);
+    let split = host.tab(&fixture::split(
+        tab.id,
+        "other",
+        first.process,
+        SplitAxis::Horizontal,
+    ));
+    let b = split.layout.blocks[1];
+    let second = placed(&host, &split, b);
+    host.run(&["block", "focus", &a.to_string(), "--zoom"]);
+    let mut updates = fixture::observe(&host.socket);
+    let (before, windows) = updates();
+    let mut expected = windows[0].clone();
+
+    host.run(&["block", "swap", &a.to_string(), &b.to_string()]);
+    let (after, swapped) = updates();
+    expected.layout.blocks.swap(0, 1);
+    assert_eq!(swapped, [expected]);
+    assert_eq!(after.version.revision, before.version.revision + 1);
+
+    float(&host, second);
+    let (floated, windows) = updates();
+    let command = swap(floated.version, request_id(), first, second);
+    let mut expected = windows[0].clone();
+    expected.layout.blocks.swap(0, 1);
+    expected.focus.zoomed_block_id = None;
+    assert_eq!(expected.focus.focused_block_id, a);
+    let committed = commit(&host, &command).unwrap();
+    let (after, swapped) = updates();
+    assert_eq!(swapped, [expected]);
+    assert_eq!(committed, after.version);
+
+    minimize(&host, first);
+    let (before, minimized) = updates();
+    let command = swap(before.version, request_id(), first, second);
+    let committed = commit(&host, &command).unwrap();
+    let (after, revealed) = updates();
+    let mut expected = minimized[0].clone();
+    assert_eq!(expected.focus.focused_block_id, b);
+    expected.layout.blocks.swap(0, 1);
+    expected.layout.floating[0].minimized = false;
+    assert_eq!(revealed, [expected]);
+    assert_eq!(committed, after.version);
+}
+
+#[test]
+fn cross_window_swap_reveals_the_group_that_receives_active_focus() {
+    let host = Host::new();
+    let left: WindowView = host.json(&["window", "new"]);
+    let right: WindowView = host.json(&["window", "new"]);
+    let first = placed(&host, &left, left.focus.focused_block_id);
+    let split = host.tab(&fixture::split(
+        right.id,
+        "floating",
+        placed(&host, &right, right.focus.focused_block_id).process,
+        SplitAxis::Horizontal,
+    ));
+    let second = placed(&host, &split, split.layout.blocks[1]);
+    float(&host, second);
+    minimize(&host, second);
+    host.run(&["block", "focus", &first.process.block.to_string()]);
+    let mut updates = fixture::observe(&host.socket);
+    let (before, mut expected) = updates();
+
+    let receipt = commit(&host, &swap(before.version, request_id(), first, second)).unwrap();
+    let (after, windows) = updates();
+    assert_eq!(after.version, receipt);
+    assert_eq!(after.version.revision, before.version.revision + 1);
+    expected[0].layout.blocks[0] = second.process.block;
+    expected[0].focus.focused_block_id = second.process.block;
+    expected[0].focus.is_active = false;
+    expected[1].layout.blocks[1] = first.process.block;
+    expected[1].layout.floating[0].minimized = false;
+    expected[1].focus.focused_block_id = first.process.block;
+    expected[1].focus.is_active = true;
+    assert_eq!(windows, expected);
+}
+
+#[test]
+fn swap_rejects_wrong_process_placement_session_and_held_pane() {
+    let host = Host::new();
+    let left: WindowView = host.json(&["window", "new"]);
+    let right: WindowView = host.json(&["window", "new"]);
+    host.run(&["session", "new", "other"]);
+    let other: WindowView = host.json(&["window", "new", "--session", "other"]);
+    let first = placed(&host, &left, left.focus.focused_block_id);
+    let second = placed(&host, &right, right.focus.focused_block_id);
+    let foreign = placed(&host, &other, other.focus.focused_block_id);
+    let split = host.tab(&fixture::split(
+        left.id,
+        "held",
+        first.process,
+        SplitAxis::Horizontal,
+    ));
+    let held = placed(&host, &split, split.layout.blocks[1]);
+    let close = ApiRequest::Window(WindowRequest::CloseBlocks {
+        client: None,
+        source: left.id,
+        terminals: vec![held.process],
+        close: close_id(),
+        at: host.version(),
+    });
+    host.edit(&close);
+    let detached: TerminalBinding = host.json(&["block", "new"]);
+    let (before, windows) = fixture::observe(&host.socket)();
+
+    for target in [
+        first,
+        foreign,
+        held,
+        PlacedPane {
+            window: left.id,
+            ..second
+        },
+        PlacedPane {
+            process: detached.process,
+            ..second
+        },
+        PlacedPane {
+            process: ProcessRef {
+                process: foreign.process.process,
+                ..second.process
+            },
+            ..second
+        },
+    ] {
+        let command = swap(before.version, request_id(), first, target);
+        commit(&host, &command).unwrap_err();
+    }
+    let (unchanged, actual) = fixture::observe(&host.socket)();
+    assert_eq!(unchanged.version, before.version);
+    assert_eq!(actual, windows);
+
+    let command = swap(before.version, request_id(), first, second);
+    commit(&host, &command).unwrap();
+    let restored = host.undo(&["undo"]);
+    assert_eq!(
+        restored.layout.blocks,
+        [second.process.block, held.process.block]
+    );
+    let actual = fixture::observe(&host.socket)().1;
+    assert!(
+        actual.iter().any(|window| {
+            window.id == right.id && window.layout.blocks == [first.process.block]
+        })
+    );
+}
