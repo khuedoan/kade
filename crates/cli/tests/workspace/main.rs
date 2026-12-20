@@ -16,6 +16,7 @@ mod fixture;
 mod flow;
 mod focus;
 mod graphics;
+mod inspect;
 mod launch;
 mod launch_attach;
 mod listing;
