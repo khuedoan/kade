@@ -23,6 +23,7 @@ mod placement;
 mod session_creation;
 #[path = "../support/mod.rs"]
 mod support;
+mod swap;
 mod tabs;
 mod targets;
 mod terminal;
