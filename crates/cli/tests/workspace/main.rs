@@ -2,6 +2,7 @@
 
 #![cfg(test)]
 
+mod chunks;
 mod cli;
 mod config;
 mod control;
