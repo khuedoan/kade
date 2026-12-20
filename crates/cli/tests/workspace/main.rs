@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod cli;
+mod config;
 mod fixture;
 mod listing;
 #[path = "../support/mod.rs"]
