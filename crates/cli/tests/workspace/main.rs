@@ -13,4 +13,5 @@ mod support;
 mod tabs;
 mod targets;
 mod terminfo;
+mod tty;
 mod undo;
