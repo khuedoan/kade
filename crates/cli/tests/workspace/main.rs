@@ -8,6 +8,7 @@ mod automation;
 mod chunks;
 mod cli;
 mod clients;
+mod close_replay;
 mod config;
 mod control;
 mod events;
