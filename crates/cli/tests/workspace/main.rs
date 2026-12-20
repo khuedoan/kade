@@ -25,6 +25,7 @@ mod session_creation;
 #[path = "../support/mod.rs"]
 mod support;
 mod swap;
+mod tab_selection;
 mod tabs;
 mod targets;
 mod terminal;
