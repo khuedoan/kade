@@ -722,3 +722,151 @@ fn close_by_id_accepts_new_members_and_replays_only_the_same_guard() {
     );
     assert_eq!(host.version(), restored.version);
 }
+
+#[test]
+fn overlapping_session_closes_cannot_claim_or_restore_a_different_hold() {
+    let host = Host::new();
+    let work: SessionCreateReceipt = host.json(&["session", "new", "Work"]);
+    let other: SessionCreateReceipt = host.json(&["session", "new", "Other"]);
+    let first = session_close(&host, work.id);
+    let client = Some(ClientId(window_id().0));
+    let compete = SessionClose {
+        close: close_id(),
+        ..first
+    };
+    let original = close_session(first, client);
+    let old_undo = undo(CloseTarget::Session(first), client);
+    host.edit(&original);
+    let closed = host.version();
+
+    for conflict in [
+        close_session(first, None),
+        close_session(
+            SessionClose {
+                id: other.id,
+                ..first
+            },
+            client,
+        ),
+        close_session(
+            SessionClose {
+                at: closed,
+                ..first
+            },
+            client,
+        ),
+        close_tabs(closed, first.close, client, vec![window_id()]),
+    ] {
+        assert!(failure(&host, &conflict).contains("already in use"));
+    }
+    host.reject(&close_session(compete, None));
+    host.reject(&close_session(session_close(&host, work.id), None));
+    host.reject(&undo(CloseTarget::Session(compete), None));
+    assert_eq!(host.version(), closed);
+
+    let restored = receipt(&host, &old_undo);
+    assert_eq!(restored.windows, []);
+    assert_eq!(receipt(&host, &old_undo), restored);
+    assert!(
+        failure(&host, &close_session(compete, None)).contains("catalog version is out of date")
+    );
+    assert_eq!(host.version(), restored.version);
+
+    let later = session_close(&host, work.id);
+    host.edit(&close_session(later, client));
+    let closed_again = host.version();
+    host.reject(&old_undo);
+    host.edit(&original);
+    assert_eq!(host.version(), closed_again);
+    assert_eq!(
+        fixture::observe(&host.socket)().0.sessions,
+        [other.into_session()]
+    );
+    let later_undo = undo(CloseTarget::Session(later), client);
+    let receipt = receipt(&host, &later_undo);
+    assert_eq!(receipt.windows, []);
+    host.reject(&old_undo);
+    assert_eq!(host.version(), receipt.version);
+}
+
+#[test]
+fn failed_session_close_and_undo_saves_leave_no_replay_result() {
+    let host = Host::persistent();
+    let work: SessionCreateReceipt = host.json(&["session", "new", "Work"]);
+    let selection = session_close(&host, work.id);
+    let close = close_session(selection, None);
+    let restore = undo(CloseTarget::Session(selection), None);
+    let db = Connection::open(host.path("kade/resume.sqlite3")).unwrap();
+    let reject = "CREATE TRIGGER fail_session_save BEFORE UPDATE ON workspaces
+                  BEGIN SELECT RAISE(ABORT, 'session close storage failure'); END;";
+    let permit = "DROP TRIGGER fail_session_save";
+
+    db.execute_batch(reject).unwrap();
+    assert!(failure(&host, &close).contains("session close storage failure"));
+    host.reject(&restore);
+    assert_eq!(host.version(), selection.at);
+    db.execute_batch(permit).unwrap();
+    host.edit(&close);
+
+    let closed = host.version();
+    assert_eq!(closed.revision, selection.at.revision + 1);
+    db.execute_batch(reject).unwrap();
+    assert!(failure(&host, &restore).contains("session close storage failure"));
+    host.edit(&close);
+    assert_eq!(host.version(), closed);
+    db.execute_batch(permit).unwrap();
+    let restored = receipt(&host, &restore);
+    assert_eq!(restored.version.revision, closed.revision + 1);
+    assert_eq!(restored.windows, []);
+
+    db.execute_batch(reject).unwrap();
+    assert_eq!(receipt(&host, &restore), restored);
+    host.edit(&close);
+    assert_eq!(host.version(), restored.version);
+}
+
+#[test]
+fn evicted_session_close_cannot_reapply_or_restore_a_reused_id() {
+    let host = Host::new();
+    let work: SessionCreateReceipt = host.json(&["session", "new", "Work"]);
+    let other: SessionCreateReceipt = host.json(&["session", "new", "Other"]);
+    let first = session_close(&host, work.id);
+    let old_close = close_session(first, None);
+    let old_undo = undo(CloseTarget::Session(first), None);
+    host.edit(&old_close);
+    let old_resolved = fixture::resolve_undo(&host, None, UndoSelector::Latest).unwrap();
+    receipt(&host, &old_undo);
+
+    let later = session_close(&host, work.id);
+    host.edit(&close_session(later, None));
+    receipt(&host, &undo(CloseTarget::Session(later), None));
+    for _ in 0..128 {
+        let selection = session_close(&host, other.id);
+        host.edit(&close_session(selection, None));
+        receipt(&host, &undo(CloseTarget::Session(selection), None));
+    }
+    let before = host.version();
+    assert!(failure(&host, &old_close).contains("catalog version is out of date"));
+    host.reject(&old_undo);
+    assert_eq!(host.version(), before);
+
+    let reused = SessionClose {
+        at: before,
+        ..first
+    };
+    host.edit(&close_session(reused, None));
+    host.reject(&old_undo);
+    host.reject(&old_resolved);
+    let closed = host.version();
+    assert_eq!(closed.revision, before.revision + 1);
+    assert_eq!(
+        fixture::observe(&host.socket)().0.sessions,
+        [other.into_session()]
+    );
+    assert_eq!(
+        receipt(&host, &undo(CloseTarget::Session(reused), None))
+            .version
+            .revision,
+        closed.revision + 1
+    );
+}
