@@ -27,3 +27,4 @@ mod terminal;
 mod terminfo;
 mod tty;
 mod undo;
+mod window_build;
