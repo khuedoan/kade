@@ -13,6 +13,7 @@ mod control;
 mod events;
 mod fixture;
 mod flow;
+mod focus;
 mod graphics;
 mod launch;
 mod launch_attach;
