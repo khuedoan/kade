@@ -7,6 +7,7 @@ mod config;
 mod control;
 mod fixture;
 mod flow;
+mod graphics;
 mod listing;
 #[path = "../support/mod.rs"]
 mod support;
