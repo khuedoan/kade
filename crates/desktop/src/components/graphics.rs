@@ -176,3 +176,152 @@ fn image_bounds(
 
     Some((crop, full))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::font::FontSize;
+    use gpui::px;
+    use kade_terminal::GridSize;
+
+    #[test]
+    fn viewport_identity_follows_live_frames_and_resets_with_the_terminal() {
+        let mut term = Emulator::try_new().unwrap();
+        let first = Screen::new(term.screen().unwrap(), &mut term, None);
+        term.feed(b"new output");
+        let next = Screen::new(term.screen().unwrap(), &mut term, Some(&first));
+        assert_eq!(first.viewport_id(), next.viewport_id());
+
+        let replay = Screen::new(term.screen().unwrap(), &mut term, None);
+        assert_ne!(next.viewport_id(), replay.viewport_id());
+        assert_eq!(next, replay);
+    }
+
+    #[test]
+    fn floating_margins_follow_the_visible_background_through_a_partial_redraw() {
+        let mut term = Emulator::try_new().unwrap();
+        term.resize(GridSize {
+            columns: 10,
+            rows: 6,
+        })
+        .unwrap();
+        term.feed(b"\x1b[?1049h\x1b[48;2;20;21;27m\x1b[2J\x1b[0m");
+        let initial = Screen::new(term.screen().unwrap(), &mut term, None);
+        assert_eq!(initial.margin_background(), 0x14_15_1b);
+
+        term.resize(GridSize {
+            columns: 13,
+            rows: 6,
+        })
+        .unwrap();
+        let wider = Screen::new(term.screen().unwrap(), &mut term, Some(&initial));
+        assert_eq!(wider.margin_background(), initial.margin_background());
+        let remounted = Screen::new(term.screen().unwrap(), &mut term, None);
+        assert_eq!(remounted.margin_background(), wider.margin_background());
+
+        term.feed(b"\x1b[48;2;20;21;27m\x1b[2K\x1b[3;1H\x1b[2K\x1b[5;1H\x1b[2K\x1b[0m");
+        let partial = Screen::new(term.screen().unwrap(), &mut term, Some(&wider));
+        assert_eq!(partial.margin_background(), initial.margin_background());
+
+        term.resize(GridSize {
+            columns: 14,
+            rows: 6,
+        })
+        .unwrap();
+        let mixed = Screen::new(term.screen().unwrap(), &mut term, Some(&partial));
+        assert_eq!(mixed.margin_background(), initial.margin_background());
+
+        term.feed(b"\x1b[2J");
+        let clear = Screen::new(term.screen().unwrap(), &mut term, Some(&mixed));
+        assert_eq!(clear.margin_background(), initial.background);
+    }
+
+    #[test]
+    fn draws_kitty_images_at_unicode_placeholders() {
+        let mut terminal = Emulator::try_new().unwrap();
+        terminal
+            .resize_with_cells(
+                GridSize {
+                    columns: 10,
+                    rows: 5,
+                },
+                CellSize::new(10, 10).unwrap(),
+            )
+            .unwrap();
+
+        terminal.feed(
+            concat!(
+                "\x1b_Ga=T,t=d,f=24,i=1,p=1,s=1,v=2,U=1,c=2,r=1,q=2;////////\x1b\\",
+                "\x1b[2;4H\x1b[38;5;1;58;5;1m\u{10eeee}\u{10eeee}",
+            )
+            .as_bytes(),
+        );
+
+        let screen = Screen::new(terminal.screen().unwrap(), &mut terminal, None);
+        let image = &screen.images[0];
+        assert_eq!(image.anchor, (3, 1));
+        assert_eq!(image.cells, (2, 1));
+        assert_eq!(image.target.size, (5, 10));
+        assert_eq!(screen.textures.len(), 1);
+        assert!(screen.spans().all(|span| !span.text.contains('\u{10eeee}')));
+    }
+
+    #[test]
+    fn cropped_images_scroll_with_their_anchor_and_keep_their_layer() {
+        let mut terminal = Emulator::try_new().unwrap();
+        terminal
+            .resize(GridSize {
+                columns: 20,
+                rows: 4,
+            })
+            .unwrap();
+
+        terminal
+            .feed(b"\x1b[2;1H\x1b_Ga=T,f=24,s=2,v=1,i=1,x=1,w=1,h=1,c=2,r=1,z=-2;/wAAAP8A\x1b\\");
+        let screen = Screen::new(terminal.screen().unwrap(), &mut terminal, None);
+        let image = &screen.images[0];
+        assert_eq!(image.layer, ImageLayer::BelowText);
+
+        let texture = &screen.textures[&image.key];
+        let metrics = FontSize::from_points(14).metrics("Fira Mono");
+        let (crop, full) = image_bounds(image, texture, screen.cell_pixels, &metrics).unwrap();
+        assert_eq!(crop.origin, point(px(0.), px(19.)));
+        assert_eq!(full.origin.x, px(-34.));
+        assert_eq!(full.size.width, px(68.));
+
+        terminal.feed(b"\x1b[4;1H\n");
+        assert_eq!(terminal.screen().unwrap().images[0].anchor.1, 0);
+        terminal.scroll(-1);
+        assert_eq!(terminal.screen().unwrap().images[0].anchor.1, 1);
+    }
+
+    #[test]
+    fn image_bounds_follow_cells_and_same_id_can_replace_pixels() {
+        let mut terminal = Emulator::try_new().unwrap();
+        terminal.feed(b"\x1b[2;3H\x1b_Ga=T,t=d,f=24,s=1,v=1,i=42,q=2,c=10,r=4;/4wA\x1b\\");
+        let first = Screen::new(terminal.screen().unwrap(), &mut terminal, None);
+        let image = &first.images[0];
+        let texture = &first.textures[&image.key];
+        assert_eq!(texture.as_bytes(0).unwrap(), [0, 140, 255, 255].repeat(9));
+
+        let metrics = FontSize::from_points(14).metrics("Fira Mono");
+        let (crop, full) = image_bounds(image, texture, first.cell_pixels, &metrics).unwrap();
+        assert_eq!(
+            crop,
+            Bounds::new(point(px(17.), px(19.)), size(px(85.), px(76.)))
+        );
+        assert_eq!(
+            full,
+            Bounds::new(point(px(-68.), px(-57.)), size(px(255.), px(228.)))
+        );
+
+        terminal.feed(b"more output");
+        let second = Screen::new(terminal.screen().unwrap(), &mut terminal, Some(&first));
+        assert_eq!(first.textures, second.textures);
+
+        terminal.feed(b"\x1b_Ga=T,t=d,f=24,s=1,v=1,i=42,q=2,c=10,r=4;AP8A\x1b\\");
+        let third = Screen::new(terminal.screen().unwrap(), &mut terminal, Some(&second));
+        let texture = &third.textures[&third.images[0].key];
+        assert_eq!(texture.as_bytes(0).unwrap(), [0, 255, 0, 255].repeat(9));
+    }
+}
