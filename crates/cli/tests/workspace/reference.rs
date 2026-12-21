@@ -353,3 +353,276 @@ fn relative_focus_at_pane_and_window_edges() {
     pair.host.stop();
     pair.reference.stop();
 }
+
+#[test]
+#[ignore = "set KADE_REFERENCE_CLI to an installed Rex helper"]
+fn move_a_live_block_to_each_side_of_an_anchor() {
+    use kade_protocol::api::window::{SplitAxis, SplitRatio};
+
+    let mut pair = Pair::new();
+    let source = pair.open();
+    let moving = pair.split(&source);
+    let block = moving.to_string();
+    let target = pair.open();
+    let mut from = source.id.to_string();
+
+    for (to, direction, reference, percent) in [
+        (&source, "left", "left", Some("30")),
+        (&source, "up", "above", Some("27")),
+        (&target, "down", "below", Some("60")),
+        (&target, "right", "right", Some("40")),
+        (&target, "left", "left", None),
+        (&source, "up", "above", Some("90")),
+        (&source, "down", "below", Some("1")),
+        (&source, "down", "below", Some("99")),
+    ] {
+        let anchor = to.layout.blocks[0];
+        let id = to.id.to_string();
+        let other = anchor.to_string();
+        let mut kade = vec![
+            "block", "move", &block, &from, &id, direction, "--anchor", &other,
+        ];
+        let mut rex = vec![
+            "move",
+            "-s",
+            "work",
+            &pair.blocks[&moving],
+            reference,
+            &pair.blocks[&anchor],
+        ];
+        if let Some(percent) = percent {
+            kade.extend(["--percent", percent]);
+            rex.extend(["--ratio", percent]);
+        }
+        let moved: PlacementReceipt = pair.host.json(&kade);
+        pair.reference.run(&rex);
+        pair.check(direction);
+
+        let view = pair.reference.view();
+        let window = view["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|window| window["window_id"] == pair.windows[&to.id])
+            .unwrap();
+        let split = &window["layers"][0]["layout"]["split"];
+        let TiledLayout::Split { axis, ratio, .. } = moved.destination.layout.tree else {
+            panic!("Expected a split for {direction}");
+        };
+        let axis = match axis {
+            SplitAxis::Horizontal => "horizontal",
+            SplitAxis::Vertical => "vertical",
+        };
+        assert_eq!(split["direction"], axis);
+        assert_eq!(
+            SplitRatio::try_from(split["ratio"].as_f64().unwrap()),
+            Ok(ratio)
+        );
+        from = id;
+    }
+
+    pair.host.stop();
+    pair.reference.stop();
+}
+
+#[track_caller]
+fn compare_dividers(tree: &TiledLayout, reference: &serde_json::Value) {
+    use kade_protocol::api::window::{SplitAxis, SplitRatio};
+
+    let TiledLayout::Split {
+        axis,
+        ratio,
+        first,
+        second,
+        ..
+    } = tree
+    else {
+        assert!(reference["block_id"].is_string(), "{reference}");
+        return;
+    };
+    let split = &reference["split"];
+    assert_eq!(
+        split["direction"],
+        match axis {
+            SplitAxis::Horizontal => "horizontal",
+            SplitAxis::Vertical => "vertical",
+        }
+    );
+    assert_eq!(
+        SplitRatio::try_from(split["ratio"].as_f64().unwrap()),
+        Ok(*ratio)
+    );
+    compare_dividers(first, &split["before"]);
+    compare_dividers(second, &split["after"]);
+}
+
+#[test]
+#[ignore = "set KADE_REFERENCE_CLI to an installed Rex helper"]
+fn explicit_percentages_keep_the_outer_divider() {
+    let mut pair = Pair::new();
+    for percent in ["49", "50", "51"] {
+        let tab = pair.open();
+        let block = pair.split(&tab);
+        let result: WindowView = pair.host.json(&[
+            "window",
+            "split",
+            &tab.id.to_string(),
+            &block.to_string(),
+            "right",
+            "--percent",
+            percent,
+        ]);
+        let reference =
+            pair.reference
+                .shell(&["split", "-b", &pair.blocks[&block], "--ratio", percent]);
+        pair.blocks
+            .insert(result.layout.blocks[2], rex::id(&reference["block_ids"][0]));
+        pair.check(percent);
+        let view = pair.reference.view();
+        let latest = view["windows"].as_array().unwrap().last().unwrap();
+        compare_dividers(&result.layout.tree, &latest["layers"][0]["layout"]);
+    }
+    pair.host.stop();
+    pair.reference.stop();
+}
+
+#[test]
+#[ignore = "set KADE_REFERENCE_CLI to an installed Rex helper"]
+fn a_new_column_beside_a_stack_preserves_its_divider() {
+    let mut pair = Pair::new();
+    let tab = pair.open();
+    let window = tab.id.to_string();
+    let first = tab.layout.blocks[0];
+    let anchor = first.to_string();
+    let stack: WindowView = pair.host.json(&[
+        "window",
+        "split",
+        &window,
+        &anchor,
+        "down",
+        "--percent",
+        "70",
+    ]);
+    let second = stack.layout.blocks[1];
+    let lower = pair.reference.shell(&[
+        "split",
+        "-b",
+        &pair.blocks[&first],
+        "--split=below",
+        "--ratio",
+        "70",
+    ]);
+    pair.blocks.insert(second, rex::id(&lower["block_ids"][0]));
+    pair.check("stack");
+    let view = pair.reference.view();
+    let original = &view["windows"][0]["layers"][0]["layout"];
+    compare_dividers(&stack.layout.tree, original);
+    let updated: WindowView = pair.host.json(&[
+        "window",
+        "split",
+        &window,
+        &anchor,
+        "right",
+        "--group-with",
+        &second.to_string(),
+        "--percent",
+        "30",
+        "--focus=false",
+    ]);
+    let sibling = pair.reference.call("session.new_split", &json!({
+        "anchor_id": original["split"]["split_id"],
+        "direction": "horizontal",
+        "side": "after",
+        "ratio": 0.7,
+        "layout": {"block": {"flavor": "com.superlogical.terminal.shell", "options":{"command":["/bin/sh"],"shell":"none"}}}
+    }));
+    pair.blocks
+        .insert(updated.layout.blocks[2], rex::id(&sibling["block_ids"][0]));
+    pair.check("split beside group");
+    let view = pair.reference.view();
+    compare_dividers(
+        &updated.layout.tree,
+        &view["windows"][0]["layers"][0]["layout"],
+    );
+    pair.host.stop();
+    pair.reference.stop();
+}
+
+#[test]
+#[ignore = "set KADE_REFERENCE_CLI to an installed Rex helper"]
+fn a_layout_starts_beside_a_pane_or_group() {
+    let mut pair = Pair::new();
+    let window = pair.open();
+    let first = window.layout.blocks[0];
+    let second = pair.split(&window);
+    let pane = json!({"pane": {}});
+    let layout = json!({"split": {
+        "axis": "y", "ratio": 0.6, "first": pane,
+        "second": {"split": {"axis": "x", "ratio": 0.7, "first": pane, "second": pane}}
+    }})
+    .to_string();
+    let shell = json!({"block": {"flavor": "com.superlogical.terminal.shell",
+        "options": {"command": ["/bin/sh"], "shell": "none"}}});
+    let reference_layout = json!({"split": {
+        "direction": "vertical", "ratio": 0.6, "before": shell,
+        "after": {"split": {"direction": "horizontal", "ratio": 0.7, "before": shell, "after": shell}}
+    }});
+
+    for (direction, side, ratio, group) in
+        [("down", "after", 0.75, false), ("up", "before", 0.25, true)]
+    {
+        let before = pair.reference.view();
+        let anchor = if group {
+            rex::id(&before["windows"][0]["layers"][0]["layout"]["split"]["split_id"])
+        } else {
+            pair.blocks[&first].clone()
+        };
+        let old = pair.host.version();
+        let id = window.id.to_string();
+        let first_id = first.to_string();
+        let second_id = second.to_string();
+        let request_id = request_id().to_string();
+        let mut args = vec![
+            "window",
+            "split",
+            &id,
+            &first_id,
+            direction,
+            "--percent",
+            "25",
+            "--layout",
+            &layout,
+            "--request-id",
+            &request_id,
+        ];
+        if group {
+            args.extend(["--group-with", &second_id]);
+        }
+        let receipt: WindowBuildReceipt = pair.host.json(&args);
+        let reference_request = json!({
+            "anchor_id": anchor, "direction": "vertical", "side": side,
+            "ratio": ratio, "layout": reference_layout, "idempotency_key": request_id,
+        });
+        let reference = pair.reference.call("session.new_split", &reference_request);
+        assert_eq!(
+            pair.reference.call("session.new_split", &reference_request),
+            reference
+        );
+        let blocks = reference["block_ids"].as_array().unwrap();
+        assert_eq!(blocks.len(), receipt.window.terminals().count());
+        for (pane, block) in receipt.window.terminals().zip(blocks) {
+            pair.blocks.insert(pane.process.block, rex::id(block));
+        }
+        pair.check(direction);
+        let (_, windows) = observe(&pair.host.socket)();
+        compare_dividers(
+            &windows[0].layout.tree,
+            &pair.reference.view()["windows"][0]["layers"][0]["layout"],
+        );
+        assert_eq!(pair.host.json::<WindowBuildReceipt>(&args), receipt);
+        assert_eq!(receipt.version.revision, old.revision + 1);
+        assert_eq!(pair.host.version(), receipt.version);
+    }
+    pair.host.stop();
+    pair.reference.stop();
+}
