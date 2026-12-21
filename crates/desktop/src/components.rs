@@ -1,5 +1,9 @@
 //! GPUI components for terminal panes and workspace controls.
 
+mod icons;
+
+pub use self::icons::Icons;
+
 /// Embedded terminal font, also used to render file previews.
 pub(crate) const FIRA_MONO: &[u8] = include_bytes!("../assets/FiraMono-Medium.ttf");
 /// Fallback face for symbols absent from the terminal font.
