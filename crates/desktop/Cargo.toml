@@ -1,0 +1,128 @@
+[package]
+name = "kade-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+scene = ["kade-client/simulation"]
+frame-trace = [
+    "gpui/profiler",
+    "gpui_platform_linux/presentation-trace",
+    "dep:gpui_platform_macos",
+    "dep:nix",
+]
+
+# Keep GPUI's deterministic dispatcher out of the release binary and benchmarks.
+visual-tests = ["scene", "gpui/test-support", "gpui_platform/test-support"]
+
+[dependencies]
+kade-release.workspace = true
+nix = { workspace = true, features = ["time"], optional = true }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt"] }
+kade-client.workspace = true
+kade-config = { workspace = true, features = ["lua"] }
+qrcode.workspace = true
+kade-preview.workspace = true
+kade-protocol.workspace = true
+kade-paths.workspace = true
+kade-terminal.workspace = true
+anyhow.workspace = true
+serde = { workspace = true, features = ["derive", "rc"] }
+serde_json.workspace = true
+tempfile.workspace = true
+gpui.workspace = true
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "wayland"] }
+image = { workspace = true, features = [
+    "gif",
+    "jpeg",
+    "png",
+    "webp",
+] }
+async-channel.workspace = true
+notify = "8.2.2"
+plist = { version = "=1.10.5", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+unicode-segmentation = "1.13"
+url = "2"
+uuid = { workspace = true, features = ["serde", "v4"] }
+quircs = "0.10.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+global-hotkey = "0.11"
+objc2.workspace = true
+objc2-foundation = { workspace = true, features = [
+    "NSArray",
+    "NSBundle",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSScriptCommand",
+    "NSScriptCommandDescription",
+    "NSSet",
+    "NSString",
+    "NSUserActivity",
+    "NSURL",
+] }
+gpui_platform_macos = { version = "=0.3.0", default-features = false, optional = true, features = [
+    "presentation-trace",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSAccessibility",
+    "NSApplication",
+    "NSButton",
+    "NSControl",
+    "NSDockTile",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSEvent",
+    "NSFilePromiseProvider",
+    "NSHapticFeedback",
+    "NSImage",
+    "NSMenu",
+    "NSMenuItem",
+    "NSPasteboard",
+    "NSPasteboardItem",
+    "NSResponder",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSUserActivity",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+    "block2",
+    "objc2-quartz-core",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "CALayer",
+    "CAMetalLayer",
+] }
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform_linux = { version = "=0.3.0", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "NSGraphicsContext",
+    "NSRunningApplication",
+    "NSWindow",
+    "libc",
+] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+kade-transport = { workspace = true, features = ["iroh"] }
+nix = { workspace = true, features = ["net", "poll", "signal", "term", "time"] }
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[dev-dependencies]
+data-encoding.workspace = true
+ed25519-dalek = "3"

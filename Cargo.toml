@@ -3,6 +3,7 @@ members = [
     "crates/cli",
     "crates/client",
     "crates/config",
+    "crates/desktop",
     "crates/paths",
     "crates/preview",
     "crates/protocol",
@@ -119,3 +120,9 @@ uuid = "1"
 [profile.dev]
 debug = 0
 incremental = false
+
+[patch.crates-io]
+gpui = { path = ".gpui/gpui" }
+gpui_platform_apple = { path = ".gpui/gpui_platform_apple" }
+gpui_platform_linux = { path = ".gpui/gpui_platform_linux" }
+gpui_platform_macos = { path = ".gpui/gpui_platform_macos" }
