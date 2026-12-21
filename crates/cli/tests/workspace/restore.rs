@@ -1,3 +1,5 @@
+mod commands;
+
 use crate::fixture::{self, Host};
 use crate::tabs::adopt_main;
 use kade_client::api::request_id;
@@ -705,4 +707,160 @@ fn oversized_saved_history_cannot_block_startup() {
             .contains("live-shell")
             .then_some(())
     });
+}
+
+#[test]
+fn initial_session_groups_main_only_on_first_start() {
+    for fresh in [true, false] {
+        let root = fixture::private_runtime();
+        let socket = root.path().join("tty.sock");
+        if !fresh {
+            fixture::spawn_host(root.path(), true).0.stop();
+        }
+
+        let start = || {
+            let mut host = fixture::Process(
+                fixture::cli(&socket)
+                    .env_remove("KADE_RESUME")
+                    .env("SHELL", "/bin/sh")
+                    .arg("host")
+                    .spawn()
+                    .unwrap(),
+            );
+            fixture::wait_for("initial workspace", || {
+                assert!(host.0.try_wait().unwrap().is_none());
+                UnixStream::connect(&socket).ok()
+            });
+            host
+        };
+        let mut host = start();
+        let sessions = fixture::run(&socket, &["session", "list"]);
+        let tabs = fixture::run(&socket, &["window", "list"]);
+        if fresh {
+            let session: Value = serde_json::from_str(&sessions).unwrap();
+            let tab: Value = serde_json::from_str(&tabs).unwrap();
+            assert!(session["name"].as_str().is_some_and(|s| !s.is_empty()));
+            assert_eq!(tab["session"], session["id"]);
+            assert_eq!(
+                tab["layout"]["blocks"],
+                json!([fixture::observe(&socket)().0.process("main").unwrap().block])
+            );
+            assert_eq!(tab["layout"]["automatic_name"], true);
+        } else {
+            assert!(sessions.is_empty() && tabs.is_empty());
+        }
+        host.stop();
+
+        let mut restarted = start();
+        assert_eq!(fixture::run(&socket, &["session", "list"]), sessions);
+        assert_eq!(fixture::run(&socket, &["window", "list"]), tabs);
+        restarted.stop();
+    }
+}
+
+#[test]
+fn process_exit_during_shutdown_keeps_the_final_saved_layout() {
+    use rusqlite::Connection;
+
+    let host = Host::persistent();
+    let id = "12345678123456781234567812345678".parse().unwrap();
+    let tab = host.tab(&fixture::new_tab(id));
+    let (catalog, windows) = fixture::observe(&host.socket)();
+    let database = Connection::open(host.path("kade/resume.sqlite3")).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE saved_layouts (shells INTEGER, windows INTEGER);
+             CREATE TRIGGER record_layout AFTER UPDATE ON workspaces BEGIN
+                INSERT INTO saved_layouts VALUES (
+                    json_array_length(NEW.snapshot, '$.shells'),
+                    json_array_length(NEW.snapshot, '$.windows')
+                );
+             END;",
+        )
+        .unwrap();
+
+    let host = host.restart();
+    let history: Vec<(i64, i64)> = database
+        .prepare("SELECT shells, windows FROM saved_layouts")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert!(history.len() >= 2, "Expected shutdown and startup saves");
+    let expected = (
+        i64::try_from(catalog.terminals.len()).unwrap(),
+        i64::try_from(windows.len()).unwrap(),
+    );
+    assert!(
+        history.iter().all(|&saved| saved == expected),
+        "{history:?}"
+    );
+    let (_, restored) = fixture::observe(&host.socket)();
+    assert!(restored.contains(&tab));
+}
+
+#[test]
+fn explicit_split_percent_limits_survive_restart() {
+    let host = Host::persistent();
+    let original: WindowView = host.json(&["window", "new"]);
+    let tab = original.id.to_string();
+    let anchor = original.layout.blocks[0].to_string();
+    let outer: WindowView =
+        host.json(&["window", "split", &tab, &anchor, "right", "--percent", "1"]);
+    let right = outer.layout.blocks[1].to_string();
+    assert_eq!(serde_json::to_value(&outer.layout.tree).unwrap()["r"], 0.99);
+
+    let nested: WindowView =
+        host.json(&["window", "split", &tab, &anchor, "up", "--percent", "99"]);
+    let moving = nested.layout.blocks[2].to_string();
+    assert_eq!(
+        serde_json::to_value(&nested.layout.tree).unwrap()["a"]["r"],
+        0.99
+    );
+
+    host.run(&["block", "focus", &anchor, &tab, "--zoom"]);
+    for (percent, first_share) in [("1", 0.99), ("99", 0.01)] {
+        let moved: PlacementReceipt = host.json(&[
+            "block",
+            "move",
+            &moving,
+            &tab,
+            &tab,
+            "down",
+            "--anchor",
+            &anchor,
+            "--percent",
+            percent,
+        ]);
+        let tree = serde_json::to_value(&moved.destination.layout.tree).unwrap();
+        assert_eq!(tree["r"], 0.99);
+        assert_eq!(tree["a"]["r"], first_share);
+        assert_eq!(tree["a"]["a"]["i"], 0);
+        assert_eq!(tree["a"]["b"]["i"], 2);
+        assert_eq!(
+            moved.destination.focus.focused_block_id,
+            original.layout.blocks[0]
+        );
+        assert_eq!(
+            moved.destination.focus.zoomed_block_id,
+            Some(original.layout.blocks[0])
+        );
+    }
+
+    for (percent, first_share) in [("1", 0.01), ("99", 0.99)] {
+        host.run(&["window", "resize-divider", &tab, &anchor, &right, percent]);
+        let current = fixture::catalog_tab(&host.socket, original.id).unwrap();
+        assert_eq!(
+            serde_json::to_value(&current.layout.tree).unwrap()["r"],
+            first_share
+        );
+    }
+    let saved = fixture::catalog_tab(&host.socket, original.id).unwrap();
+    let host = host.restart();
+    let restored = fixture::catalog_tab(&host.socket, original.id).unwrap();
+    assert_eq!(restored.layout, saved.layout);
+    let tree = serde_json::to_value(&restored.layout.tree).unwrap();
+    assert_eq!(tree["r"], 0.99);
+    assert_eq!(tree["a"]["r"], 0.01);
 }
