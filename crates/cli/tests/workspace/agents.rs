@@ -298,3 +298,136 @@ fn agent_restore_runs_startup_files_and_returns_to_the_project() {
         host.stop();
     }
 }
+
+#[test]
+fn a_refused_launch_clears_the_same_process_and_returns_to_the_project() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let project = root.join("work tree");
+    let bin = root.join("bin");
+    let socket = root.join("tty.sock");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&project).unwrap();
+    unix::symlink(HOST, bin.join("kade")).unwrap();
+    let (invocation, _) = install_agent(root, &project, "claude", &root.join("private.jsonl"));
+    let search = fixture::search_path(&[&bin]);
+    let start =
+        || fixture::spawn_host_with_path(root, &socket, Path::new("/bin/sh"), true, Some(&search));
+
+    let mut host = start();
+    fixture::run(
+        &socket,
+        &[
+            "send",
+            "--submit",
+            "main",
+            &format!(r#"cd 'work tree' && export PATH="$HOME/bin:$PATH" && {invocation}"#),
+        ],
+    );
+    wait_for_hint(root);
+    let done = root.join("hook-done");
+    fixture::wait_for("the first hook to finish", || done.exists().then_some(()));
+    fs::remove_file(&done).unwrap();
+    fixture::run(&socket, &["send", "--submit", "main", "restrict"]);
+    fixture::wait_for("the unsupported hook to finish", || {
+        done.exists().then_some(())
+    });
+    let db = Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    fixture::wait_for("the previous hint to be removed", || {
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM workspace_hints", [], |row| row.get(0))
+            .unwrap();
+        (count == 0).then_some(())
+    });
+    host.stop();
+
+    fs::write(root.join("restart"), []).unwrap();
+    let _host = start();
+    expect_project(root, &socket, &project);
+    assert!(!root.join("resumed").exists());
+}
+
+#[test]
+fn legacy_and_invalid_hook_records_return_to_the_shell() {
+    for (agent, edit) in [
+        ("claude", "json_remove(command, '$.agent')"),
+        ("codex", "json_remove(command, '$.agent')"),
+        ("codex", "json_insert(command, '$.arguments[#]', '--yolo')"),
+    ] {
+        let runtime = fixture::private_runtime();
+        let root = runtime.path();
+        let project = root.join("work tree");
+        let bin = root.join("bin");
+        let socket = root.join("tty.sock");
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir(&project).unwrap();
+        unix::symlink(HOST, bin.join("kade")).unwrap();
+        let (invocation, _) = install_agent(root, &project, agent, &root.join("private.jsonl"));
+        let search = fixture::search_path(&[&bin]);
+        let start = || {
+            fixture::spawn_host_with_path(root, &socket, Path::new("/bin/sh"), true, Some(&search))
+        };
+
+        let mut host = start();
+        fixture::run(
+            &socket,
+            &[
+                "send",
+                "--submit",
+                "main",
+                &format!(r#"cd 'work tree' && export PATH="$HOME/bin:$PATH" && {invocation}"#),
+            ],
+        );
+        wait_for_hint(root);
+        host.stop();
+        let db = Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+        assert_eq!(
+            db.execute(&format!("UPDATE workspace_hints SET command = {edit}"), [])
+                .unwrap(),
+            1,
+        );
+
+        fs::write(root.join("restart"), []).unwrap();
+        let _host = start();
+        expect_project(root, &socket, &project);
+        assert!(!root.join("resumed").exists(), "{agent}: {edit}");
+    }
+}
+
+#[test]
+fn an_agent_update_opens_a_shell_and_logs_the_reason_without_the_path() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let socket = root.join("tty.sock");
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    unix::symlink(HOST, bin.join("kade")).unwrap();
+    let (invocation, _) = install_agent(root, root, "claude", &root.join("private.jsonl"));
+    let search = fixture::search_path(&[&bin]);
+    let mut first =
+        fixture::spawn_host_with_path(root, &socket, Path::new("/bin/sh"), true, Some(&search));
+    fixture::run(&socket, &["send", "--submit", "main", invocation]);
+    wait_for_hint(root);
+    first.stop();
+
+    let program = bin.join("claude");
+    fs::rename(&program, bin.join("previous")).unwrap();
+    fixture::write_executable(&program, "#!/bin/sh\ntouch \"$HOME/started\"\n");
+    let log = root.join("host.log");
+    let _host = fixture::ready_host(
+        fixture::host_command(root, Path::new("/bin/sh"), true)
+            .env("PATH", search)
+            .env("RUST_LOG", "warn")
+            .stderr(fs::File::create(&log).unwrap()),
+        &socket,
+    );
+    expect_project(root, &socket, root);
+    assert!(!root.join("started").exists());
+    let output = fs::read_to_string(log).unwrap();
+    let warning = output
+        .lines()
+        .find(|line| line.contains("ExecutableChanged"))
+        .expect("the host should explain the skipped restart");
+    assert!(!warning.contains(root.to_str().unwrap()));
+    assert!(!warning.contains(SESSION));
+}
