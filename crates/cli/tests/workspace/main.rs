@@ -3,6 +3,7 @@
 #![cfg(test)]
 
 mod activity;
+mod agents;
 mod api_errors;
 mod automation;
 mod blocks;

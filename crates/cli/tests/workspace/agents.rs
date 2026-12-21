@@ -1,0 +1,300 @@
+//! Exercise the installed hook protocol and observe what the restarted process receives.
+
+use crate::fixture::{self, HOST};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use rusqlite::Connection;
+use serde_json::json;
+use std::os::unix::fs as unix;
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+const SESSION: &str = "b36ef561-ac47-4be2-867a-c7086df02dcb";
+
+fn write_event(root: &Path, event: &str, transcript: &Path, project: &Path) {
+    fs::write(transcript, "conversation\n").unwrap();
+    let event = json!({
+        "hook_event_name": event,
+        "session_id": SESSION,
+        "transcript_path": transcript,
+        "cwd": project,
+    });
+    fs::write(root.join("hook.json"), event.to_string()).unwrap();
+}
+
+// macOS has no setsid command.
+const DETACH: &str = "perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV or die' --";
+
+fn executable(name: &str) -> PathBuf {
+    let path = env::var_os("PATH").unwrap();
+    env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("Missing {name}"))
+}
+
+fn wait_for_hint(root: &Path) -> String {
+    let db = Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    fixture::wait_for("a signed program restart hint", || {
+        db.query_row("SELECT command FROM workspace_hints", [], |row| row.get(0))
+            .ok()
+    })
+}
+
+fn expect_project(root: &Path, socket: &Path, project: &Path) {
+    fixture::run(
+        socket,
+        &["send", "--submit", "main", r#"pwd > "$HOME/after""#],
+    );
+
+    let cwd = fixture::wait_for("shell input after agent exit", || {
+        fs::read_to_string(root.join("after"))
+            .ok()
+            .filter(|text| text.ends_with('\n'))
+    });
+    assert_eq!(Path::new(cwd.trim_end_matches('\n')), project);
+}
+
+fn install_agent<'a>(
+    root: &Path,
+    project: &Path,
+    agent: &str,
+    transcript: &'a Path,
+) -> (&'static str, Vec<&'a str>) {
+    let event = if agent == "codex" {
+        "Stop"
+    } else {
+        "SessionStart"
+    };
+    write_event(root, event, transcript, project);
+
+    let (invocation, report, expected) = if agent == "claude" {
+        (
+            "claude --model=sonnet --continue --permission-mode plan --verbose 'fix the bug' --add-dir ../api ../web",
+            format!(r#"{DETACH} "$HOME/bin/kade" skill hook claude < "$HOME/hook.json""#),
+            vec![
+                "--resume",
+                SESSION,
+                "--model",
+                "sonnet",
+                "--permission-mode",
+                "plan",
+            ],
+        )
+    } else if agent == "codex" {
+        (
+            "codex -a untrusted -s read-only -m gpt-5 'fix the bug'",
+            format!(r#"{DETACH} "$HOME/bin/kade" skill hook codex < "$HOME/hook.json""#),
+            vec![
+                "resume",
+                SESSION,
+                "--sandbox",
+                "read-only",
+                "--ask-for-approval",
+                "untrusted",
+            ],
+        )
+    } else {
+        fs::write(root.join("file"), transcript.as_os_str().as_encoded_bytes()).unwrap();
+        (
+            "pi",
+            r#""$HOME/bin/kade" skill hook pi "$$" "$PWD" "$(cat "$HOME/file")""#.to_owned(),
+            vec!["--session", transcript.to_str().unwrap()],
+        )
+    };
+
+    let program = root.join("bin").join(agent);
+    fixture::write_executable(
+        &program,
+        &format!(
+            r#"#!/bin/sh
+{report}
+touch "$HOME/hook-done"
+if [ -f "$HOME/restart" ]; then
+    printf '%s\n' "$PWD" "$KADE_INIT" "${{MANUAL-unset}}" "$@" > "$HOME/resumed.part"
+    mv "$HOME/resumed.part" "$HOME/resumed"
+fi
+read -r line
+if [ "$line" = restrict ]; then
+    exec "$0" --settings '{{"permissions":{{"deny":["Edit"]}}}}'
+fi
+"#,
+        ),
+    );
+
+    (invocation, expected)
+}
+
+fn restart_shell(root: &Path) -> PathBuf {
+    let shell = root.join("bin/bash");
+    unix::symlink(executable("bash"), &shell).unwrap();
+    fs::write(root.join(".bash_profile"), ". \"$HOME/.bashrc\"\n").unwrap();
+    fs::write(
+        root.join(".bashrc"),
+        r#"export KADE_INIT=ready
+printf 1 >> "$HOME/setup-count"
+PS1='shell-ready> '
+set -- startup arguments
+"#,
+    )
+    .unwrap();
+    shell
+}
+
+fn wait_for_prompt(socket: &Path) {
+    fixture::wait_for("the interactive prompt", || {
+        fixture::run(socket, &["capture", "main", "--screen"])
+            .contains("shell-ready>")
+            .then_some(())
+    });
+}
+
+#[test]
+fn native_codex_returns_to_the_project_without_a_transcript_path() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let bin = root.join("bin");
+    let project = root.join("work tree");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&project).unwrap();
+    let socket = root.join("tty.sock");
+    let search = fixture::search_path(&[&bin]);
+    let start =
+        |shell: &Path| fixture::spawn_host_with_path(root, &socket, shell, true, Some(&search));
+    let encoded = ["codex", "resume", SESSION, "--no-daemon"]
+        .map(|arg| STANDARD.encode(arg))
+        .join(",");
+    let cwd = STANDARD.encode(project.as_os_str().as_encoded_bytes());
+    fixture::write_executable(
+        &bin.join("codex"),
+        &format!(
+            r#"#!/bin/sh
+if [ "$#" -eq 0 ]; then
+    body="pid=$$:time=$(date +%s):argv={encoded}:cwd={cwd}"
+    mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | sha256sum)
+    printf '\033]7577;%s:mac=%s\007' "$body" "${{mac%% *}}"
+else
+    printf '%s\n' "$PWD" "$@" > "$HOME/resumed.part"
+    mv "$HOME/resumed.part" "$HOME/resumed"
+fi
+read -r line
+"#,
+        ),
+    );
+
+    let mut host = start(Path::new("/bin/sh"));
+    fixture::run(
+        &socket,
+        &["send", "--submit", "main", "cd 'work tree' && codex"],
+    );
+    wait_for_hint(root);
+    host.stop();
+
+    let mut host = start(&restart_shell(root));
+    let received = fixture::wait_for("native Codex arguments", || {
+        fs::read_to_string(root.join("resumed")).ok()
+    });
+    assert_eq!(
+        received.lines().collect::<Vec<_>>(),
+        [project.to_str().unwrap(), "resume", SESSION, "--no-daemon"]
+    );
+    fixture::run(&socket, &["send", "--submit", "main", "/quit"]);
+    wait_for_prompt(&socket);
+    expect_project(root, &socket, &project);
+    host.stop();
+}
+
+#[test]
+fn agent_restore_runs_startup_files_and_returns_to_the_project() {
+    for (agent, replace_file) in [
+        ("claude", false),
+        ("codex", false),
+        ("codex", true),
+        ("pi", false),
+        ("pi", true),
+    ] {
+        let runtime = fixture::private_runtime();
+        let root = runtime.path();
+        let project = root.join("work tree");
+        let socket = root.join("tty.sock");
+        let bin = root.join("bin");
+        fs::create_dir(&bin).unwrap();
+        fs::create_dir(&project).unwrap();
+        unix::symlink(HOST, bin.join("kade")).unwrap();
+
+        let transcript = root.join("conversation '$(touch injected)' $HOME.jsonl");
+        let (invocation, expected) = install_agent(root, &project, agent, &transcript);
+        let search = fixture::search_path(&[&bin]);
+        let start =
+            |shell: &Path| fixture::spawn_host_with_path(root, &socket, shell, true, Some(&search));
+
+        let mut host = start(Path::new("/bin/sh"));
+        fixture::run(
+            &socket,
+            &[
+                "send",
+                "--submit",
+                "main",
+                &format!(
+                    r#"cd 'work tree' && export PATH="$HOME/bin:$PATH" MANUAL=temporary && {invocation}"#
+                ),
+            ],
+        );
+
+        let hint = wait_for_hint(root);
+        let saved: serde_json::Value = serde_json::from_str(&hint).unwrap();
+        assert_eq!(saved["arguments"], json!(expected), "{agent}");
+        if agent != "pi" {
+            assert_eq!(saved["agent"], agent);
+        }
+        assert!(!hint.contains("fix the bug"));
+        assert!(!hint.contains("../api"));
+        assert!(!hint.contains("temporary"));
+        host.stop();
+
+        fs::write(root.join("restart"), []).unwrap();
+        let shell = restart_shell(root);
+        if replace_file {
+            fs::rename(&transcript, root.join("original")).unwrap();
+            fs::write(&transcript, "different conversation\n").unwrap();
+        }
+
+        let mut host = start(&shell);
+        let marker = root.join("resumed");
+        let restarts = if !replace_file && agent != "pi" { 2 } else { 1 };
+        if !replace_file {
+            let mut args = vec![project.to_str().unwrap(), "ready", "unset"];
+            args.extend(expected.iter().copied());
+            for turn in 1..=restarts {
+                let received = fixture::wait_for(&format!("{agent} arguments"), || {
+                    fs::read_to_string(&marker).ok()
+                });
+                assert_eq!(received.lines().collect::<Vec<_>>(), args);
+                let hint = wait_for_hint(root);
+                let saved: serde_json::Value = serde_json::from_str(&hint).unwrap();
+                assert_eq!(saved["arguments"], json!(expected), "{agent}");
+                assert_eq!(
+                    fs::read_to_string(root.join("setup-count")).unwrap(),
+                    "1".repeat(turn)
+                );
+                if turn < restarts {
+                    host.stop();
+                    fs::remove_file(&marker).unwrap();
+                    host = start(&shell);
+                }
+            }
+            fixture::run(&socket, &["send", "--submit", "main", "/quit"]);
+        }
+
+        wait_for_prompt(&socket);
+        expect_project(root, &socket, &project);
+        assert_eq!(marker.exists(), !replace_file);
+        assert_eq!(
+            fs::read_to_string(root.join("setup-count")).unwrap(),
+            "1".repeat(restarts)
+        );
+        assert!(!project.join("injected").exists());
+
+        host.stop();
+    }
+}
