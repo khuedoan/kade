@@ -228,3 +228,229 @@ fn named_host_sessions_keep_tab_membership_after_restart() {
     assert_eq!(host.run(&["session", "list"]), "");
     host.stop();
 }
+
+#[test]
+fn restart_preserves_only_sessions_left_open_or_restored() {
+    let host = Host::persistent();
+    let mut tabs = Vec::new();
+    for name in ["Closed", "Restored"] {
+        host.run(&["session", "new", name]);
+        let tab: Value = host.json(&["window", "new", "--session", name]);
+        tabs.push(tab);
+        host.run(&["session", "close", name]);
+    }
+
+    host.run(&["session", "undo", "Restored"]);
+    let host = host.restart();
+
+    let session: Value = host.json(&["session", "list"]);
+    assert_eq!(session["name"], "Restored");
+    let tab: Value = host.json(&["window", "list"]);
+    assert_eq!(tab, tabs[1]);
+
+    let (catalog, _) = fixture::observe(&host.socket)();
+    let block =
+        |index: usize| serde_json::from_value(tabs[index]["layout"]["blocks"][0].clone()).unwrap();
+    assert!(catalog.terminal(block(0)).is_none());
+    assert!(catalog.terminal(block(1)).is_some());
+}
+
+#[test]
+fn lower_host_limits_preserve_saved_work() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+
+    for name in ["First", "Second"] {
+        fixture::run(&socket, &["session", "new", name]);
+        fixture::run(&socket, &["window", "new", "--session", name]);
+    }
+
+    let sessions = fixture::run(&socket, &["session", "list"]);
+    let tabs = fixture::run(&socket, &["window", "list"]);
+    let terminal_ids = |socket: &Path| {
+        fixture::run(socket, &["terminals"])
+            .lines()
+            .filter_map(|row| row.split_whitespace().next().map(str::to_owned))
+            .collect::<BTreeSet<_>>()
+    };
+    let terminals = terminal_ids(&socket);
+    host.stop();
+
+    let config = runtime.path().join("config/kade");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.lua"),
+        "return { workspace = { max_sessions = 1, max_tabs = 1, max_terminals = 1 } }",
+    )
+    .unwrap();
+
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    assert_eq!(fixture::run(&socket, &["session", "list"]), sessions);
+    assert_eq!(fixture::run(&socket, &["window", "list"]), tabs);
+    assert_eq!(terminal_ids(&socket), terminals);
+
+    fixture::run(&socket, &["session", "close", "Second"]);
+    fixture::run(&socket, &["session", "undo", "Second"]);
+    assert_eq!(fixture::run(&socket, &["window", "list"]), tabs);
+    host.stop();
+}
+
+#[test]
+fn session_order_and_duplicate_tab_labels_survive_restart() {
+    let host = Host::persistent();
+    host.run(&["session", "new", "Alpha"]);
+    host.run(&["session", "new", "Beta"]);
+    let alpha: Value = host.json(&["window", "new", "--session", "Alpha"]);
+    let beta: Value = host.json(&["window", "new", "--session", "Beta"]);
+
+    for entry in [&alpha, &beta] {
+        assert_eq!(entry["layout"]["name"], "Tab 2");
+        host.run(&["window", "rename", entry["id"].as_str().unwrap(), "Build"]);
+    }
+
+    host.run(&["session", "order", "Beta", "--before", "Alpha"]);
+    let host = host.restart();
+
+    let sessions = host.run(&["session", "list"]);
+    let names: Vec<_> = sessions
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["name"].clone())
+        .collect();
+    assert_eq!(names, [json!("Beta"), json!("Alpha")]);
+
+    for (session, entry) in [("Alpha", alpha), ("Beta", beta)] {
+        let restored: Value = host.json(&["window", "list", "--session", session]);
+        assert_eq!(restored["id"], entry["id"]);
+        assert_eq!(restored["layout"]["blocks"], entry["layout"]["blocks"]);
+        assert_eq!(restored["layout"]["name"], "Build");
+
+        let id = restored["id"].as_str().unwrap();
+        host.run(&["window", "close", id]);
+        let reopened: Value = host.json(&["window", "undo", id]);
+        assert_eq!(reopened["windows"], json!([restored]));
+    }
+
+    host.stop();
+}
+
+#[test]
+fn a_saved_split_follows_block_ids_when_terminal_names_trade_places() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    let id = "a".repeat(32).parse().unwrap();
+    let edit = |command| {
+        fixture::workspace_request(&socket, &command)
+            .unwrap()
+            .unwrap()
+    };
+    edit(adopt_main(fixture::process(&socket, "main"), id));
+    let original = edit(fixture::split(
+        id,
+        "tests",
+        fixture::process(&socket, "main"),
+        SplitAxis::Vertical,
+    ));
+    let (before, _) = fixture::observe(&socket)();
+    let first = before.process("main").unwrap();
+    let second = before.process("tests").unwrap();
+    host.stop();
+
+    let db = rusqlite::Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE workspaces SET snapshot = json_set(snapshot,
+            '$.shells[0].name', 'tests', '$.shells[1].name', 'main')",
+        [],
+    )
+    .unwrap();
+
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    let (after, tabs) = fixture::observe(&socket)();
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0].id, id);
+    assert_eq!(tabs[0].layout.tree, original.layout.tree);
+    assert_eq!(tabs[0].layout.blocks, [first.block, second.block]);
+    for (name, prior) in [("tests", first), ("main", second)] {
+        let process = after.process(name).unwrap();
+        assert_eq!(process.block, prior.block);
+        assert_ne!(process, prior);
+    }
+
+    let stale = fixture::split(id, "stale", first, SplitAxis::Vertical);
+    fixture::workspace_request(&socket, &stale).unwrap_err();
+    assert_eq!(fixture::observe(&socket)().0.version, after.version);
+    host.stop();
+}
+
+#[test]
+fn a_directory_change_survives_a_host_crash_without_a_layout_edit() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    let blocked = root.join("blocked");
+    let shells = [
+        ("project folder", root.join("project folder")),
+        ("more", root.join("more")),
+        ("before-rename", blocked.clone()),
+    ]
+    .map(|(name, saved)| {
+        let initial = root.join(name);
+        fs::create_dir(&initial).unwrap();
+        (fixture::detached_shell(&socket), initial, saved)
+    });
+
+    fixture::run(&socket, &["send", "--submit", "main", "exit"]);
+    fixture::wait_for("the main shell to exit", || {
+        let names = fixture::pane_names(&socket);
+        names
+            .iter()
+            .eq(shells.iter().map(|(name, _, _)| name))
+            .then_some(())
+    });
+
+    for (name, initial, saved) in &shells {
+        let command = if initial == saved {
+            format!("cd '{}'", initial.display())
+        } else {
+            format!(
+                "cd '{}' && chmod 000 . && mv '{}' '{}'",
+                initial.display(),
+                initial.display(),
+                saved.display()
+            )
+        };
+        fixture::run(&socket, &["send", "--submit", name, &command]);
+    }
+
+    let database = rusqlite::Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    fixture::wait_for("all directories to reach disk", || {
+        let json: String = database
+            .query_row("SELECT snapshot FROM workspaces", [], |row| row.get(0))
+            .unwrap();
+        let snapshot: Value = serde_json::from_str(&json).unwrap();
+        shells
+            .iter()
+            .enumerate()
+            .all(|(index, (name, _, path))| {
+                let saved = &snapshot["shells"][index];
+                saved["name"] == *name && saved["cwd"] == path.to_str().unwrap()
+            })
+            .then_some(())
+    });
+    host.crash();
+
+    let (_host, socket) = fixture::spawn_host(root, true);
+
+    for (name, _, saved) in &shells {
+        let output = root.join(format!("{name}-directory"));
+        let command = format!("pwd > '{}'", output.display());
+        fixture::run(&socket, &["send", "--submit", name, &command]);
+
+        let cwd = fixture::wait_for("the new shell to report its directory", || {
+            let cwd = fs::read_to_string(&output).ok()?;
+            cwd.ends_with('\n').then_some(cwd)
+        });
+        let expected = if *saved == blocked { root } else { saved };
+        assert_eq!(cwd.trim_end(), expected.to_str().unwrap(), "{name}");
+    }
+}
