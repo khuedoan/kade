@@ -431,3 +431,175 @@ fn an_agent_update_opens_a_shell_and_logs_the_reason_without_the_path() {
     assert!(!warning.contains(root.to_str().unwrap()));
     assert!(!warning.contains(SESSION));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_login_agents_resume_in_the_project_and_return_to_the_prompt() {
+    for program in ["claude", "codex"] {
+        for file in [".zshenv", ".zprofile", ".zshrc", ".zlogin"] {
+            mac_agent(
+                program,
+                "/bin/zsh",
+                &[".zshenv", ".zprofile", ".zshrc", ".zlogin"],
+                file,
+                if file == ".zshrc" {
+                    "user_prompt() { echo yes > \"$HOME/prompt\"; }\nprecmd_functions=(user_prompt)\n"
+                } else {
+                    ""
+                },
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_bash_restores_agents_with_the_interpreter_from_the_login_profile() {
+    for file in [".bash_profile", ".bash_login", ".profile"] {
+        let prompt = if file == ".bash_profile" {
+            "PROMPT_COMMAND='echo yes > \"$HOME/prompt\"'\n"
+        } else {
+            ""
+        };
+        mac_agent("codex", "/bin/bash", &[file], file, prompt);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_zsh_resumes_with_a_terminal_after_instant_prompt() {
+    let prompt = r#"
+exec {input}<&0 {output}>&1 {errors}>&2 0</dev/null 1>"$HOME/startup" 2>&1
+restore_terminal() {
+    exec 0<&$input 1>&$output 2>&$errors
+    echo yes > "$HOME/prompt"
+}
+show_prompt() {
+    precmd_functions=()
+    zmodload zsh/sched && sched +0 restore_terminal
+}
+precmd_functions=(show_prompt)
+"#;
+    mac_agent("codex", "/bin/zsh", &[".zshrc"], ".zshrc", prompt);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_zsh_resumes_when_the_theme_restores_the_terminal_at_prompt_expansion() {
+    let prompt = r#"
+exec {input}<&0 {output}>&1 {errors}>&2 0</dev/null 1>"$HOME/startup" 2>&1
+typeset -g __p9k_instant_prompt_active=1
+_p9k_on_expand() {
+    if (( $+__p9k_instant_prompt_active )); then
+        unset __p9k_instant_prompt_active
+        exec 0<&$input 1>&$output 2>&$errors
+        echo yes > "$HOME/prompt"
+    fi
+}
+functions -M _p9k_on_expand
+setopt promptsubst
+PS1='$((_p9k_on_expand())) '
+"#;
+    mac_agent("claude", "/bin/zsh", &[".zshrc"], ".zshrc", prompt);
+}
+
+#[cfg(target_os = "macos")]
+fn mac_agent(program: &str, shell: &str, files: &[&str], path_file: &str, prompt: &str) {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let socket = root.join("tty.sock");
+    let bin = root.join("Agent tools");
+    let project = root.join("work tree");
+    let transcript = root.join("conversation.jsonl");
+    fs::create_dir(&bin).unwrap();
+    fs::create_dir(&project).unwrap();
+    write_event(root, "SessionStart", &transcript, &project);
+    unix::symlink(HOST, bin.join("kade")).unwrap();
+    unix::symlink("/bin/sh", bin.join("node")).unwrap();
+    for &file in files {
+        let path = if file == path_file {
+            "export PATH=\"$HOME/Agent tools:$PATH\"\n"
+        } else {
+            ""
+        };
+        let prompt = if file == path_file { prompt } else { "" };
+        fs::write(
+            root.join(file),
+            format!("{path}{prompt}export startup_files=\"$startup_files {file}\"\n"),
+        )
+        .unwrap();
+    }
+
+    let flag = if program == "claude" {
+        "--resume"
+    } else {
+        "resume"
+    };
+    fixture::write_executable(
+        &bin.join(program),
+        &format!(
+            r#"#!/usr/bin/env node
+if [ "$#" = 0 ]; then
+    {DETACH} kade skill hook {program} < "$HOME/hook.json"
+else
+    if [ -t 0 ] && [ -t 1 ] && [ -t 2 ]; then
+        printf '%s\n' "$PWD" "$startup_files" "$@" > "$HOME/results"
+    else
+        echo "missing terminal" > "$HOME/results"
+    fi
+    mv "$HOME/results" "$HOME/resumed"
+fi
+read -r line
+"#
+        ),
+    );
+
+    let start = || {
+        fixture::spawn_host_with_path(
+            root,
+            &socket,
+            Path::new(shell),
+            true,
+            Some("/usr/bin:/bin:/usr/sbin:/sbin".as_ref()),
+        )
+    };
+    let mut host = start();
+    let launch = format!("cd 'work tree' && {program}");
+    fixture::run(&socket, &["send", "--submit", "main", &launch]);
+    let hint = wait_for_hint(root);
+    assert!(
+        hint.contains(bin.join(program).to_str().unwrap()),
+        "{path_file}"
+    );
+    host.stop();
+
+    let custom_prompt = !prompt.is_empty();
+    let prompt = root.join("prompt");
+    if custom_prompt {
+        fs::remove_file(&prompt).unwrap();
+    }
+    let _host = start();
+    let results = fixture::wait_for("the restored conversation", || {
+        fs::read_to_string(root.join("resumed")).ok()
+    });
+    let expected = format!(" {}", files.join(" "));
+    assert_eq!(
+        results.lines().collect::<Vec<_>>(),
+        [project.to_str().unwrap(), &expected, flag, SESSION],
+        "{program} in {path_file}"
+    );
+    if shell == "/bin/bash" {
+        fixture::run(&socket, &["send", "main", "\x1a"]);
+        fixture::wait_for("Bash to suspend the restored agent", || {
+            fixture::run(&socket, &["capture", "main", "--screen"])
+                .contains("Stopped")
+                .then_some(())
+        });
+        fixture::run(&socket, &["send", "--submit", "main", "fg"]);
+    }
+    fixture::run(&socket, &["send", "--submit", "main", "/quit"]);
+    expect_project(root, &socket, &project);
+    if custom_prompt {
+        assert!(prompt.exists(), "{path_file}");
+    }
+}
