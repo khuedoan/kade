@@ -309,3 +309,314 @@ fn a_signed_restart_hint_keeps_its_executable_when_path_changes_and_runs_once() 
     host.stop();
     assert!(!marker.exists());
 }
+
+fn reported_directory(socket: &Path, pane: &str, output: &Path) -> String {
+    fixture::run(
+        socket,
+        &[
+            "send",
+            "--submit",
+            pane,
+            &format!("pwd > '{}'", output.display()),
+        ],
+    );
+    fixture::wait_for("the restored shell to report its directory", || {
+        let value = fs::read_to_string(output).ok()?;
+        value.ends_with('\n').then_some(value)
+    })
+}
+
+#[test]
+fn unavailable_saved_directories_keep_the_layout_and_healthy_program_restart() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let config = root.join("config/kade");
+    let default = root.join("default");
+    let healthy = root.join("healthy");
+    let denied_parent = root.join("private-denied-directory");
+    let denied = denied_parent.join("pane");
+    let missing = root.join("private-missing-directory");
+    let marker = root.join("restarted");
+    for directory in [&config, &default, &healthy, &denied, &missing] {
+        fs::create_dir_all(directory).unwrap();
+    }
+
+    fs::write(
+        config.join("config.lua"),
+        format!("return {{ terminal = {{ initial_directory = {default:?} }} }}"),
+    )
+    .unwrap();
+    let sleep = sleep_command();
+    fs::write(
+        config.join("resume-rules.json"),
+        json!([{
+            "program": sleep,
+            "args": ["90"],
+            "cwd": healthy,
+            "resume": ["/bin/sh", "-c", "pwd > \"$1\"; exec /bin/sh", "test", marker],
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    let tab = adopt_main(fixture::process(&socket, "main"), window_id());
+    fixture::workspace_request(&socket, &tab).unwrap();
+    for (label, directory) in [("denied", &denied), ("missing", &missing)] {
+        fixture::run(
+            &socket,
+            &[
+                "window",
+                "split",
+                "right",
+                "--block",
+                "main",
+                "--cwd",
+                directory.to_str().unwrap(),
+                "--label",
+                label,
+            ],
+        );
+    }
+    let layout = fixture::run(&socket, &["window", "list"]);
+    let panes = fixture::observe(&socket)().0.terminals;
+    start_sleep(&socket, &healthy, &sleep);
+    fs::set_permissions(&denied_parent, fs::Permissions::from_mode(0o000)).unwrap();
+    host.stop();
+    fs::set_permissions(&denied_parent, fs::Permissions::from_mode(0o700)).unwrap();
+
+    fs::remove_dir(&missing).unwrap();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    let log = root.join("restore.log");
+    let mut host = fixture::ready_host(
+        fixture::host_command(root, Path::new("/bin/sh"), true)
+            .env("RUST_LOG", "warn")
+            .stderr(fs::File::create(&log).unwrap()),
+        &socket,
+    );
+
+    assert_eq!(fixture::run(&socket, &["window", "list"]), layout);
+    let restored = fixture::observe(&socket)().0.terminals;
+    for (old, new) in panes.iter().zip(&restored) {
+        assert_eq!(old.block_id, new.block_id);
+        assert_eq!(old.label, new.label);
+        assert_ne!(old.process_id, new.process_id);
+    }
+    assert_eq!(restored.len(), panes.len());
+    fixture::wait_for(
+        "the healthy pane to restart its program in its directory",
+        || {
+            let value = fs::read_to_string(&marker).ok()?;
+            (value.trim_end() == healthy.to_str().unwrap()).then_some(())
+        },
+    );
+
+    for label in ["denied", "missing"] {
+        let file = root.join(format!("{label}.cwd"));
+        let cwd = reported_directory(&socket, label, &file);
+        assert_eq!(cwd.trim_end(), default.to_str().unwrap());
+    }
+
+    let explicit = fixture::cli(&socket)
+        .args(["window", "new", "--cwd", denied.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!explicit.status.success());
+    assert_eq!(fixture::run(&socket, &["window", "list"]), layout);
+    let log = fs::read_to_string(log).unwrap();
+    assert!(log.contains("PermissionDenied"), "{log}");
+    assert!(log.contains("NotFound"), "{log}");
+    assert!(!log.contains("private-denied-directory"), "{log}");
+    assert!(!log.contains("private-missing-directory"), "{log}");
+
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
+    host.stop();
+}
+
+#[test]
+fn a_restart_rule_checks_the_foreground_args_directory_and_resume_target() {
+    let sleep = sleep_command();
+
+    for case in [
+        "match",
+        "arguments",
+        "directory",
+        "replaced-directory",
+        "recreated-directory",
+        "replaced-command",
+    ] {
+        let runtime = fixture::private_runtime();
+        let root = runtime.path();
+        let project = root.join("project");
+        let config = root.join("config/kade");
+        let resume = root.join("resume");
+        let marker = root.join("observed");
+        fs::create_dir(&project).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fixture::write_executable(
+            &resume,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\0' \"$PWD\" \"$@\" > '{}'\nexec /bin/sh\n",
+                marker.display()
+            ),
+        );
+
+        let expected = if case == "arguments" { "91" } else { "90" };
+        let cwd = if case == "directory" { root } else { &project };
+        fs::write(
+            config.join("resume-rules.json"),
+            json!([{
+                "program": sleep,
+                "args": [expected],
+                "cwd": cwd,
+                "resume": [resume, "literal $arg", "two words", ""],
+            }])
+            .to_string(),
+        )
+        .unwrap();
+
+        let (mut host, socket) = fixture::spawn_host(root, true);
+        start_sleep(&socket, &project, &sleep);
+        host.stop();
+
+        match case {
+            "match" => fs::write(project.join("new-file"), []).unwrap(),
+            "recreated-directory" => {
+                fs::remove_dir(&project).unwrap();
+                fs::create_dir(&project).unwrap();
+            }
+            "replaced-directory" => {
+                fs::rename(&project, root.join("old")).unwrap();
+                fs::create_dir(&project).unwrap();
+            }
+            "replaced-command" => {
+                let original = root.join("old");
+                fs::rename(&resume, &original).unwrap();
+                fs::copy(original, &resume).unwrap();
+            }
+            _ => {}
+        }
+
+        let (mut host, socket) = fixture::spawn_host(root, true);
+        let ready = root.join("ready");
+        fixture::run(
+            &socket,
+            &[
+                "send",
+                "--submit",
+                "main",
+                &format!("touch '{}'", ready.display()),
+            ],
+        );
+        fixture::wait_for("the restored shell processed input", || {
+            ready.exists().then_some(())
+        });
+
+        if case == "match" {
+            let expected = format!("{}\0literal $arg\0two words\0\0", project.display());
+            assert_eq!(fs::read(&marker).unwrap(), expected.as_bytes());
+        } else {
+            assert!(!marker.exists(), "unexpected restart for {case}");
+        }
+
+        host.stop();
+    }
+}
+
+#[test]
+fn a_clean_shutdown_drops_the_hint_of_a_finished_child() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let reporter = root.join("report");
+    let encoded = ["/bin/sh", "-c", "touch unexpected; exec /bin/sh"]
+        .map(|arg| STANDARD.encode(arg))
+        .join(",");
+    let script = format!(
+        r#"#!/bin/sh
+body="pid=$$:time=$(date +%s):argv={encoded}"
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | sha256sum)
+printf '\033]7577;%s:mac=%s\007' "$body" "${{mac%% *}}"
+read -r done
+"#,
+    );
+    fixture::write_executable(&reporter, &script);
+
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    fixture::run(
+        &socket,
+        &[
+            "send",
+            "--submit",
+            "main",
+            &format!("cd '{}' && ./report; touch finished", root.display()),
+        ],
+    );
+
+    let db = rusqlite::Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    fixture::wait_for("child registered a signed hint", || {
+        (hint_count(&db, &socket) == 1).then_some(())
+    });
+
+    fixture::run(&socket, &["send", "--submit", "main", "done"]);
+    fixture::wait_for("reporter exited", || {
+        root.join("finished").exists().then_some(())
+    });
+    host.stop();
+
+    let (_host, socket) = fixture::spawn_host(root, true);
+    fixture::run(&socket, &["send", "--submit", "main", "touch ready"]);
+    fixture::wait_for("shell resumed without the completed job", || {
+        root.join("ready").exists().then_some(())
+    });
+    assert!(!root.join("unexpected").exists());
+}
+
+#[test]
+fn a_rule_is_consumed_even_if_the_host_crashes_before_a_new_layout_checkpoint() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let config = root.join("config/kade");
+    fs::create_dir_all(&config).unwrap();
+    let sleep = sleep_command();
+    fs::write(
+        config.join("resume-rules.json"),
+        json!([{
+            "program": sleep,
+            "resume": ["/bin/sh", "-c", "echo attempt >> attempts; exec /bin/sh"],
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    start_sleep(&socket, root, &sleep);
+    host.stop();
+
+    let db = rusqlite::Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    db.execute_batch(
+        "UPDATE workspaces SET snapshot = json_set(snapshot, '$.shells[0].scrollback', 'saved');
+         CREATE TRIGGER fail_checkpoint BEFORE UPDATE ON workspaces
+         WHEN json_extract(NEW.snapshot, '$.shells[0].scrollback') IS NULL
+         BEGIN SELECT RAISE(ABORT, 'simulated layout checkpoint failure'); END;",
+    )
+    .unwrap();
+
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    let attempts = root.join("attempts");
+    fixture::wait_for("the rule started a process", || {
+        (fs::read_to_string(&attempts).ok()? == "attempt\n").then_some(())
+    });
+
+    fixture::run(&socket, &["terminals"]);
+    host.crash();
+    db.execute_batch("DROP TRIGGER fail_checkpoint").unwrap();
+
+    let (_host, socket) = fixture::spawn_host(root, true);
+    fixture::run(&socket, &["send", "--submit", "main", "touch ready"]);
+    fixture::wait_for("a new shell processed input", || {
+        root.join("ready").exists().then_some(())
+    });
+    assert_eq!(fs::read_to_string(&attempts).unwrap(), "attempt\n");
+}
