@@ -245,3 +245,230 @@ fn assert_unavailable(socket: &Path, block: BlockId, port: NonZeroU16) {
     );
     assert!(error.contains("Address already in use"), "{error}");
 }
+
+#[test]
+fn an_occupied_saved_listener_keeps_its_endpoint_until_a_later_restart() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    fixture::run(&socket, &["session", "new", "Work"]);
+    let next: SessionCreateReceipt = fixture::json(&socket, &["session", "new", "Next"]);
+    let window: WindowView = fixture::json(&socket, &["window", "new", "--session", "Next"]);
+    let busy = listen(&socket, Some("Work"));
+    let open = listen(&socket, None);
+    let busy_port = endpoint(&socket, busy.block);
+    let open_port = endpoint(&socket, open.block);
+    host.stop();
+
+    let occupant = TcpListener::bind(address(busy_port)).unwrap();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    let id = busy.block.to_string();
+    let restored: BlockDescriptor = fixture::json(&socket, &["block", "inspect", &id]);
+    assert_eq!(restored, busy);
+    assert_unavailable(&socket, busy.block, busy_port);
+    occupant.set_nonblocking(true).unwrap();
+    assert_eq!(occupant.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+
+    let catalog: Catalog = fixture::json(&socket, &["api", "catalog"]);
+    let terminal = catalog.terminal(window.layout.blocks[0]).unwrap();
+    fixture::run(
+        &socket,
+        &[
+            "send",
+            "--submit",
+            &terminal.name,
+            r"printf 'restored-%s\n' shell",
+        ],
+    );
+    fixture::wait_for("the unrelated shell to run input", || {
+        fixture::run(&socket, &["capture", &terminal.name])
+            .contains("restored-shell")
+            .then_some(())
+    });
+    assert_eq!(endpoint(&socket, open.block), open_port);
+    drop(TcpStream::connect(address(open_port)).expect("the other listener bound its port"));
+
+    fixture::run(&socket, &["block", "assign", &id, "Next"]);
+    fixture::run(&socket, &["session", "close", "Next"]);
+    assert!(block(&socket, &id).is_none());
+    rejected(&socket, &["block", "stream", &id, "accept"]);
+    rejected(&socket, &["block", "assign", &id, "Work"]);
+    rejected(&socket, &["block", "close", &id]);
+    fixture::run(&socket, &["undo"]);
+    assert_unavailable(&socket, busy.block, busy_port);
+    host.crash();
+
+    let mut host = fixture::ready_host(
+        host_command(&socket)
+            .env("RUST_LOG", "warn")
+            .stderr(Stdio::piped()),
+        &socket,
+    );
+    let assigned: BlockDescriptor = fixture::json(&socket, &["block", "inspect", &id]);
+    assert_eq!(
+        assigned,
+        BlockDescriptor {
+            session: Some(next.id),
+            ..busy
+        }
+    );
+    assert_unavailable(&socket, busy.block, busy_port);
+    host.stop();
+    let mut warning = String::new();
+    host.0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut warning)
+        .unwrap();
+    assert!(
+        warning.contains(&format!("listener {id} on {}", address(busy_port))),
+        "{warning}"
+    );
+    assert!(warning.contains("Address already in use"), "{warning}");
+    drop(occupant);
+
+    let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+    let recovered: BlockDescriptor = fixture::json(&socket, &["block", "inspect", &id]);
+    assert_eq!(recovered, assigned);
+    assert_eq!(endpoint(&socket, busy.block), busy_port);
+    exchange(
+        stream(&socket, busy.block, "accept"),
+        TcpStream::connect(address(busy_port)).unwrap(),
+    );
+}
+
+#[test]
+fn removing_unavailable_listeners_releases_their_saved_ports() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    fixture::run(&socket, &["session", "new", "Work"]);
+    let closed_with_session = listen(&socket, Some("Work"));
+    let removed_directly = listen(&socket, None);
+    let session_port = endpoint(&socket, closed_with_session.block);
+    let removed_port = endpoint(&socket, removed_directly.block);
+    host.stop();
+
+    let hold_session = TcpListener::bind(address(session_port)).unwrap();
+    let hold_removed = TcpListener::bind(address(removed_port)).unwrap();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    let session_id = closed_with_session.block.to_string();
+    let removed_id = removed_directly.block.to_string();
+    let requested_port = removed_port.to_string();
+    let create = [
+        "block",
+        "new",
+        "--kind",
+        "listen-tunnel",
+        "--port",
+        &requested_port,
+    ];
+
+    drop(hold_removed);
+    rejected(&socket, &create);
+    assert_unavailable(&socket, removed_directly.block, removed_port);
+    fixture::run(&socket, &["block", "close", &removed_id]);
+    let replacement: BlockDescriptor = fixture::json(&socket, &create);
+    assert_ne!(replacement.block, removed_directly.block);
+    assert_eq!(endpoint(&socket, replacement.block), removed_port);
+
+    fixture::run(&socket, &["session", "close", "Work"]);
+    drop(hold_session);
+    rejected(
+        &socket,
+        &[
+            "block",
+            "new",
+            "--kind",
+            "listen-tunnel",
+            "--port",
+            &session_port.to_string(),
+        ],
+    );
+    host.crash();
+
+    let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+    assert!(block(&socket, &session_id).is_none());
+    assert!(block(&socket, &removed_id).is_none());
+    assert_eq!(endpoint(&socket, replacement.block), removed_port);
+    drop(TcpListener::bind(address(session_port)).expect("closed session left the port free"));
+}
+
+#[test]
+fn failed_service_saves_leave_the_catalog_ports_and_request_retry_consistent() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    let work: SessionCreateReceipt = fixture::json(&socket, &["session", "new", "Work"]);
+    let db = database(runtime.path());
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .try_into()
+        .unwrap();
+    let create = ApiRequest::Block(BlockRequest::Create {
+        request_id: request_id(),
+        session: None,
+        provider: ServiceSpec::ListenTunnel { port: Some(port) },
+    });
+    let create_listener =
+        || fixture::read_records::<BlockDescriptor>(fixture::send(&socket, &create));
+    let inject_fault = || {
+        db.execute_batch(
+            "CREATE TRIGGER fail_workspace_write BEFORE UPDATE ON workspaces
+             BEGIN SELECT RAISE(ABORT, 'test write failure'); END;",
+        )
+        .unwrap();
+    };
+    let clear_fault = || {
+        db.execute_batch("DROP TRIGGER fail_workspace_write")
+            .unwrap();
+    };
+    let catalog = || fixture::json::<Value>(&socket, &["api", "catalog"]);
+
+    let before = catalog();
+    let saved = snapshot(&db);
+    inject_fault();
+    create_listener().expect_err("listener creation failed to save");
+    assert_eq!(catalog(), before);
+    assert_eq!(snapshot(&db), saved);
+    drop(TcpListener::bind(address(port)).expect("failed create released its port"));
+
+    clear_fault();
+    let [created] = create_listener().unwrap().try_into().expect("one listener");
+    assert_eq!(create_listener().unwrap().as_slice(), from_ref(&created));
+    let id = created.block.to_string();
+
+    let before = catalog();
+    let saved = snapshot(&db);
+    inject_fault();
+    rejected(&socket, &["block", "assign", &id, "Work"]);
+    rejected(&socket, &["block", "close", &id]);
+    assert_eq!(catalog(), before);
+    assert_eq!(snapshot(&db), saved);
+    assert_eq!(
+        TcpListener::bind(address(port)).unwrap_err().kind(),
+        ErrorKind::AddrInUse
+    );
+
+    clear_fault();
+    fixture::run(&socket, &["block", "assign", &id, "Work"]);
+    assert_eq!(block(&socket, &id).unwrap()["session"], work.id.to_string());
+    inject_fault();
+    rejected(&socket, &["session", "close", "Work"]);
+    assert_eq!(block(&socket, &id).unwrap()["session"], work.id.to_string());
+
+    clear_fault();
+    fixture::run(&socket, &["session", "close", "Work"]);
+    inject_fault();
+    rejected(&socket, &["undo"]);
+    assert!(block(&socket, &id).is_none());
+    clear_fault();
+    fixture::run(&socket, &["undo"]);
+
+    fixture::run(&socket, &["block", "close", &id]);
+    drop(TcpListener::bind(address(port)).expect("closed listener released its port"));
+    host.crash();
+    let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+    assert!(block(&socket, &id).is_none());
+}
