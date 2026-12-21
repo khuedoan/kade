@@ -242,3 +242,220 @@ fn installed_provider_discovery_calls_and_undo_use_the_cli() {
     fixture::run(&host.socket, &["block", "close", &id]);
     rejected(&host.socket, &call);
 }
+
+#[test]
+fn provider_events_follow_the_block_session_and_stay_local() {
+    let host = Host::new();
+    let work: Value = fixture::json(&host.socket, &["session", "new", "Work"]);
+    let work_id = work["id"].as_str().unwrap();
+    let review: Value = fixture::json(&host.socket, &["session", "new", "Review"]);
+    let review_id = review["id"].as_str().unwrap();
+    let block = host.create(Some(work_id)).block.to_string();
+
+    let follow = |id: &str| {
+        Watch::start(
+            &mut fixture::cli(&host.socket),
+            &["events", "-s", id, "--json"],
+        )
+    };
+    let rename = |session: &str, name: &str| {
+        fixture::run(&host.socket, &["session", "rename", session, name])
+    };
+    let ready = |id: &str| {
+        let watch = follow(id);
+        let mut attempt = 0;
+        watch.first(|| {
+            attempt += 1;
+            rename(id, &format!("Starting {attempt}"));
+        });
+        rename(id, "Ready");
+        fixture::wait_for("ready event", || {
+            (watch.next()["name"] == "Ready").then_some(())
+        });
+        watch
+    };
+    let work = ready(work_id);
+    let review = ready(review_id);
+
+    let mut peer = host.published_events();
+
+    for method in ["bad-event-count", "bad-event-fields", "bad-event-name"] {
+        let output = fixture::cli(&host.socket)
+            .args(["block", "call", &block, "external", method])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{method}");
+        assert!(output.stdout.is_empty(), "{method}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("provider reply events"),
+            "{method}: {stderr}"
+        );
+    }
+
+    let first: Value = fixture::json(&host.socket, &["block", "call", &block, "external", "emit"]);
+    assert_eq!(first, json!({"accepted":true}));
+    let expected = |session| {
+        json!({
+            "kind":"provider_event",
+            "block":block,
+            "session":session,
+            "provider":"test-checker",
+            "name":"updated",
+            "payload":{"count":-7},
+        })
+    };
+    assert_eq!(work.next(), expected(work_id));
+
+    fixture::run(&host.socket, &["block", "assign", &block, review_id]);
+    fixture::run(
+        &host.socket,
+        &[
+            "lua",
+            "-e",
+            r#"
+        local next_event = kade.subscribe()
+        local result = kade.request {
+            op = "block.method", block = kade.args[1],
+            request = {method = "external", name = "emit", args = {}}
+        }.records[1]
+        assert(result.accepted)
+        local event = next_event()
+        assert(event.kind == "provider_event" and event.name == "updated")
+        assert(event.block == kade.args[1] and event.session == kade.args[2])
+        assert(event.payload.count == -7 and event.result == nil)
+    "#,
+            &block,
+            review_id,
+        ],
+    );
+    assert_eq!(review.next(), expected(review_id));
+
+    rename(work_id, "Complete");
+    let marker = work.next();
+    assert_eq!(marker["kind"], "session_renamed");
+    assert_eq!(marker["name"], "Complete");
+    let remote: Value = serde_json::from_slice(&read_event(&mut peer).unwrap().unwrap()).unwrap();
+    assert_eq!(remote, marker);
+    work.interrupt();
+    review.interrupt();
+}
+
+#[test]
+fn provider_errors_timeout_and_cancellation_reap_the_child() {
+    let mut host = Host::new();
+    let id = host.create(None).block.to_string();
+    for (method, error) in [
+        ("bad-json", "provider reply format"),
+        ("bad-type", "provider reply version or fields"),
+        ("bad-version", "provider reply version or fields"),
+        ("duplicate", "provider reply format"),
+        ("failure", "Provider executable failed"),
+        ("large", "Provider reply exceeds 16 KiB"),
+        ("hang", "Provider call timed out"),
+    ] {
+        let output = fixture::cli(&host.socket)
+            .args(["block", "call", &id, "external", method])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{method}");
+        assert!(output.stdout.is_empty(), "{method}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(error), "{method}: {stderr}");
+        host.removed(host.pid());
+    }
+
+    let mut client = host.start_hang(&id);
+    let pid = host.pid();
+    client.crash();
+    host.removed(pid);
+
+    let mut client = host.start_hang(&id);
+    let pid = host.pid();
+    fixture::run(&host.socket, &["block", "close", &id]);
+    assert!(!client.wait("block close cancels provider").success());
+    host.removed(pid);
+
+    let id = host.create(None).block.to_string();
+    let mut client = host.start_hang(&id);
+    let pid = host.pid();
+    host.process.stop();
+    assert!(!client.wait("host stop cancels provider").success());
+    host.removed(pid);
+}
+
+#[test]
+fn a_finite_provider_call_rejects_eof_and_extra_input() {
+    let host = Host::new();
+    let call = ApiRequest::Block(BlockRequest::Method {
+        block: host.create(None).block,
+        request: BlockMethod::External {
+            name: "hang".parse().unwrap(),
+            args: serde_json::from_str("{}").unwrap(),
+        },
+    });
+
+    for input in [None, Some(b'x')] {
+        let mut caller = fixture::send(&host.socket, &call);
+        let pid = host.pid();
+        match input {
+            None => caller.shutdown(Shutdown::Write).unwrap(),
+            Some(byte) => caller.write_all(&[byte]).unwrap(),
+        }
+        let error = fixture::read_records::<Value>(caller).unwrap_err();
+        assert_eq!(error, "Provider caller disconnected or sent extra input");
+        host.removed(pid);
+    }
+}
+
+#[test]
+fn a_successful_provider_stops_its_process_group() {
+    let host = Host::new();
+    let id = host.create(None).block.to_string();
+    let reply: Value = fixture::json(
+        &host.socket,
+        &["block", "call", &id, "external", "descendant"],
+    );
+    assert_eq!(reply, json!({"accepted":true}));
+    host.removed(host.pid());
+    let pid = read_pid(&host.runtime.path().join("descendant-pid")).unwrap();
+    let mut descendant = Descendant(Some(pid));
+    fixture::wait_for("provider descendant stopped", || {
+        process_stopped(pid).then_some(())
+    });
+    descendant.0 = None;
+}
+
+struct Descendant(Option<Pid>);
+
+#[cfg(target_os = "linux")]
+fn process_stopped(pid: Pid) -> bool {
+    let pid = pid.as_raw_nonzero();
+    match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat.rsplit_once(')').unwrap().1.starts_with(" Z"),
+        Err(error) => error.kind() == ErrorKind::NotFound,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_stopped(pid: Pid) -> bool {
+    let output = Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.as_raw_nonzero().to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout)
+        .trim_start()
+        .starts_with('Z')
+        || test_kill_process(pid) == Err(Errno::SRCH)
+}
+
+impl Drop for Descendant {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0
+            && let Err(error) = kill_process(pid, Signal::KILL)
+            && error != Errno::SRCH
+        {
+            eprintln!("Could not stop test provider descendant: {error}");
+        }
+    }
+}
