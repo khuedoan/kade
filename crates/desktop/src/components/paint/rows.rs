@@ -136,3 +136,105 @@ impl Rows {
         self.visible.retain(|_, saved| mem::take(&mut saved.drawn));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kade_terminal::{Emulator, GridSize};
+
+    #[test]
+    fn only_plain_rows_can_share_a_text_layer() {
+        let mut terminal = Emulator::try_new().unwrap();
+        terminal.feed(
+            concat!(
+                "\x1b[32mPASS\x1b[0m checks\r\n",
+                "\x1b[3mitalic\x1b[0m\r\n",
+                "\x1b[4munderlined\x1b[0m\r\n",
+                "notes 界 e\u{301}\r\n",
+                "\x1b[1mbold text\x1b[0m",
+            )
+            .as_bytes(),
+        );
+
+        let screen = terminal.screen().unwrap();
+        let rows = screen.paint_rows(false).take(5);
+        let layers = rows.map(|(_, row)| Layers::for_row(row));
+        assert_eq!(
+            layers.collect::<Vec<_>>(),
+            [
+                Layers::Shared,
+                Layers::PerSpan,
+                Layers::PerSpan,
+                Layers::PerSpan,
+                Layers::Shared,
+            ]
+        );
+    }
+
+    #[test]
+    fn scrolling_reuses_only_the_rows_still_visible() {
+        let mut term = Emulator::try_new().unwrap();
+        term.resize(GridSize {
+            columns: 10,
+            rows: 2,
+        })
+        .unwrap();
+        term.feed(b"one\r\ntwo\r\nthree");
+        let before = term.screen().unwrap();
+
+        let mut rows = Rows::default();
+        let mut visible = before.paint_rows(false);
+        let (_, two) = visible.next().unwrap();
+        let (_, three) = visible.next().unwrap();
+        let retired = Arc::downgrade(three);
+        assert!(rows.slots(two).is_empty());
+        assert!(rows.slots(three).is_empty());
+        rows.finish();
+
+        assert!(term.scroll_pixels(-14., 14.));
+        let after = term.screen().unwrap();
+        let mut moved = after.paint_rows(false);
+        let (_, one) = moved.next().unwrap();
+        let (_, second) = moved.next().unwrap();
+        assert!(Arc::ptr_eq(two, second));
+        assert!(rows.slots(one).is_empty());
+        assert_eq!(rows.slots(second).len(), 1);
+
+        drop(visible);
+        drop(before);
+        rows.finish();
+        assert!(!rows.visible.contains_key(&retired.as_ptr()));
+        assert_eq!(rows.visible.len(), 2);
+
+        let shared = Arc::downgrade(second);
+        drop(moved);
+        drop(after);
+        drop(term);
+        assert!(shared.upgrade().is_some());
+        drop(rows);
+        assert!(shared.upgrade().is_none());
+    }
+
+    #[test]
+    fn changed_rows_and_single_cell_runs_need_no_slots() {
+        let mut term = Emulator::try_new().unwrap();
+        term.feed(b"old\r\nx");
+        let before = term.screen().unwrap();
+        let mut rows = Rows::default();
+        for (_, row) in before.paint_rows(false).take(2) {
+            assert!(rows.slots(row).is_empty());
+        }
+        rows.finish();
+
+        term.feed(b"\x1b[Hnew");
+        let after = term.screen().unwrap();
+        for (_, row) in after.paint_rows(false).take(2) {
+            assert!(rows.slots(row).is_empty());
+        }
+        rows.finish();
+        assert_eq!(rows.visible.len(), 2);
+
+        let (_, changed) = after.paint_rows(false).next().unwrap();
+        assert_eq!(rows.slots(changed).len(), 1);
+    }
+}
