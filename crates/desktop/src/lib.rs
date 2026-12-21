@@ -5,6 +5,7 @@ mod components;
 pub mod connection;
 mod running_pair;
 
+pub use crate::components::chrome::{metrics, sidebar_colors};
 pub use crate::components::navigation::PaneBounds;
 pub use crate::components::{Icons, Screen, WORKSPACE_SIDEBAR_WIDTH, invitation_qr};
 use kade_config::theme;

@@ -1,5 +1,9 @@
 //! GPUI components for terminal panes and workspace controls.
 
+pub(crate) mod buttons;
+
+/// Shared header, toolbar, sidebar and pane controls.
+pub(crate) mod chrome;
 /// Terminal font selection and measurement.
 pub(crate) mod font;
 mod graphics;
