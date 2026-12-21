@@ -331,3 +331,149 @@ fn lean_restart_after_crash() {
         assert_eq!(conversation(&db), "-", "{line}");
     }
 }
+
+#[test]
+fn agent_restart_requires_the_saved_block_and_transcript() {
+    for change in [
+        "UPDATE workspaces SET snapshot = json_set(snapshot, '$.shells[0].block_id', '11111111111111111111111111111111')",
+        "UPDATE workspace_hints SET command = json_remove(command, '$.transcript')",
+        "UPDATE workspace_hints SET command = json_set(command, '$.transcript', null)",
+    ] {
+        let runtime = fixture::private_runtime();
+        let root = runtime.path();
+        let (mut host, socket, db) = agent_host(root);
+        report(&socket, "test.jsonl");
+        wait_for_conversation(&db, "test");
+        host.crash();
+
+        assert_eq!(db.execute(change, []).unwrap(), 1);
+        let (_host, socket) = fixture::spawn_host(root, true);
+        fixture::run(&socket, &["send", "--submit", "main", "touch ready"]);
+        fixture::wait_for("the replacement shell receives input", || {
+            assert!(
+                !root.join("attempts").exists(),
+                "stale restart command executed"
+            );
+            root.join("ready").exists().then_some(())
+        });
+        let hints: i64 = db
+            .query_row("SELECT count(*) FROM workspace_hints", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(hints, 0);
+    }
+}
+
+#[test]
+fn a_pending_clear_applies_only_to_its_socket() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let (mut host, _, db) = failed_update(root, "clear", false);
+    host.crash();
+    db.execute_batch("DROP TRIGGER fail_update; DROP TRIGGER fail_delete")
+        .unwrap();
+
+    let other = root.join("other.sock");
+    db.execute(
+        "INSERT INTO workspaces SELECT ?1, snapshot FROM workspaces",
+        [other.as_os_str().as_encoded_bytes()],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO workspace_hints SELECT ?1, block_id, pid, command FROM workspace_hints",
+        [other.as_os_str().as_encoded_bytes()],
+    )
+    .unwrap();
+
+    let mut other_host = fixture::spawn_host_at(root, &other, Path::new("/bin/sh"), true);
+    let attempts = root.join("attempts");
+    fixture::wait_for("the other socket resumes the agent", || {
+        (fs::read_to_string(&attempts).ok()? == "attempt\n").then_some(())
+    });
+    assert_eq!(conversation(&db), "first");
+    other_host.stop();
+
+    let (_host, socket) = fixture::spawn_host(root, true);
+    fixture::run(&socket, &["send", "--submit", "main", "touch ready"]);
+    fixture::wait_for("the original shell receives input", || {
+        root.join("ready").exists().then_some(())
+    });
+    assert_eq!(fs::read_to_string(attempts).unwrap(), "attempt\n");
+    assert_eq!(conversation(&db), "-");
+}
+
+#[test]
+fn an_invalid_revocation_file_stops_recovery_before_any_command() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let (mut host, _, db) = failed_update(root, "clear", false);
+    host.crash();
+    db.execute_batch("DROP TRIGGER fail_delete").unwrap();
+
+    let file = fs::read_dir(root.join("kade"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
+
+    let pid: u32 = db
+        .query_row("SELECT pid FROM workspace_hints", [], |row| row.get(0))
+        .unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let block: String = db
+        .query_row("SELECT block_id FROM workspace_hints", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(saved, json!({block: pid}));
+
+    fs::write(&file, r#"{"main":"private data"}"#).unwrap();
+    let error = failed_start(root, false);
+    assert!(
+        error.contains("Cannot read pending restart deletions"),
+        "{error}"
+    );
+    assert!(!error.contains("private data"));
+    assert!(!root.join("attempts").exists());
+    assert_eq!(conversation(&db), "first");
+}
+
+#[test]
+fn a_second_partial_start_cannot_repeat_an_agent_command() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let (mut host, socket, db) = agent_host(root);
+    report(&socket, "test.jsonl");
+    wait_for_conversation(&db, "test");
+
+    for n in 1..=16 {
+        fixture::run(
+            &socket,
+            &["window", "new", "--label", &format!("Project {n}")],
+        );
+    }
+
+    let tabs = fixture::run(&socket, &["window", "list"]);
+    host.stop();
+
+    db.execute_batch(
+        "
+        INSERT INTO workspace_hints
+        SELECT socket, json_extract(snapshot, '$.shells[#-1].block_id'), NULL, '{}' FROM workspaces;
+        CREATE TRIGGER stop_restore BEFORE DELETE ON workspace_hints WHEN OLD.block_id <> (SELECT json_extract(snapshot, '$.shells[0].block_id') FROM workspaces WHERE socket = OLD.socket)
+        BEGIN SELECT RAISE(ABORT, 'test read failure'); END;
+    ",
+    )
+    .unwrap();
+
+    for _ in 0..2 {
+        assert!(failed_start(root, false).contains("test read failure"));
+        assert_eq!(conversation(&db), "-");
+    }
+
+    db.execute_batch("DROP TRIGGER stop_restore").unwrap();
+    let (_host, socket) = fixture::spawn_host(root, true);
+    assert_eq!(fixture::run(&socket, &["window", "list"]), tabs);
+    let attempts = fs::read_to_string(root.join("attempts")).unwrap_or_default();
+    assert!(matches!(attempts.as_str(), "" | "attempt\n"), "{attempts}");
+}
