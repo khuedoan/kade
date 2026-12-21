@@ -702,3 +702,229 @@ pub(crate) fn tab_row(
         .child(title_and_path(ui, title, path).font_weight(FontWeight::MEDIUM))
         .when_some(indicator, |row, indicator| row.child(indicator.dot()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_icons_distinguish_agents_and_shells() {
+        use crate::components::Icons;
+        use gpui::AssetSource as _;
+
+        let icon = |name| Icons.load(program_icon(name, "")).unwrap().unwrap();
+        let agents = [Some("Claude"), Some("Codex"), Some("OpenCode"), Some("zsh")].map(icon);
+        for (index, image) in agents.iter().enumerate() {
+            assert!(!agents[..index].contains(image), "repeated icon at {index}");
+        }
+        assert_eq!(icon(Some("Claude Code")), agents[0]);
+        assert_eq!(icon(Some("codex")), agents[1]);
+        assert_eq!(icon(Some("opencode")), agents[2]);
+        assert_eq!(icon(Some("bash")), agents[3]);
+        assert_eq!(icon(None), agents[3]);
+        assert_eq!(icon(Some("/opt/tools/CODEX")), agents[1]);
+        assert_eq!(icon(Some("/bin/-zsh")), agents[3]);
+        assert_eq!(icon(Some("pwsh")), agents[3]);
+        assert_eq!(icon(Some("Terminal")), agents[3]);
+        assert_ne!(icon(Some("cargo")), agents[3]);
+        assert_eq!(
+            program_icon(None, "Claude Code"),
+            program_icon(Some("claude"), "")
+        );
+        assert_eq!(
+            program_icon(Some("zsh"), "Codex"),
+            program_icon(None, "Shell")
+        );
+        assert_eq!(
+            program_icon(None, "/tmp/claude"),
+            program_icon(None, "Shell")
+        );
+    }
+
+    #[test]
+    fn compact_rail_shows_the_focused_page_with_space_for_add_and_more() {
+        let order = [43, 7, 30, 88, 66, 10, 2];
+        let first = pane_page(264., &order, Some(30));
+        assert_eq!(first.panes, &[43, 7, 30]);
+        assert!(first.overflow);
+        assert_eq!(pane_page(264., &order, Some(88)).panes, &[88, 66, 10]);
+        assert_eq!(pane_page(264., &order, Some(2)).panes, &[2]);
+        assert_eq!(pane_page(264., &order, Some(99)).panes, first.panes);
+
+        let all = pane_page(404., &order, Some(2));
+        assert_eq!(all.panes, &order);
+        assert!(!all.overflow);
+        let narrow = pane_page(403.5, &order, Some(2));
+        assert!(narrow.overflow);
+        assert_eq!(narrow.panes, &[2]);
+    }
+
+    #[test]
+    fn compact_rail_handles_an_empty_list_and_a_picker_without_chips() {
+        let no_panes: &[u64] = &[];
+        let empty = pane_page(0., no_panes, None);
+        assert_eq!(empty.panes, no_panes);
+        assert!(!empty.overflow);
+
+        for width in [0., 120., 159.5] {
+            let page = pane_page(width, &[1, 2, 3], Some(2));
+            assert_eq!(page.panes, no_panes);
+            assert!(page.overflow);
+        }
+
+        assert_eq!(pane_page(160., &[1, 2, 3], Some(2)).panes, &[2]);
+    }
+
+    #[test]
+    fn corner_paths_turn_clockwise_and_meet_the_straight_edges() {
+        let ends = [(0., -1.), (1., 0.), (0., 1.), (-1., 0.), (0., -1.)];
+        for (corner, edges) in CORNERS.iter().zip(ends.windows(2)) {
+            assert_eq!(corner.first(), Some(&edges[0]));
+            assert_eq!(corner.last(), Some(&edges[1]));
+
+            let (x, y) = corner[8];
+            let inset = PANE_RADIUS * (1. - x.abs());
+            assert!((2.85..3.).contains(&inset));
+            assert!((x.abs() - y.abs()).abs() <= f32::EPSILON);
+
+            for pair in corner.windows(2) {
+                let (x, y) = pair[0];
+                let (next_x, next_y) = pair[1];
+                assert!(x * next_y > y * next_x);
+            }
+        }
+    }
+
+    #[test]
+    fn lean_pane_backgrounds() {
+        let cases = include_str!("../../tests/fixtures/pane-backgrounds.tsv");
+        assert_eq!(cases.lines().count(), 140);
+
+        for case in cases.lines() {
+            let mut fields = case.split('\t');
+            let [scale, offset, width, height, radius, cut] =
+                array::from_fn(|_| f32::from(fields.next().unwrap().parse::<u16>().unwrap()) / 4.);
+            let expected = match fields.next().unwrap() {
+                "-" => None,
+                count => Some(f32::from(count.parse::<u16>().unwrap())),
+            };
+            assert_eq!(fields.next(), None);
+
+            let pane = Bounds::new(
+                point(px(offset), px(offset)),
+                gpui::size(px(width), px(height)),
+            );
+            let clip =
+                Bounds::from_corners(point(px(offset + cut), pane.top()), pane.bottom_right());
+
+            let actual = squircle_body(pane, px(radius), clip, scale).map(|strips| {
+                let mut pixels = 0.;
+                for (i, strip) in strips.iter().enumerate() {
+                    assert!(
+                        strips[..i]
+                            .iter()
+                            .all(|other| strip.intersect(other).is_empty()),
+                        "{case}"
+                    );
+
+                    let visible = strip.intersect(&clip);
+                    if !visible.is_empty() {
+                        let width = f32::from(visible.size.width) * scale;
+                        let height = f32::from(visible.size.height) * scale;
+                        pixels = width.mul_add(height, pixels);
+                    }
+                }
+
+                pixels
+            });
+
+            assert_eq!(actual, expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn drop_outline_stays_concentric_and_squares_only_the_joined_corners() {
+        let pane = Bounds::from_corners(point(px(17.), px(31.)), point(px(617.), px(401.)));
+        let joined = Edges {
+            right: true,
+            bottom: true,
+            ..Edges::default()
+        };
+        let centers = panel_corners(pane, px(PANE_RADIUS), Edges::default());
+
+        for stroke in [0., metrics::BORDER / 2., metrics::BORDER] {
+            let inset = metrics::DROP_INSET + stroke;
+            let bounds = pane.inset(px(inset));
+            let radius = px(metrics::pane_radius(inset));
+            let corners = panel_corners(bounds, radius, Edges::default());
+            for ((actual, _), (expected, _)) in corners.into_iter().zip(centers) {
+                assert_eq!(actual, expected);
+            }
+
+            let floating = panel_corners(bounds, radius, joined);
+            assert_eq!(floating[0], (bounds.top_right(), px(0.)));
+            assert_eq!(floating[1], (bounds.bottom_right(), px(0.)));
+            assert_eq!(floating[2], (bounds.bottom_left(), px(0.)));
+            assert_eq!(floating[3], (centers[3].0, radius));
+        }
+    }
+
+    #[test]
+    fn joined_panes_have_one_stroke_and_square_internal_corners() {
+        let rect = |x, y, x2, y2| Bounds::from_corners(point(px(x), px(y)), point(px(x2), px(y2)));
+        let pane = rect(25., 20., 185., 140.);
+        let joined = Edges {
+            right: true,
+            bottom: true,
+            ..Edges::default()
+        };
+        assert_eq!(
+            panel_frame(pane, px(13.), joined),
+            rect(25., 20., 198., 153.)
+        );
+
+        let opposite = Edges {
+            left: true,
+            top: true,
+            ..Edges::default()
+        };
+        let next = rect(185., 140., 345., 260.);
+        assert_eq!(
+            panel_frame(next, px(13.), opposite),
+            rect(172., 127., 345., 260.)
+        );
+
+        for stroke in [px(0.5), px(1.)] {
+            let first = interior(pane, stroke, joined);
+            let second = interior(next, stroke, opposite);
+            assert_eq!(second.left() - first.right(), stroke);
+            assert_eq!(second.top() - first.bottom(), stroke);
+            assert_eq!(first.origin, pane.inset(stroke).origin);
+            assert_eq!(second.bottom_right(), next.inset(stroke).bottom_right());
+        }
+    }
+
+    #[test]
+    fn pane_strips_meet_without_overlap_inside_a_one_pixel_border() {
+        let rect = |left, top, right, bottom| {
+            Bounds::from_corners(point(px(left), px(top)), point(px(right), px(bottom)))
+        };
+
+        let pane = rect(0., 0., 110., 80.);
+        assert_eq!(
+            squircle_body(pane.inset(px(0.5)), px(13.5), pane, 2.),
+            Some([
+                rect(14., 0.5, 96., 14.),
+                rect(0.5, 14., 109.5, 66.),
+                rect(14., 66., 96., 79.5),
+            ])
+        );
+
+        assert!(squircle_body(pane.inset(px(0.5)), px(13.5), pane, 1.).is_none());
+        assert!(squircle_body(pane, px(14.), pane, 1.25).is_none());
+        assert!(squircle_body(rect(0., 0., 17., 80.), px(8.5), pane, 1.).is_none());
+
+        let clipped = rect(20.375, 0., 110., 80.);
+        assert!(squircle_body(pane, px(14.), clipped, 2.).is_none());
+    }
+}
