@@ -650,6 +650,204 @@ async fn a_slow_close_save_leaves_undo_available() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_hub_shares_one_subscription_and_removes_only_the_closed_host() -> Result<()> {
+    let first = Server::new();
+    let second = Server::new();
+    let (mut hub, inbox) = Hub::new();
+    let a = hub.connect(Host::directory(first.root())?);
+    let b = hub.connect(Host::directory(second.root())?);
+    timeout(WAIT, async {
+        while [a.identity(), b.identity()]
+            .iter()
+            .any(|id| hub.server(id).and_then(|s| s.current()).is_none())
+        {
+            let message = inbox.next().await.context("host feed stopped")?;
+            let _published = hub.receive(message);
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    let before = |hub: &Hub, host: &Host| {
+        Arc::clone(
+            &hub.server(host.identity())
+                .unwrap()
+                .current()
+                .unwrap()
+                .workspace,
+        )
+    };
+    let mut feed = hub
+        .subscribe(a.identity(), None)
+        .context("ungrouped windows")?;
+    assert!(feed.current().is_some());
+    let first_snapshot = before(&hub, &a);
+    let second_snapshot = before(&hub, &b);
+    let again = hub.connect(Host::directory(first.root())?);
+    assert!(Arc::ptr_eq(&first_snapshot, &before(&hub, &again)));
+    hub.disconnect(a.identity());
+    assert!(hub.server(a.identity()).is_none());
+    assert!(!timeout(WAIT, feed.changed()).await?);
+    assert!(feed.current().is_none());
+    assert!(Arc::ptr_eq(&second_snapshot, &before(&hub, &b)));
+    drop(hub);
+    first.stop();
+    second.stop();
+    Ok(())
+}
+
+#[tokio::test]
+async fn transferring_a_viewed_window_keeps_one_attachment_per_view() -> Result<()> {
+    let server = Server::new();
+    let window = window_id();
+    let mut client = Client::connect(&server, window).await?;
+    let from = client.create_session("Source").await?;
+    let to = client.create_session("Destination").await?;
+    let source = client
+        .hub
+        .subscribe(client.host.identity(), Some(from))
+        .context("source feed")?;
+    let destination = client
+        .hub
+        .subscribe(client.host.identity(), Some(to))
+        .context("destination feed")?;
+    let (process, mut screen) = client.launch(Target::Window(Some(from))).await?;
+    let name = format!("shell-{window}");
+    let plan = |view: &Workspace| {
+        view.viewer_plan(
+            ViewTerminal {
+                name: &name,
+                process: Some(process),
+                status: &ScreenStatus::Dormant,
+            },
+            Request::Focus,
+        )
+        .context("missing viewer plan")
+    };
+
+    let transfer = client
+        .state
+        .assign_tabs(vec![window], Some(to), Some(window))?;
+    let work = client.state.catalog_work(&client.host, transfer)?;
+    let Some(Finished::Catalog(result)) = client.state.finish(work.run(), Instant::now()) else {
+        bail!("lost tab transfer");
+    };
+    result?;
+    client
+        .wait(|state| state.tab(window).is_some_and(|tab| tab.session == Some(to)))
+        .await?;
+    assert!(
+        source
+            .current()
+            .unwrap()
+            .blocks()
+            .get(process.block)
+            .is_none()
+    );
+    assert!(
+        destination
+            .current()
+            .unwrap()
+            .blocks()
+            .get(process.block)
+            .is_some()
+    );
+    assert!(client.state.take_session_change(Some(window)));
+    assert!(
+        client
+            .state
+            .attach(
+                &client.host,
+                test_pane(99),
+                name.clone(),
+                plan(&client.state)?,
+                |_| { panic!("the duplicate viewer opened a stream") }
+            )
+            .is_none()
+    );
+
+    let mut another = Workspace::default();
+    another.update(
+        &client
+            .hub
+            .server(client.host.identity())
+            .unwrap()
+            .current()
+            .unwrap()
+            .workspace,
+    );
+    let input = another
+        .attach(
+            &client.host,
+            test_pane(1),
+            name.clone(),
+            plan(&another)?,
+            |_| true,
+        )
+        .context("one view consumed another view's attachment demand")?;
+    assert_eq!(input.viewer().active_pane(), Some(test_pane(1)));
+    drop(input);
+    assert!(screen.shell_pid()? > 0);
+
+    drop((screen, client));
+    server.stop();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restart_retires_old_input_before_reopening_the_confirmed_block() -> Result<()> {
+    let server = Server::persistent();
+    let window = window_id();
+    let mut client = Client::connect(&server, window).await?;
+    let (before, mut screen) = client.launch(Target::Window(None)).await?;
+    let name = format!("shell-{window}");
+    assert!(screen.shell_pid()? > 0);
+    let old_viewer = screen.input.viewer();
+
+    let server = server.restart();
+    client
+        .wait(|state| {
+            state
+                .process(&name)
+                .is_some_and(|process| process.boot != before.boot)
+        })
+        .await?;
+    let after = client.state.process(&name).context("restored process")?;
+    assert_eq!(before.block, after.block);
+    assert!(old_viewer.active_pane().is_none());
+    assert!(
+        screen
+            .input
+            .try_send(Input::UserBytes(b"stale input".to_vec()))
+            .is_err()
+    );
+
+    let plan = client
+        .state
+        .viewer_plan(
+            ViewTerminal {
+                name: &name,
+                process: Some(before),
+                status: &ScreenStatus::Disconnected,
+            },
+            Request::Resume,
+        )
+        .context("confirmed block did not resume")?;
+    assert_eq!(plan.process(), Some(after));
+    let mut recovered = client.attach(test_pane(1), name, plan)?;
+    assert!(
+        recovered
+            .input
+            .try_send(Input::UserBytes(b"early input".to_vec()))
+            .is_err()
+    );
+    assert!(recovered.shell_pid()? > 0);
+
+    drop((screen, recovered, client));
+    server.stop();
+    Ok(())
+}
+
 fn test_pane(number: usize) -> PaneId {
     kade_client::PaneIds::new()
         .nth(number - 1)
