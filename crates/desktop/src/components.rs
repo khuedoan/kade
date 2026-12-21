@@ -10,10 +10,15 @@ mod graphics;
 mod icons;
 /// Pane geometry, divider placement and directional focus.
 pub(crate) mod navigation;
+mod paint;
 
 pub(crate) use self::font::Metrics;
 pub use self::graphics::Screen;
 pub use self::icons::Icons;
+pub(crate) use self::paint::{
+    Cursor, CursorDecoration, PaneBackground, PaneCursor, PaneStyle, TextLayers, Viewport, paint,
+    paint_line,
+};
 
 /// Embedded terminal font, also used to render file previews.
 pub(crate) const FIRA_MONO: &[u8] = include_bytes!("../assets/FiraMono-Medium.ttf");
