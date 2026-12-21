@@ -28,6 +28,7 @@ mod lua;
 mod placement;
 mod rename;
 mod reservations;
+mod restore;
 mod session_creation;
 #[path = "../support/mod.rs"]
 mod support;
