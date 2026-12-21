@@ -1,6 +1,8 @@
 //! GPUI components for terminal panes and workspace controls.
 
 mod icons;
+/// Pane geometry, divider placement and directional focus.
+pub(crate) mod navigation;
 
 pub use self::icons::Icons;
 
