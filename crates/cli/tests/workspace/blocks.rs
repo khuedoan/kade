@@ -1,4 +1,5 @@
 mod lifetime;
+mod service_recovery;
 mod services;
 
 use crate::fixture;
