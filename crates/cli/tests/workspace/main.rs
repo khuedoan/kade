@@ -28,6 +28,7 @@ mod listing;
 mod lua;
 mod placement;
 mod recovery;
+mod reference;
 mod rename;
 mod reservations;
 mod restart;
