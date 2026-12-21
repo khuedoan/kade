@@ -27,6 +27,7 @@ mod launch_attach;
 mod listing;
 mod lua;
 mod placement;
+mod recovery;
 mod rename;
 mod reservations;
 mod restart;

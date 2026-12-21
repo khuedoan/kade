@@ -1,0 +1,12 @@
+replace	false	false	true	-
+replace	false	true	false	recovered
+replace	true	false	true	-
+replace	true	true	false	recovered
+clear	false	false	true	-
+clear	false	true	false	recovered
+clear	true	false	true	-
+clear	true	true	false	recovered
+other	false	false	false	first
+other	false	true	false	recovered
+other	true	false	false	first
+other	true	true	false	recovered
