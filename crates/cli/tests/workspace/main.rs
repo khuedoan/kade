@@ -6,6 +6,7 @@ mod activity;
 mod api_errors;
 mod automation;
 mod blocks;
+mod capacity;
 mod chunks;
 mod cli;
 mod clients;
