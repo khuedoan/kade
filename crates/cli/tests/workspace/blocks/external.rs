@@ -459,3 +459,105 @@ impl Drop for Descendant {
         }
     }
 }
+
+#[test]
+fn invalid_executable_manifests_refuse_host_startup() {
+    let runtime = fixture::private_runtime();
+    let socket = runtime.path().join("tty.sock");
+    let manifest = runtime.path().join("providers.json");
+    for (version, name, executable, error) in [
+        (2, "host-tool", "/bin/sh", "provider manifest version"),
+        (1, "dial-tunnel", "/bin/sh", "reserved provider name"),
+        (
+            1,
+            "host-tool",
+            "relative",
+            "absolute provider executable path",
+        ),
+    ] {
+        let value = json!({
+            "version":version,
+            "providers":[{
+                "name":name,"executable":executable,
+                "methods":{"status":{"args":{},"result":{}}},
+            }],
+        });
+        fs::write(&manifest, serde_json::to_vec(&value).unwrap()).unwrap();
+        let mut process = fixture::Process(
+            fixture::cli(&socket)
+                .env("KADE_PROVIDERS", &manifest)
+                .args(["host", "--bare"])
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(
+            !process
+                .wait("invalid provider manifest rejection")
+                .success()
+        );
+        let mut stderr = String::new();
+        process
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(stderr.contains(error), "{stderr}");
+    }
+}
+
+#[test]
+fn publisher_peers_cannot_discover_or_use_installed_providers() {
+    let host = Host::new();
+    let created = host.create(None);
+    let request = |request| {
+        let mut stream = fixture::connect(&host.socket);
+        let grant = json!({"id":vec![7;32],"forward":[8123],"reverse":[8123]});
+        frame::write_frame(
+            &mut stream,
+            PUBLISHED_PEER,
+            &serde_json::to_vec(&grant).unwrap(),
+        )
+        .unwrap();
+        framing::write_command(&mut stream, &ApiRequest::Block(request)).unwrap();
+        stream
+    };
+    let mut types = request(BlockRequest::Types);
+    loop {
+        let (tag, bytes) = frame::read_frame(&mut types).unwrap();
+        if tag == b'x' {
+            break;
+        }
+        assert_eq!(tag, b'm');
+        let info: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_ne!(info["kind"], "external");
+    }
+    let BlockMetadata::Service(ServiceSpec::External { name }) = created.metadata else {
+        panic!("expected an installed service");
+    };
+    for operation in [
+        BlockRequest::Create {
+            request_id: request_id(),
+            session: None,
+            provider: ServiceSpec::External { name },
+        },
+        BlockRequest::Inspect {
+            block: created.block,
+        },
+        BlockRequest::Close {
+            block: created.block,
+        },
+        BlockRequest::Method {
+            block: created.block,
+            request: BlockMethod::External {
+                name: "check".parse().unwrap(),
+                args: serde_json::from_str(ARGS).unwrap(),
+            },
+        },
+    ] {
+        assert_eq!(frame::read_frame(&mut request(operation)).unwrap().0, b'e');
+    }
+    assert!(!host.runtime.path().join("provider-pid").exists());
+}
