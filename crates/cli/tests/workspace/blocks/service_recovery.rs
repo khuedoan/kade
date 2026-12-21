@@ -624,3 +624,113 @@ fn malformed_tunnels_are_rejected_without_changing_saved_data() {
     assert!(diagnostic.contains("missing block"), "{diagnostic}");
     assert_eq!(snapshot(&db), invalid.to_string());
 }
+
+fn create_for_device(
+    socket: &Path,
+    session: SessionId,
+    provider: ServiceSpec<Option<NonZeroU16>>,
+    granted_port: NonZeroU16,
+) -> BlockDescriptor {
+    let grant = json!({"id": vec![21; 32], "forward": [granted_port], "reverse": [granted_port]});
+    let mut stream =
+        fixture::open_stream(socket, PUBLISHED_PEER, &serde_json::to_vec(&grant).unwrap());
+    framing::write_command(
+        &mut stream,
+        &ApiRequest::Block(BlockRequest::Create {
+            request_id: request_id(),
+            session: Some(session),
+            provider,
+        }),
+    )
+    .unwrap();
+    let (tag, body) = frame::read_frame(&mut stream).unwrap();
+    assert_eq!(tag, b't');
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[test]
+fn recovery_does_not_reopen_paths_plugins_or_device_tunnels() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let socket = root.join("tty.sock");
+    let files = root.join("files");
+    fs::create_dir(&files).unwrap();
+    let executable = root.join("provider");
+    let marker = root.join("provider-ran");
+    fixture::write_executable(
+        &executable,
+        &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+    );
+    let manifest = root.join("providers.json");
+    fs::write(
+        &manifest,
+        json!({
+            "version": 1,
+            "providers": [{
+                "name": "test-checker",
+                "executable": executable,
+                "methods": {"status": {"args": {}, "result": {}}},
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let start = || {
+        fixture::ready_host(
+            host_command(&socket).env("KADE_PROVIDERS", &manifest),
+            &socket,
+        )
+    };
+    let mut host = start();
+    let work: SessionCreateReceipt = fixture::json(&socket, &["session", "new", "Work"]);
+    let local_files: BlockDescriptor = fixture::json(
+        &socket,
+        &[
+            "block",
+            "new",
+            "Work",
+            "--kind",
+            "filesystem",
+            "--root",
+            files.to_str().unwrap(),
+        ],
+    );
+    let plugin: BlockDescriptor =
+        fixture::json(&socket, &["block", "new", "Work", "--kind", "test-checker"]);
+    let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+        .try_into()
+        .unwrap();
+    let create = |provider| create_for_device(&socket, work.id, provider, port);
+    let remote_files = create(ServiceSpec::Filesystem {
+        root: files.to_str().unwrap().into(),
+    });
+    let remote_listener = create(ServiceSpec::ListenTunnel { port: Some(port) });
+    let remote_dial = create(ServiceSpec::DialTunnel { port });
+    fixture::run(
+        &socket,
+        &["block", "assign", &remote_listener.block.to_string()],
+    );
+    let local_listener = listen(&socket, Some("Work"));
+    host.stop();
+
+    fs::rename(&files, root.join("old-files")).unwrap();
+    fs::create_dir(&files).unwrap();
+    let _host = start();
+    assert!(block(&socket, &local_listener.block.to_string()).is_some());
+    for service in [
+        local_files,
+        plugin,
+        remote_files,
+        remote_listener,
+        remote_dial,
+    ] {
+        assert!(block(&socket, &service.block.to_string()).is_none());
+    }
+    drop(TcpListener::bind(address(port)).expect("device port stayed free"));
+    assert!(!marker.exists());
+}
