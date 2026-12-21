@@ -1,3 +1,5 @@
+mod lifetime;
+
 use crate::fixture;
 use kade_protocol::api::block::TerminalBinding;
 use kade_protocol::api::catalog::Catalog;
