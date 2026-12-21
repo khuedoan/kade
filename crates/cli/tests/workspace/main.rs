@@ -17,6 +17,7 @@ mod fixture;
 mod flow;
 mod focus;
 mod graphics;
+mod hangup;
 mod headless;
 mod inspect;
 mod launch;
