@@ -2,11 +2,13 @@
 
 /// Terminal font selection and measurement.
 pub(crate) mod font;
+mod graphics;
 mod icons;
 /// Pane geometry, divider placement and directional focus.
 pub(crate) mod navigation;
 
 pub(crate) use self::font::Metrics;
+pub use self::graphics::Screen;
 pub use self::icons::Icons;
 
 /// Embedded terminal font, also used to render file previews.
