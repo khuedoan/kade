@@ -1,0 +1,27 @@
+//! GPUI components for terminal panes and workspace controls.
+
+/// Embedded terminal font, also used to render file previews.
+pub(crate) const FIRA_MONO: &[u8] = include_bytes!("../assets/FiraMono-Medium.ttf");
+/// Fallback face for symbols absent from the terminal font.
+pub(crate) const FIRA_CODE_NERD_MONO: &[u8] =
+    include_bytes!("../assets/FiraCodeNerdFontMono-Regular.ttf");
+
+/// Default sidebar width in logical pixels.
+pub const WORKSPACE_SIDEBAR_WIDTH: i32 = 240;
+
+/// Encode a private invitation as square rows of dark and light QR modules.
+///
+/// # Errors
+/// Fails if the invitation cannot fit in a QR code.
+pub fn invitation_qr(invitation: &str) -> anyhow::Result<Vec<Vec<bool>>> {
+    let code = qrcode::QrCode::new(invitation)?;
+    Ok(code
+        .to_colors()
+        .chunks(code.width())
+        .map(|row| {
+            row.iter()
+                .map(|color| *color == qrcode::Color::Dark)
+                .collect()
+        })
+        .collect())
+}

@@ -1,8 +1,11 @@
 //! Kade desktop application and client connections.
 
+mod components;
+
 pub mod connection;
 mod running_pair;
 
+pub use crate::components::{WORKSPACE_SIDEBAR_WIDTH, invitation_qr};
 use kade_config::theme;
 
 #[cfg(test)]
