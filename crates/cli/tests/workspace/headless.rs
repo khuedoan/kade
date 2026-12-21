@@ -528,6 +528,128 @@ async fn close_and_undo_an_empty_session_from_a_headless_view() -> Result<()> {
     Ok(())
 }
 
+async fn close_during_slow_save(server: &Server, work: Work) -> Result<Reply> {
+    use rusqlite::{Connection, ErrorCode};
+
+    let before = server.version();
+    let path = server.path("kade/resume.sqlite3");
+    let reader = Connection::open(&path)?;
+    let probe = Connection::open(&path)?;
+    probe.busy_timeout(Duration::ZERO)?;
+    reader.execute_batch("BEGIN; SELECT snapshot FROM workspaces;")?;
+    let reply = spawn_blocking(move || work.run());
+    wait_for("close waiting for its durable save", || {
+        match probe.execute_batch("BEGIN IMMEDIATE") {
+            Ok(()) => {
+                probe.execute_batch("ROLLBACK").unwrap();
+                None
+            }
+            Err(error) if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => Some(()),
+            Err(error) => panic!("cannot check the close save: {error}"),
+        }
+    });
+    assert_eq!(server.version(), before);
+    sleep(Duration::from_millis(1_250)).await;
+    reader.execute_batch("ROLLBACK")?;
+    Ok(reply.await?)
+}
+
+#[tokio::test]
+async fn a_slow_close_save_leaves_undo_available() -> Result<()> {
+    #[derive(Clone, Copy)]
+    enum Selection {
+        Session,
+        Tabs,
+        Panes,
+    }
+
+    let runtime = private_runtime();
+    set_undo_period(runtime.path(), 1);
+    let server = Server::with_storage(runtime, true);
+    let window = window_id();
+    let mut client = Client::connect(&server, window).await?;
+    let id = client.create_session("Work").await?;
+    let (shell, _screen) = client.launch(Target::Window(None)).await?;
+    for (selection, name) in [
+        (Selection::Session, "Work"),
+        (Selection::Tabs, "Tab"),
+        (Selection::Panes, "Editor"),
+    ] {
+        let work = match selection {
+            Selection::Session => {
+                let request = client.state.close_session(id, None)?;
+                client.state.close_work(&client.host, request)?
+            }
+            Selection::Tabs => {
+                let tab = client.state.review_tab(window, Some(shell))?;
+                let request = client.state.close_tabs(window, vec![tab], name.into())?;
+                client.state.close_work(&client.host, request)?
+            }
+            Selection::Panes => {
+                let (editor, _screen) = client.launch(Target::Split(shell)).await?;
+                let submission = client.state.close_panes(
+                    window,
+                    vec![PaneClose {
+                        process: editor,
+                        title: name.into(),
+                    }],
+                )?;
+                let Submission::Send(ready) = submission else {
+                    bail!("close queued in an idle window");
+                };
+                let Dispatch::Worker(work) = client.state.dispatch_structure(
+                    &client.host,
+                    ready,
+                    |_| unreachable!(),
+                    |_| unreachable!(),
+                ) else {
+                    bail!("close waited for a launch");
+                };
+                work
+            }
+        };
+        let is_visible = |state: &Workspace| match selection {
+            Selection::Session => state.session_name(id).is_some(),
+            Selection::Tabs => state.tab(window).is_some(),
+            Selection::Panes => state.process("editor").is_some(),
+        };
+        assert!(is_visible(&client.state));
+        let reply = close_during_slow_save(&server, work).await?;
+        let closed = match client.state.finish(reply, Instant::now()) {
+            Some(Finished::Closed(result)) => result?,
+            Some(Finished::Structure(edit)) => {
+                let structure::Change::Closed(closed) = edit.result? else {
+                    bail!("missing pane close");
+                };
+                closed
+            }
+            _ => bail!("lost close"),
+        };
+        client.wait(|state| !is_visible(state)).await?;
+        assert!(
+            closed.expires_in.is_some(),
+            "save used up the Undo period for {name}"
+        );
+        assert_eq!(
+            client.state.undo_label(Instant::now()).as_deref(),
+            Some(name)
+        );
+        let work = client.undo_work()?;
+        let Some(Finished::Undone(result)) = client.state.finish(work.run(), Instant::now()) else {
+            bail!("lost Undo");
+        };
+        result?;
+        client.wait(is_visible).await?;
+        let restored = client.state.take_restored().context("missing restore")??;
+        if matches!(selection, Selection::Session) {
+            assert_eq!(restored.session, Some(id));
+        } else {
+            assert_eq!(restored.windows[0].0.id, window);
+        }
+    }
+    Ok(())
+}
+
 fn test_pane(number: usize) -> PaneId {
     kade_client::PaneIds::new()
         .nth(number - 1)
