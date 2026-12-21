@@ -454,3 +454,255 @@ fn a_directory_change_survives_a_host_crash_without_a_layout_edit() {
         assert_eq!(cwd.trim_end(), expected.to_str().unwrap(), "{name}");
     }
 }
+
+fn terminal_output(path: &Path) -> String {
+    fixture::wait_for("terminal wrote fixture output", || {
+        let value = fs::read_to_string(path).ok()?;
+        (!value.is_empty()).then_some(value)
+    })
+}
+
+fn save_resume_hint(database: &Path, socket: &Path, project: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let hint = json!({"argv": ["/bin/sh"], "cwd": project}).to_string();
+    let store = rusqlite::Connection::open(database).unwrap();
+    let block: String = store
+        .query_row(
+            "SELECT json_extract(snapshot, '$.shells[#-1].block_id') FROM workspaces",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO workspace_hints VALUES (?1, ?2, NULL, ?3)",
+            rusqlite::params![
+                socket.canonicalize().unwrap().as_os_str().as_bytes(),
+                block,
+                hint
+            ],
+        )
+        .unwrap();
+    block
+}
+
+#[test]
+fn a_clean_restart_restores_shell_order_layout_and_working_directory() {
+    let runtime = fixture::private_runtime();
+    let project = runtime.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+
+    let workspace = |command: &Value| {
+        let bytes = serde_json::to_vec(command).unwrap();
+        frame::read_frame(&mut fixture::open_stream(&socket, COMMAND, &bytes)).unwrap()
+    };
+
+    let pane_order = || fixture::pane_names(&socket);
+    let saved_tab = || serde_json::to_value(&fixture::observe(&socket)().1[0].layout).unwrap();
+
+    let second = fixture::detached_shell(&socket);
+    let first_pid = runtime.path().join("first-pid");
+    let command = format!(
+        "cd '{}' && echo $$ > '{}'",
+        project.display(),
+        first_pid.display()
+    );
+    fixture::run(&socket, &["send", "--submit", &second, &command]);
+    let first_pid = terminal_output(&first_pid);
+
+    let job = fixture::run(&socket, &["run", "--", "/bin/sh", "-c", "exec sleep 30"]);
+    let (catalog, _) = fixture::observe(&socket)();
+    let main = catalog.process("main").unwrap().block;
+    let tab = json!({
+        "name": "Work",
+        "blocks": [catalog.process(&second).unwrap().block, main],
+        "tree": {"k": "s", "d": "x", "r": 0.65, "a": {"k": "p", "i": 0}, "b": {"k": "p", "i": 1}},
+    });
+    let mut placement = tab.clone();
+    placement["blocks"] = json!([
+        fixture::process(&socket, &second),
+        fixture::process(&socket, "main")
+    ]);
+    assert_eq!(
+        workspace(&json!({"op": "window.create", "id": "5".repeat(32), "layout": placement})).0,
+        b't'
+    );
+    assert!(pane_order().iter().any(|name| name == job.trim()));
+    host.stop();
+
+    let (mut host, _) = fixture::spawn_host(runtime.path(), true);
+    assert_eq!(pane_order(), ["main", second.as_str()]);
+    assert_eq!(saved_tab(), tab);
+
+    let directory = runtime.path().join("restored-directory");
+    let second_pid = runtime.path().join("second-pid");
+    let command = format!(
+        "pwd > '{}'; echo $$ > '{}'",
+        directory.display(),
+        second_pid.display()
+    );
+    fixture::run(&socket, &["send", "--submit", &second, &command]);
+    assert_eq!(
+        terminal_output(&directory).trim(),
+        project.to_str().unwrap()
+    );
+    assert_ne!(terminal_output(&second_pid), first_pid);
+
+    fixture::run(&socket, &["send", "--submit", &second, "exit"]);
+    fixture::wait_for("closed shell left the catalog", || {
+        (pane_order() == ["main"]).then_some(())
+    });
+
+    let id: WindowId = "33333333333333333333333333333333".parse().unwrap();
+    let create = fixture::new_tab(id);
+    assert_eq!(workspace(&serde_json::to_value(create).unwrap()).0, b't');
+
+    let database = runtime.path().join("kade/resume.sqlite3");
+    let block = save_resume_hint(&database, &socket, &project);
+    let close = fixture::close_tab(&socket, id);
+    let receipt = fixture::read_close_receipt(fixture::send(&socket, &close)).unwrap();
+    assert!(
+        matches!(close, ApiRequest::Window(WindowRequest::Close { close, .. }) if close == receipt.close)
+    );
+    assert_eq!(fixture::observe(&socket)().0.version, receipt.version);
+    host.stop();
+
+    let (_host, _) = fixture::spawn_host(runtime.path(), true);
+    assert_eq!(pane_order(), ["main"]);
+
+    let store = rusqlite::Connection::open(database).unwrap();
+    let mut hints = store
+        .prepare("SELECT 1 FROM workspace_hints WHERE block_id = ?1")
+        .unwrap();
+    assert!(!hints.exists([block]).unwrap());
+
+    let surviving = saved_tab();
+    assert_eq!(surviving["blocks"], json!([main]));
+    assert_eq!(surviving["tree"], json!({"k": "p", "i": 0}));
+}
+
+#[test]
+fn restart_restores_pane_labels_without_replaying_focus_or_environment() {
+    let host = Host::persistent();
+    host.run(&[
+        "window",
+        "new",
+        "--label",
+        "Editor",
+        "--env",
+        "KADE_TEMPORARY=test",
+        "--focus",
+    ]);
+
+    let host = host.restart();
+    let catalog: Value = host.json(&["api", "catalog"]);
+    assert!(catalog.get("focus").is_none());
+    let pane = &catalog["terminals"][1];
+    assert_eq!(pane["label"], "Editor");
+
+    let name = pane["name"].as_str().unwrap();
+    host.run(&[
+        "send",
+        "--submit",
+        name,
+        r#"echo "value=${KADE_TEMPORARY-unset}""#,
+    ]);
+    fixture::wait_for("restored shell with default environment", || {
+        host.run(&["capture", name])
+            .contains("value=unset")
+            .then_some(())
+    });
+}
+
+#[test]
+fn restoring_terminal_text_at_shutdown_requires_host_opt_in() {
+    for (source, enabled) in [
+        ("return {}", false),
+        ("return { workspace = { restore_scrollback = true } }", true),
+        (
+            r#"return { workspace = { restore_scrollback = true }, shortcuts = { bindings = { ["alt+d"] = "Missing command" } } }"#,
+            false,
+        ),
+    ] {
+        let runtime = fixture::private_runtime();
+        let config = runtime.path().join("config/kade");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("config.lua"), source).unwrap();
+
+        let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+        fixture::run(
+            &socket,
+            &[
+                "send",
+                "--submit",
+                "main",
+                "printf 'previous-%s\\n' session",
+            ],
+        );
+        fixture::wait_for("terminal output", || {
+            fixture::run(&socket, &["capture", "main"])
+                .contains("previous-session")
+                .then_some(())
+        });
+        host.stop();
+
+        let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+        let output = fixture::run(&socket, &["capture", "main"]);
+        assert_eq!(output.contains("previous-session"), enabled, "{output}");
+        assert_eq!(output.contains("[Kade restored previous output]"), enabled);
+        host.stop();
+
+        fs::write(config.join("config.lua"), "return {}").unwrap();
+        let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+        assert!(!fixture::run(&socket, &["capture", "main"]).contains("previous-session"));
+    }
+}
+
+#[test]
+fn oversized_saved_history_cannot_block_startup() {
+    let runtime = fixture::private_runtime();
+    let config = runtime.path().join("config/kade");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.lua"),
+        "return { workspace = { restore_scrollback = true } }",
+    )
+    .unwrap();
+
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    fixture::run(&socket, &["capture", "main"]);
+    host.stop();
+
+    let history = format!("discard-me\n{}\nlast-saved-line", "界".repeat(100_000));
+    let store = rusqlite::Connection::open(runtime.path().join("kade/resume.sqlite3")).unwrap();
+    assert_eq!(
+        store
+            .execute(
+                "UPDATE workspaces SET snapshot = json_set(snapshot, '$.shells[0].scrollback', ?1)",
+                [history],
+            )
+            .unwrap(),
+        1
+    );
+    drop(store);
+
+    let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+    assert_eq!(fixture::pane_names(&socket), ["main"]);
+
+    let output = fixture::run(&socket, &["capture", "main", "--scrollback"]);
+    assert!(!output.contains("discard-me"));
+    assert!(output.contains("last-saved-line"));
+    assert!(output.contains("[Kade restored previous output]"));
+    assert!(!output.contains('\u{fffd}'));
+
+    fixture::run(
+        &socket,
+        &["send", "--submit", "main", "printf 'live-%s\\n' shell"],
+    );
+    fixture::wait_for("fresh input after restored history", || {
+        fixture::run(&socket, &["capture", "main"])
+            .contains("live-shell")
+            .then_some(())
+    });
+}
