@@ -434,6 +434,18 @@ impl PaneEdge {
     }
 }
 
+/// Create the top control strip for a compact workspace.
+#[must_use]
+pub(crate) fn compact_toolbar(ui: Ui) -> Div {
+    div()
+        .w_full()
+        .h(px(COMPACT_TOOLBAR_HEIGHT))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .bg(rgb(ui.chrome))
+}
+
 /// Resolve sidebar colors for the current theme.
 #[must_use]
 pub fn sidebar_colors(ui: Ui) -> Ui {
@@ -443,4 +455,250 @@ pub fn sidebar_colors(ui: Ui) -> Ui {
         muted: ui.sidebar_muted.unwrap_or(ui.muted),
         ..ui
     }
+}
+
+/// Build the workspace sidebar at the requested logical width.
+#[must_use]
+pub(crate) fn tab_sidebar(ui: Ui, width: i32) -> Div {
+    div()
+        .w(Pixels::from(f64::from(width)))
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .bg(rgb(ui.chrome))
+}
+
+/// Create the scrollable list of workspace tabs.
+#[must_use]
+pub(crate) fn tab_list() -> Stateful<Div> {
+    div()
+        .id("workspace-tabs")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(px(10.))
+        .py(px(3.))
+}
+
+/// Return whether the window width calls for compact controls.
+#[must_use]
+pub(crate) const fn compact(width: i32) -> bool {
+    width < COMPACT_WIDTH
+}
+
+/// Controls for the page that contains the focused pane.
+pub(crate) struct PanePage<'order, Id> {
+    /// The visible panes in layout order.
+    pub(crate) panes: &'order [Id],
+    /// Show the pane picker when some panes do not fit.
+    pub(crate) overflow: bool,
+}
+
+/// Reserve the width of Add and, only on overflow, More. Both are narrower than a pane.
+#[must_use]
+pub(crate) fn pane_page<Id: Copy + Eq>(
+    width: f32,
+    order: &[Id],
+    focused: Option<Id>,
+) -> PanePage<'_, Id> {
+    const INSETS: f32 = 3. * metrics::BUTTON_GAP;
+    let available = width - INSETS - PANE_RAIL_BUTTON;
+    let capacity = navigation::slots(available, PANE_RAIL_HEIGHT);
+    if order.len() <= capacity {
+        return PanePage {
+            panes: order,
+            overflow: false,
+        };
+    }
+
+    let visible = navigation::slots(available - PANE_RAIL_BUTTON, PANE_RAIL_HEIGHT);
+    let current = order
+        .iter()
+        .position(|&id| Some(id) == focused)
+        .unwrap_or(0);
+    let start = current / visible.max(1) * visible;
+    let end = (start + visible).min(order.len());
+
+    PanePage {
+        panes: &order[start..end],
+        overflow: true,
+    }
+}
+
+/// Create the compact pane switcher below the grid.
+#[must_use]
+pub(crate) fn pane_rail(ui: Ui) -> Div {
+    div()
+        .w_full()
+        .h(px(PANE_RAIL_HEIGHT))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .px(px(metrics::BUTTON_GAP))
+        .gap(px(metrics::BUTTON_GAP))
+        .border_t_1()
+        .border_color(rgb(ui.edge))
+        .bg(rgb(ui.chrome))
+}
+
+/// Build a compact pane selector with an optional activity mark.
+pub(crate) fn pane_chip(
+    ui: Ui,
+    icon: impl IntoElement,
+    selected: bool,
+    indicator: Option<ActivityIndicator>,
+) -> Div {
+    div()
+        .relative()
+        .size(px(36.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(selected, |chip| chip.bg(rgb(ui.selection)))
+        .child(icon)
+        .when_some(indicator, |chip, indicator| {
+            chip.child(
+                div()
+                    .absolute()
+                    .top(px(5.))
+                    .right(px(5.))
+                    .child(indicator.dot()),
+            )
+        })
+}
+
+/// Arrange an optional icon, title and path within the available header width.
+#[must_use]
+pub(crate) fn pane_title(
+    ui: Ui,
+    title: impl Into<SharedString>,
+    path: Option<&str>,
+    icon: Option<AnyElement>,
+) -> Div {
+    div()
+        .h_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(metrics::STEP))
+        .children(icon)
+        .child(title_and_path(ui, title.into(), path).flex_auto())
+}
+
+/// Build a pane header with selectable emphasis, activity and horizontal padding.
+pub(crate) fn pane_header(
+    ui: Ui,
+    title: impl IntoElement,
+    selected: bool,
+    indicator: Option<ActivityIndicator>,
+    padding: f32,
+    background: Option<AnyElement>,
+) -> Div {
+    div()
+        .h(px(PANE_HEADER_HEIGHT))
+        .flex_shrink_0()
+        .px(px(padding))
+        .flex()
+        .items_center()
+        .gap(px(metrics::STEP))
+        .text_size(px(metrics::LABEL))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(if selected { ui.title } else { ui.muted }))
+        .children(background)
+        .child(title)
+        .child(div().ml(gpui::auto()))
+        .when_some(indicator, |row, indicator| row.child(indicator.dot()))
+}
+
+fn title_and_path(ui: Ui, title: SharedString, path: Option<&str>) -> Div {
+    let row = div().flex_1().min_w_0().truncate();
+    let Some(path) = path.filter(|s| !s.is_empty()) else {
+        return row.child(title);
+    };
+
+    let text = format!("{title} {path}");
+    let range = text.len() - path.len()..text.len();
+    let muted = HighlightStyle {
+        color: Some(rgb(ui.muted).into()),
+        ..Default::default()
+    };
+
+    row.child(StyledText::new(text).with_highlights([(range, muted)]))
+}
+
+#[must_use]
+pub(crate) fn program_icon(program: Option<&str>, title: &str) -> &'static str {
+    let name = program.map_or(title, |path| path.rsplit('/').next().unwrap_or(path));
+    let name = name.trim().trim_start_matches('-').to_ascii_lowercase();
+    match name.as_str() {
+        "claude" | "claude code" => "star",
+        "codex" => "package",
+        "opencode" => "panels-top-left",
+        "nvim" | "vim" | "hx" | "emacs" | "nano" => "code",
+        "git" | "lazygit" | "tig" => "git-branch",
+        "ssh" | "mosh" => "server",
+        "psql" | "mysql" | "sqlite3" => "database",
+        "" | "terminal" | "shell" | "sh" | "bash" | "dash" | "fish" | "ksh" | "zsh" | "nu"
+        | "pwsh" => "terminal",
+        _ if program.is_none() => "terminal",
+        _ => "layers",
+    }
+}
+
+#[must_use]
+pub(crate) fn tab_icon(ui: Ui, symbol: &'static str) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .w(px(metrics::TAB_ICON))
+        .h(px(metrics::TAB_ICON))
+        .rounded(px(5.))
+        .bg(rgb(ui.surface))
+        .border_1()
+        .border_color(rgb(ui.edge))
+        .child(buttons::icon(
+            symbol,
+            13.,
+            readable_accent(ui.accent, ui.surface),
+        ))
+}
+
+/// Display a tab name and path with optional icon and activity indicator.
+#[must_use]
+pub(crate) fn tab_row(
+    ui: Ui,
+    title: SharedString,
+    path: Option<&str>,
+    selected: bool,
+    icon: Option<Div>,
+    indicator: Option<ActivityIndicator>,
+) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(metrics::tab_label_gap(metrics::TAB_ICON)))
+        .px(px(metrics::tab_icon_padding(
+            metrics::TAB_ICON,
+            metrics::BORDER,
+        )))
+        .my(px(metrics::BORDER))
+        .h(px(metrics::ROW_HEIGHT))
+        .rounded_full()
+        .border_1()
+        .border_color(transparent_black())
+        .when(selected, |row| {
+            row.bg(rgb(ui.selection)).border_color(rgb(ui.focus))
+        })
+        .text_size(px(metrics::LABEL))
+        .text_color(rgb(ui.title))
+        .children(icon)
+        .child(title_and_path(ui, title, path).font_weight(FontWeight::MEDIUM))
+        .when_some(indicator, |row, indicator| row.child(indicator.dot()))
 }
