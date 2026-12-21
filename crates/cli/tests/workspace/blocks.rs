@@ -1,3 +1,5 @@
+mod external;
+
 mod lifetime;
 mod service_recovery;
 mod services;
