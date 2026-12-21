@@ -1,4 +1,5 @@
 mod lifetime;
+mod services;
 
 use crate::fixture;
 use kade_protocol::api::block::TerminalBinding;
