@@ -603,3 +603,95 @@ read -r line
         assert!(prompt.exists(), "{path_file}");
     }
 }
+
+#[test]
+fn codex_clears_the_previous_conversation_when_the_new_one_has_no_file() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let transcript = root.join("transcript");
+    write_event(root, "Stop", &transcript, root);
+    let next = json!({
+        "hook_event_name": "SessionStart",
+        "session_id": "6aea8a66-d058-4739-aa41-a70df39a9a75",
+        "transcript_path": null,
+        "cwd": root
+    });
+    fs::write(root.join("next.json"), next.to_string()).unwrap();
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    fixture::write_executable(
+        &bin.join("codex"),
+        &format!(
+            r#"#!/bin/sh
+printf '%s' "$KADE_BLOCK" > block
+{DETACH} '{HOST}' skill hook codex < hook.json > stop.out
+read -r line
+{DETACH} '{HOST}' skill hook codex < next.json > start.out && mv start.out context.json
+read -r line
+"#
+        ),
+    );
+    let socket = root.join("tty.sock");
+    let path = fixture::search_path(&[&bin]);
+    let _host =
+        fixture::spawn_host_with_path(root, &socket, Path::new("/bin/sh"), true, Some(&path));
+    fixture::run(&socket, &["send", "--submit", "main", "codex"]);
+    wait_for_hint(root);
+    assert_eq!(fs::read(root.join("stop.out")).unwrap(), b"");
+    fixture::run(&socket, &["send", "--submit", "main", "next"]);
+    let db = Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    fixture::wait_for("the new conversation to clear the previous one", || {
+        db.query_row(
+            "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM workspace_hints)",
+            [],
+            |_| Ok(()),
+        )
+        .ok()
+    });
+    let output = fixture::wait_for("the Codex session context", || {
+        fs::read(root.join("context.json")).ok()
+    });
+    let response: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let hook = &response["hookSpecificOutput"];
+    assert_eq!(hook["hookEventName"], "SessionStart");
+    let block = fs::read_to_string(root.join("block")).unwrap();
+    assert_ne!(block, "");
+    assert!(
+        hook["additionalContext"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("Current block ID: {block}."))
+    );
+}
+
+#[test]
+fn detached_hook_cannot_write_a_report_to_redirected_output() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let program = root.join("claude");
+    write_event(root, "SessionStart", &root.join("transcript"), root);
+    fixture::write_executable(
+        &program,
+        &format!(
+            "#!/bin/sh\n{DETACH} '{HOST}' skill hook claude < hook.json > context && echo finished > done\nread -r line\n"
+        ),
+    );
+
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    fixture::run(
+        &socket,
+        &["send", "--submit", "main", "./claude > redirected"],
+    );
+    fixture::wait_for("the detached hook finished", || {
+        root.join("done").exists().then_some(())
+    });
+
+    assert!(
+        fs::read_to_string(root.join("context"))
+            .unwrap()
+            .contains("Kade")
+    );
+    assert_eq!(fs::read(root.join("redirected")).unwrap(), b"");
+
+    host.stop();
+}
