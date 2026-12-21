@@ -477,3 +477,193 @@ fn a_second_partial_start_cannot_repeat_an_agent_command() {
     let attempts = fs::read_to_string(root.join("attempts")).unwrap_or_default();
     assert!(matches!(attempts.as_str(), "" | "attempt\n"), "{attempts}");
 }
+
+fn verify_directories(root: &Path, socket: &Path, panes: &[TerminalResource], enter: bool) {
+    for (n, pane) in panes.iter().enumerate() {
+        let directory = root.join(format!("project {n}"));
+        let report = root.join(format!("report-{enter}-{n}"));
+        let probe = format!("pwd > '{}'", report.display());
+        let command = if enter {
+            fs::create_dir(&directory).unwrap();
+            format!("cd '{}' && {probe}", directory.display())
+        } else {
+            probe
+        };
+
+        fixture::run(socket, &["send", "--submit", &pane.name, &command]);
+
+        let actual = fixture::wait_for("shell working directory", || {
+            fs::read_to_string(&report)
+                .ok()
+                .filter(|value| !value.is_empty())
+        });
+        assert_eq!(Path::new(actual.trim()), directory, "{pane:?}");
+    }
+}
+
+#[test]
+fn restart_requires_the_original_block_even_when_the_name_matches() {
+    let watch = |socket: &Path, expected: Address| {
+        let mut stream = fixture::open_stream(
+            socket,
+            BOUND,
+            &expected.open(AttachMode::Watch, "main").encode(),
+        );
+        frame::read_frame(&mut stream).unwrap()
+    };
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    let (op, bytes) = watch(&socket, Address::Lookup);
+    assert_eq!(op, BOUND);
+    let original = Address::decode(&bytes).unwrap();
+    host.stop();
+
+    let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+    let recover = |socket: &Path| {
+        let catalog: Catalog = fixture::json(socket, &["api", "catalog"]);
+        recovery(original, catalog.process("main"))
+    };
+    assert_eq!(watch(&socket, Address::Bound(original)).0, b'e');
+    let (op, bytes) = watch(&socket, Address::Bound(recover(&socket).unwrap()));
+    assert_eq!(op, BOUND);
+    let restored = Address::decode(&bytes).unwrap();
+    assert_eq!(restored.block, original.block);
+    assert_ne!(restored.boot, original.boot);
+    assert_ne!(restored.process, original.process);
+
+    let other = fixture::private_runtime();
+    let (_other, socket) = fixture::spawn_host(other.path(), true);
+    assert_eq!(recover(&socket), None);
+    let (op, error) = watch(&socket, Address::Bound(original));
+    assert_eq!(op, b'e');
+    assert_eq!(Rejection::decode(&error).unwrap().code, ErrorCode::Replaced);
+}
+
+fn split_first_tab(socket: &Path) -> String {
+    let tabs = fixture::run(socket, &["window", "list"]);
+    let tab: Value = serde_json::from_str(tabs.lines().next().unwrap()).unwrap();
+    let id = tab["id"].as_str().unwrap();
+    fixture::run(
+        socket,
+        &[
+            "window",
+            "split",
+            id,
+            tab["layout"]["blocks"][0].as_str().unwrap(),
+            "down",
+            "--percent",
+            "30",
+        ],
+    );
+    id.to_owned()
+}
+
+#[test]
+fn lean_workspace_recovery_preserves_the_last_layout() {
+    let runtime = fixture::private_runtime();
+    let root = runtime.path();
+    let (mut host, socket) = fixture::spawn_host(root, true);
+    fixture::run(&socket, &["session", "new", "Work"]);
+
+    for n in 1..=16 {
+        fixture::run(
+            &socket,
+            &[
+                "window",
+                "new",
+                "--session",
+                "Work",
+                "--label",
+                &format!("Editor {n}"),
+            ],
+        );
+    }
+
+    let id = split_first_tab(&socket);
+    let tabs = fixture::run(&socket, &["window", "list"]);
+    let before: Catalog = fixture::json(&socket, &["api", "catalog"]);
+    verify_directories(root, &socket, &before.terminals, true);
+    host.stop();
+
+    let db = Connection::open(root.join("kade/resume.sqlite3")).unwrap();
+    let read = || {
+        db.query_row("SELECT snapshot FROM workspaces", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+
+    let write = |text: &str| {
+        assert_eq!(
+            db.execute("UPDATE workspaces SET snapshot=?1", [text])
+                .unwrap(),
+            1
+        );
+    };
+
+    let original = read();
+    let mut duplicate: Value = serde_json::from_str(&original).unwrap();
+    duplicate["shells"][1]["block_id"] = duplicate["shells"][0]["block_id"].clone();
+    write(&duplicate.to_string());
+    assert!(failed_start(root, false).contains("duplicate saved shell"));
+    assert_eq!(read(), duplicate.to_string());
+    let mut orphan: Value = serde_json::from_str(&original).unwrap();
+    orphan["windows"][0]["layout"]["blocks"][0] = json!("11111111111111111111111111111111");
+    write(&orphan.to_string());
+    assert!(failed_start(root, false).contains("missing block"));
+    assert_eq!(read(), orphan.to_string());
+    let trace = include_str!("../fixtures/workspace-recovery.tsv");
+    assert_eq!(trace.lines().count(), 6);
+
+    for line in trace.lines() {
+        let [case, ready, unchanged]: [&str; 3] =
+            line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+
+        let mut saved: Value = serde_json::from_str(&original).unwrap();
+        let message = match case {
+            "future" => {
+                saved["version"] = json!(999);
+                "version"
+            }
+            "unreadable" => {
+                saved["windows"][0]["layout"]["blocks"] = json!({"future": 1});
+                "read"
+            }
+            "missing" => {
+                saved["shells"].as_array_mut().unwrap().remove(1);
+                "missing"
+            }
+            "duplicate" => {
+                saved["windows"][1]["id"] = saved["windows"][0]["id"].clone();
+                "duplicate"
+            }
+            "partial" => "open files",
+            "retry" => "",
+            _ => panic!("unknown startup case {case}"),
+        };
+
+        let snapshot = saved.to_string();
+        write(&snapshot);
+
+        if ready == "true" {
+            let (_host, socket) = fixture::spawn_host(root, true);
+            assert_eq!(fixture::run(&socket, &["window", "list"]), tabs);
+            let after: Catalog = fixture::json(&socket, &["api", "catalog"]);
+            assert_ne!(after.version.epoch, before.version.epoch);
+            assert_eq!(after.terminals.len(), before.terminals.len());
+            for (saved, restored) in before.terminals.iter().zip(&after.terminals) {
+                assert_eq!(restored.name, saved.name);
+                assert_eq!(restored.block_id, saved.block_id);
+                assert_eq!(restored.label, saved.label);
+                assert_ne!(restored.process_id, saved.process_id);
+            }
+            verify_directories(root, &socket, &after.terminals, false);
+            fixture::run(&socket, &["window", "rename", &id, "Restored"]);
+        } else {
+            let error = failed_start(root, case == "partial");
+            assert!(error.to_lowercase().contains(message), "{case}: {error}");
+        }
+
+        assert_eq!(read() == snapshot, unchanged == "true", "{line}");
+    }
+}

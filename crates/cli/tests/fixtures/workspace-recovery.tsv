@@ -1,0 +1,6 @@
+partial	false	true
+future	false	true
+unreadable	false	true
+missing	false	true
+duplicate	false	true
+retry	true	false
