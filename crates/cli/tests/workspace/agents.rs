@@ -1,5 +1,7 @@
 //! Exercise the installed hook protocol and observe what the restarted process receives.
 
+mod real;
+
 use crate::fixture::{self, HOST};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
