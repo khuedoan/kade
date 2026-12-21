@@ -1,9 +1,12 @@
 //! GPUI components for terminal panes and workspace controls.
 
+/// Terminal font selection and measurement.
+pub(crate) mod font;
 mod icons;
 /// Pane geometry, divider placement and directional focus.
 pub(crate) mod navigation;
 
+pub(crate) use self::font::Metrics;
 pub use self::icons::Icons;
 
 /// Embedded terminal font, also used to render file previews.
