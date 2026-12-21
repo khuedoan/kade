@@ -472,3 +472,155 @@ fn failed_service_saves_leave_the_catalog_ports_and_request_retry_consistent() {
     let (_host, socket) = fixture::spawn_host(runtime.path(), true);
     assert!(block(&socket, &id).is_none());
 }
+
+#[test]
+fn version_seven_workspaces_still_restore() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    let work: SessionCreateReceipt = fixture::json(&socket, &["session", "new", "Work"]);
+    fixture::run(&socket, &["window", "new", "--session", "Work"]);
+    let windows = fixture::run(&socket, &["window", "list"]);
+    host.stop();
+
+    let db = database(runtime.path());
+    let saved: Value = serde_json::from_str(&snapshot(&db)).unwrap();
+    assert_eq!(saved["version"], 7);
+    assert!(saved.get("tunnels").is_none());
+    db.execute("DROP TABLE workspace_tunnels", []).unwrap();
+
+    let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+    let catalog: Catalog = fixture::json(&socket, &["api", "catalog"]);
+    assert!(catalog.sessions.contains(&work.into_session()));
+    assert_eq!(fixture::run(&socket, &["window", "list"]), windows);
+}
+
+#[test]
+fn inline_tunnels_migrate_without_changing_the_listener_or_the_layout() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    fixture::run(&socket, &["session", "new", "Work"]);
+    let listener = listen(&socket, Some("Work"));
+    let port = endpoint(&socket, listener.block);
+    host.stop();
+
+    let db = database(runtime.path());
+    let layout: Value = serde_json::from_str(&snapshot(&db)).unwrap();
+    let tunnels = saved_tunnels(&db);
+    let mut inline = layout.clone();
+    inline["version"] = json!(8);
+    inline["tunnels"] = tunnels["tunnels"].clone();
+    write_snapshot(&db, &inline);
+    let error = failed_start(&socket);
+    assert!(error.contains("Invalid saved tunnel list"), "{error}");
+    db.execute("DELETE FROM workspace_tunnels", []).unwrap();
+
+    let mut stale = inline.clone();
+    stale["tunnels"][0]["session"] = json!("11111111111111111111111111111111");
+    write_snapshot(&db, &stale);
+    let error = failed_start(&socket);
+    assert!(error.contains("Invalid saved tunnel owner"), "{error}");
+    assert_eq!(snapshot(&db), stale.to_string());
+
+    write_snapshot(&db, &inline);
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    assert_eq!(endpoint(&socket, listener.block), port);
+    host.stop();
+    let restored: Value = serde_json::from_str(&snapshot(&db)).unwrap();
+    assert_eq!(restored, layout);
+    assert_eq!(saved_tunnels(&db), tunnels);
+}
+
+#[test]
+fn a_previous_host_can_rename_or_replace_a_session_without_reassigning_its_tunnel() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    let work: SessionCreateReceipt = fixture::json(&socket, &["session", "new", "Work"]);
+    let listener = listen(&socket, Some("Work"));
+    let port = endpoint(&socket, listener.block);
+    host.stop();
+
+    let db = database(runtime.path());
+    let mut layout: Value = serde_json::from_str(&snapshot(&db)).unwrap();
+    assert_eq!(layout["version"], 7);
+    assert!(layout.get("tunnels").is_none());
+    assert_eq!(layout["sessions"][0]["id"], json!(work.id));
+    layout["sessions"][0]["name"] = json!("Renamed");
+    write_snapshot(&db, &layout);
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    assert_eq!(endpoint(&socket, listener.block), port);
+    host.stop();
+
+    layout["sessions"][0]["id"] = json!("11111111111111111111111111111111");
+    write_snapshot(&db, &layout);
+    let (_host, socket) = fixture::spawn_host(runtime.path(), true);
+    assert!(block(&socket, &listener.block.to_string()).is_none());
+    drop(TcpListener::bind(address(port)).expect("removed session released its port"));
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM workspace_tunnels", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn malformed_tunnels_are_rejected_without_changing_saved_data() {
+    let runtime = fixture::private_runtime();
+    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
+    fixture::run(&socket, &["window", "new"]);
+    let listener = listen(&socket, None);
+    let port = endpoint(&socket, listener.block);
+    host.stop();
+
+    let db = database(runtime.path());
+    let original = snapshot(&db);
+    let saved: Value = serde_json::from_str(&original).unwrap();
+    let tunnels = saved_tunnels(&db);
+    let listener = tunnels["tunnels"][0].clone();
+    let mut duplicate_block = listener.clone();
+    duplicate_block["block_id"] = saved["shells"][0]["block_id"].clone();
+    let mut duplicate_port = listener.clone();
+    duplicate_port["block_id"] = json!("11111111111111111111111111111111");
+    let mut missing_owner = listener.clone();
+    missing_owner["session"] = json!("11111111111111111111111111111111");
+    let mut zero_port = listener.clone();
+    zero_port["tunnel"]["port"] = json!(0);
+    let mut program = listener.clone();
+    program["tunnel"] = json!({"kind": "external", "name": "test-checker"});
+    let mut extra_field = listener.clone();
+    extra_field["tunnel"]["address"] = json!("0.0.0.0");
+
+    for (bad_tunnels, error) in [
+        (json!([duplicate_block]), "Duplicate saved block ID"),
+        (
+            json!([listener, duplicate_port]),
+            "Duplicate saved listener port",
+        ),
+        (json!([missing_owner]), "Invalid saved tunnel owner"),
+        (
+            json!(vec![listener.clone(); MAX_SERVICES + 1]),
+            "Too many saved tunnels",
+        ),
+        (json!([zero_port]), "Cannot read the saved workspace"),
+        (json!([program]), "Cannot read the saved workspace"),
+        (json!([extra_field]), "Cannot read the saved workspace"),
+        (Value::Null, "Cannot read the saved workspace"),
+    ] {
+        let mut invalid = tunnels.clone();
+        invalid["tunnels"] = bad_tunnels;
+        write_tunnels(&db, &invalid);
+        let diagnostic = failed_start(&socket);
+        assert!(diagnostic.contains(error), "{diagnostic}");
+        assert_eq!(snapshot(&db), original);
+        assert_eq!(saved_tunnels(&db), invalid);
+        drop(TcpListener::bind(address(port)).expect("malformed state cannot bind a port"));
+    }
+
+    write_tunnels(&db, &tunnels);
+    let mut invalid = saved;
+    invalid["windows"][0]["layout"]["blocks"][0] = listener["block_id"].clone();
+    write_snapshot(&db, &invalid);
+    let diagnostic = failed_start(&socket);
+    assert!(diagnostic.contains("missing block"), "{diagnostic}");
+    assert_eq!(snapshot(&db), invalid.to_string());
+}
