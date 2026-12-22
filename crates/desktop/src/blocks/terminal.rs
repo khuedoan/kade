@@ -1136,4 +1136,125 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn terminal_accepts_live_output_before_snapshot_history_finishes() -> Result<()> {
+        use kade_protocol::terminal::snapshot_spans;
+
+        let grid = GridSize {
+            columns: 42,
+            rows: 10,
+        };
+        let mut host = Engine::try_new(grid, CellSize::default())?;
+        for index in 0..1500 {
+            drop(host.feed(format!("line {index}\r\n").as_bytes()));
+        }
+
+        drop(host.feed(b"\x1b[?1049h\x1b[?2004hALT\xc3"));
+        let snapshot = host.snapshot()?;
+        let records = snapshot_spans(&snapshot).expect("known snapshot format");
+        assert!(records.iter().any(|(_, marker)| *marker == b'p'));
+
+        let mut client =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        client.feed(b"previous screen");
+        let previous = client.screen()?;
+        client.apply(Event::Reset)?;
+        assert_eq!(client.screen()?, previous);
+
+        let mut start = 0;
+        for (end, marker) in records {
+            let marker = match marker {
+                b'r' => SnapshotMarker::Screen,
+                b'p' => SnapshotMarker::History,
+                b'd' => SnapshotMarker::End,
+                _ => unreachable!(),
+            };
+            client.apply(Event::Snapshot(marker, snapshot[start..end].to_vec()))?;
+
+            if marker == SnapshotMarker::Screen {
+                assert_eq!(client.dimensions(), grid);
+                assert!(
+                    client
+                        .screen()?
+                        .spans()
+                        .any(|span| span.text.contains("ALT"))
+                );
+
+                client.feed(b"\xa9");
+                assert!(
+                    client
+                        .screen()?
+                        .spans()
+                        .any(|span| span.text.contains("ALTé"))
+                );
+                assert_eq!(client.paste("hello")?, b"\x1b[200~hello\x1b[201~");
+            }
+
+            start = end;
+        }
+
+        client.feed(b"\x1b[?1049l");
+        client.scroll(-2000);
+        assert!(
+            client
+                .screen()?
+                .spans()
+                .any(|span| span.text.contains("line 0"))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_replays_vt_and_encodes_paste() -> Result<()> {
+        let mut term =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        term.feed(b"old\r\x1b[2K\x1b[31mred\x1b[0m");
+        let line = term.screen()?;
+        assert!(
+            line.spans()
+                .any(|s| s.text == "red" && s.fg == DARK_ANSI[1])
+        );
+        assert_eq!(line.background, DARK.canvas);
+        assert_eq!(line.cursor_color, TerminalColors::default().cursor);
+
+        term.feed(b"\r\x1b[2K\x1b[38;5;12mblue\x1b[38;2;18;52;86mcustom");
+        let line = term.screen()?;
+        assert!(
+            line.spans()
+                .any(|s| s.text == "blue" && s.fg == DARK_ANSI[12])
+        );
+        assert!(
+            line.spans()
+                .any(|s| s.text == "custom" && s.fg == 0x12_34_56)
+        );
+        assert!(!line.spans().any(|s| s.text.contains("old")));
+
+        term.feed(b"\x1b[?2004h");
+        assert_eq!(term.paste("hello")?, b"\x1b[200~hello\x1b[201~");
+        assert_eq!(
+            terminal_core::Emulator::quote_file_paths(&[
+                "/tmp/report's data".into(),
+                "/tmp/$(date)".into()
+            ])?,
+            "'/tmp/report'\\''s data' '/tmp/$(date)'"
+        );
+        terminal_core::Emulator::quote_file_paths(&["/tmp/name\ncommand".into()]).unwrap_err();
+
+        let metrics = font_metrics(FontSize::default());
+        assert_eq!(
+            term.resize(
+                60. * metrics.cell_width,
+                12. * metrics.line_height,
+                &metrics
+            )?,
+            Some(GridSize {
+                columns: 60,
+                rows: 12
+            })
+        );
+
+        Ok(())
+    }
 }
