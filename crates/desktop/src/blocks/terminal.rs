@@ -916,4 +916,108 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn synchronized_output_keeps_partial_redraws_off_screen() -> Result<()> {
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        terminal.apply(Event::Output(b"old".to_vec()))?;
+        let previous = terminal.screen()?;
+
+        terminal.apply(Event::Output(b"\x1b[?2026h\x1b[2J\rnew".to_vec()))?;
+        assert!(Arc::ptr_eq(&terminal.screen()?, &previous));
+        let reply = terminal.apply(Event::Output(b" text\x1b[6n".to_vec()))?;
+        assert!(matches!(reply, terminal_core::Update::Paint(out) if !out.is_empty()));
+        assert!(Arc::ptr_eq(&terminal.screen()?, &previous));
+
+        terminal.apply(Event::Output(b"\x1b[?2026l".to_vec()))?;
+        assert!(
+            terminal
+                .screen()?
+                .spans()
+                .any(|span| span.text == "new text")
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn synchronized_output_expires_and_allows_another_update() -> Result<()> {
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        terminal.apply(Event::Output(b"\x1b[?2026hfirst".to_vec()))?;
+        terminal.frame()?;
+        assert!(terminal.render_delay().is_some());
+
+        terminal.frame_at(terminal.core.render_deadline().unwrap())?;
+        let previous = terminal.screen()?;
+        assert_eq!(terminal.render_delay(), None);
+        assert!(previous.spans().any(|span| span.text == "first"));
+
+        terminal.apply(Event::Output(b"\x1b[?2026hsecond".to_vec()))?;
+        assert!(Arc::ptr_eq(&terminal.screen()?, &previous));
+
+        let grid = GridSize {
+            columns: 40,
+            rows: 3,
+        };
+        terminal.apply(Event::Resized(grid.try_into().unwrap()))?;
+        assert_eq!(terminal.frame()?.dimensions, grid);
+        assert_eq!(terminal.render_delay(), None);
+
+        Ok(())
+    }
+
+    #[test]
+    fn synchronized_output_rearms_without_exposing_a_partial_frame() -> Result<()> {
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        terminal.apply(Event::Output(b"old".to_vec()))?;
+        let previous = terminal.screen()?;
+
+        terminal.apply(Event::Output(
+            b"\x1b[?2026h\r\x1b]8;;https://example.org/new\x07new\x1b]8;;\x07".to_vec(),
+        ))?;
+        assert!(!terminal.accepts_pointer());
+
+        let deadline = terminal.core.render_deadline().unwrap();
+        terminal.apply(Event::Output(b"\x1b[?2026l\x1b[?2026h".to_vec()))?;
+        assert!(Arc::ptr_eq(&terminal.screen()?, &previous));
+        assert!(terminal.core.render_deadline().unwrap() >= deadline);
+        assert!(!terminal.accepts_pointer());
+
+        terminal.apply(Event::Output(b"\x1b[?2026l".to_vec()))?;
+        assert!(!terminal.accepts_pointer());
+
+        terminal.frame()?;
+        assert!(terminal.accepts_pointer());
+        assert!(terminal.link_at(0, 0).is_some());
+
+        Ok(())
+    }
+
+    #[test]
+    fn synchronized_output_survives_replay_and_ends_on_local_resize() -> Result<()> {
+        let metrics = font_metrics(FontSize::default());
+        let mut terminal = Emulator::try_new(metrics.clone(), TerminalColors::default())?;
+
+        terminal.apply(Event::Output(b"\x1b[?2026hfirst".to_vec()))?;
+        terminal.resize(565., 420., &metrics)?;
+        let previous = terminal.screen()?;
+        assert!(terminal.accepts_pointer());
+
+        terminal.apply(Event::Reset)?;
+        terminal.apply(Event::Replay(b"\x1b[?2026hsecond".to_vec()))?;
+        assert!(Arc::ptr_eq(&terminal.screen()?, &previous));
+        assert_eq!(terminal.render_delay(), None);
+
+        terminal.apply(Event::Snapshot(SnapshotMarker::ReplayReady, Vec::new()))?;
+        assert!(Arc::ptr_eq(&terminal.screen()?, &previous));
+        assert!(terminal.render_delay().is_some());
+
+        terminal.apply(Event::Output(b"\x1b[?2026l".to_vec()))?;
+        assert!(terminal.screen()?.spans().any(|span| span.text == "second"));
+
+        Ok(())
+    }
 }
