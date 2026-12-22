@@ -4,6 +4,8 @@ mod components;
 mod platform;
 
 pub mod connection;
+#[cfg(feature = "frame-trace")]
+mod frame_recorder;
 mod query;
 mod running_pair;
 #[cfg(feature = "frame-trace")]
