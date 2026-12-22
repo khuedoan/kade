@@ -1,5 +1,7 @@
 #[cfg(feature = "scene")]
 mod simulation;
+#[cfg(test)]
+mod tests;
 
 #[cfg(feature = "scene")]
 pub(crate) use self::simulation::SceneViewer;
