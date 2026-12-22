@@ -4,6 +4,7 @@ mod components;
 mod platform;
 
 pub mod connection;
+mod query;
 mod running_pair;
 
 pub use crate::components::chrome::{metrics, sidebar_colors};
