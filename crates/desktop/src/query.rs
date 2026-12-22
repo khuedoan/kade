@@ -207,3 +207,243 @@ impl Query {
             .unwrap_or(self.text.len())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, Edit, EditKind, HistoryStep, Motion, Privacy, Query, Selection};
+
+    impl Query {
+        fn apply(&mut self, edit: Edit<'_>) -> bool {
+            match self.edit(edit) {
+                Some(Change::Replace { range, text, kind }) => {
+                    self.replace(range, &text, kind, Privacy::Normal)
+                }
+                Some(Change::Restored) => true,
+                None => false,
+            }
+        }
+
+        fn insert(&mut self, text: &str) -> bool {
+            self.apply(Edit::Commit { range: None, text })
+        }
+    }
+
+    #[test]
+    fn arrows_collapse_a_selection_and_shift_keeps_its_original_anchor() {
+        let mut query = Query::from("A👩‍💻e\u{301}Z".to_owned());
+        query.select_all();
+        query.move_cursor(Motion::Left, Selection::Collapse);
+        assert_eq!(query.selection(), 0..0);
+
+        query.move_cursor(Motion::Right, Selection::Extend);
+        query.move_cursor(Motion::Right, Selection::Extend);
+        assert_eq!(query.selected_text(), "A👩‍💻");
+        query.move_cursor(Motion::Left, Selection::Extend);
+        assert_eq!(query.selected_text(), "A");
+
+        query.move_cursor(Motion::End, Selection::Extend);
+        query.move_cursor(Motion::Right, Selection::Collapse);
+        assert!(query.selection().is_empty());
+        assert_eq!(query.cursor(), query.as_str().len());
+        assert!(!query.apply(Edit::Delete(Motion::Right)));
+    }
+
+    #[test]
+    fn pointer_and_keyboard_share_grapheme_boundaries() {
+        let mut query = Query::from("A👩‍💻e\u{301}Z".to_owned());
+        query.move_cursor(Motion::At(2), Selection::Collapse);
+        assert_eq!(query.cursor(), "A👩‍💻".len());
+
+        query.move_cursor(Motion::At(0), Selection::Extend);
+        assert_eq!(query.selected_text(), "A👩‍💻");
+        assert!(query.apply(Edit::Delete(Motion::Right)));
+        assert_eq!(query.as_str(), "e\u{301}Z");
+        assert!(!query.apply(Edit::Delete(Motion::Left)));
+
+        query.move_cursor(Motion::At(usize::MAX), Selection::Collapse);
+        query.move_cursor(Motion::Start, Selection::Extend);
+        assert_eq!(query.selected_text(), "e\u{301}Z");
+        assert!(query.apply(Edit::Delete(Motion::Left)));
+        assert!(query.is_empty());
+    }
+
+    #[test]
+    fn word_selection_keeps_a_prepend_character_with_its_grapheme() {
+        let mut query = Query::from("a\u{604}界".to_owned());
+        query.apply(Edit::PressWord("a\u{604}".len()));
+        assert_eq!(query.selected_text(), "\u{604}界");
+        query.move_cursor(Motion::PreviousWord, Selection::Collapse);
+        assert_eq!(query.cursor(), 1);
+        query.move_cursor(Motion::WordEnd, Selection::Collapse);
+        assert_eq!(query.cursor(), query.as_str().len());
+    }
+
+    #[test]
+    fn cutting_without_a_selection_cannot_remove_the_next_character() {
+        let mut query = Query::from("World".to_owned());
+        query.move_cursor(Motion::Start, Selection::Collapse);
+        assert!(!query.apply(Edit::Cut));
+        assert_eq!(query.as_str(), "World");
+
+        query.move_cursor(Motion::Right, Selection::Extend);
+        assert!(query.apply(Edit::Cut));
+        assert_eq!(query.as_str(), "orld");
+    }
+
+    #[test]
+    fn edits_can_join_graphemes_across_the_cursor() {
+        let mut query = Query::from("👩💻".to_owned());
+        query.move_cursor(Motion::Left, Selection::Collapse);
+        assert!(query.insert("\u{200d}"));
+        assert_eq!(query.as_str(), "👩‍💻");
+        assert_eq!(query.cursor(), query.as_str().len());
+        assert!(query.apply(Edit::History(HistoryStep::Undo)));
+        assert_eq!(query.as_str(), "👩💻");
+        assert_eq!(query.cursor(), "👩".len());
+        assert!(query.apply(Edit::History(HistoryStep::Redo)));
+        assert_eq!(query.as_str(), "👩‍💻");
+        assert_eq!(query.cursor(), query.as_str().len());
+
+        let mut query = Query::from("🇫x🇷".to_owned());
+        query.move_cursor(Motion::Left, Selection::Collapse);
+        assert!(query.apply(Edit::Delete(Motion::Left)));
+        assert_eq!(query.as_str(), "🇫🇷");
+        assert_eq!(query.cursor(), query.as_str().len());
+        assert!(query.apply(Edit::Delete(Motion::Left)));
+        assert!(query.is_empty());
+    }
+
+    #[test]
+    fn typing_at_a_new_position_starts_a_group_and_preserves_the_selection() {
+        use HistoryStep::{Redo, Undo};
+
+        let mut query = Query::default();
+        for text in ["a", " ", "猫", "!"] {
+            assert!(query.insert(text));
+        }
+        query.move_cursor(Motion::Left, Selection::Collapse);
+        assert!(query.insert("x"));
+        assert!(query.insert("y"));
+        assert!(query.apply(Edit::History(Undo)));
+        assert_eq!(query.as_str(), "a 猫!");
+        assert_eq!(query.cursor(), "a 猫".len());
+
+        query.move_cursor(Motion::Left, Selection::Extend);
+        assert!(query.insert("a"));
+        assert!(query.insert("b"));
+        assert!(!query.apply(Edit::History(Redo)));
+        assert!(query.apply(Edit::History(Undo)));
+        assert_eq!(query.selected_text(), "猫");
+        assert_eq!(query.cursor(), 2);
+        assert!(query.apply(Edit::History(Undo)));
+        assert!(query.is_empty());
+    }
+
+    #[test]
+    fn backspace_and_a_committed_mark_continue_typing_at_the_caret() {
+        use HistoryStep::{Redo, Undo};
+
+        let mut query = Query::from("猫a".to_owned());
+        assert!(query.apply(Edit::Delete(Motion::Left)));
+        assert!(query.apply(Edit::Delete(Motion::Left)));
+        assert!(query.insert("b"));
+        assert!(query.insert("c"));
+        assert!(query.apply(Edit::Delete(Motion::Left)));
+        query.apply(Edit::Mark {
+            range: None,
+            text: "に",
+            selection: None,
+        });
+        assert!(!query.apply(Edit::History(Undo)));
+        assert!(query.insert("日"));
+        assert_eq!(query.as_str(), "b日");
+        assert!(query.apply(Edit::History(Undo)));
+        assert_eq!(query.as_str(), "猫a");
+        assert!(query.apply(Edit::History(Redo)));
+        assert_eq!(query.as_str(), "b日");
+        assert!(query.insert("x"));
+        assert!(query.apply(Edit::History(Undo)));
+        assert_eq!(query.as_str(), "b日");
+    }
+
+    #[test]
+    fn typing_starts_a_new_step_before_the_group_exceeds_the_byte_limit() {
+        use HistoryStep::{Redo, Undo};
+
+        let mut query = Query::default();
+        let first = "é".repeat(4095);
+        assert!(query.insert(&first));
+        assert!(query.insert("é"));
+        assert!(query.insert("猫"));
+        assert!(query.apply(Edit::History(Undo)));
+        assert_eq!(query.as_str().len(), 8192);
+        assert!(query.apply(Edit::History(Undo)));
+        assert!(query.is_empty());
+        assert!(query.apply(Edit::History(Redo)));
+        assert!(query.replace(
+            query.selection(),
+            "private",
+            EditKind::Typing,
+            Privacy::Private
+        ));
+        assert!(!query.apply(Edit::History(Undo)));
+        assert!(!query.apply(Edit::History(Redo)));
+    }
+
+    #[test]
+    fn history_limits_both_steps_and_replaced_bytes() {
+        use HistoryStep::{Redo, Undo};
+
+        let mut query = Query::default();
+        for _ in 0..65 {
+            assert!(query.apply(Edit::Paste("a".into())));
+        }
+        for _ in 0..64 {
+            assert!(query.apply(Edit::History(Undo)));
+        }
+        assert!(!query.apply(Edit::History(Undo)));
+        assert_eq!(query.as_str(), "a");
+        assert!(query.apply(Edit::History(Redo)));
+        assert_eq!(query.as_str(), "aa");
+
+        let large = "x".repeat(8193);
+        assert!(query.insert(&large));
+        assert!(!query.apply(Edit::History(Undo)));
+        assert!(!query.apply(Edit::History(Redo)));
+        assert!(query.insert("y"));
+        assert!(query.apply(Edit::History(Undo)));
+        query.select_all();
+        assert!(query.apply(Edit::Cut));
+        assert!(!query.apply(Edit::History(Undo)));
+        assert!(query.is_empty());
+    }
+
+    #[test]
+    fn edit_at_the_caret() {
+        let mut query = Query::from("Editor".to_owned());
+        query.move_cursor(Motion::Start, Selection::Collapse);
+        query.insert("Project ");
+        assert_eq!(query.as_str(), "Project Editor");
+
+        query.move_cursor(Motion::End, Selection::Collapse);
+        query.move_cursor(Motion::Left, Selection::Collapse);
+        assert!(query.apply(Edit::Delete(Motion::Right)));
+        query.insert("s");
+        assert_eq!(query.as_str(), "Project Editos");
+    }
+
+    #[test]
+    fn replace_selection_without_splitting_graphemes() {
+        let mut query = Query::from("A👩‍💻e\u{301}Z".to_owned());
+        query.move_cursor(Motion::Left, Selection::Collapse);
+        query.move_cursor(Motion::Left, Selection::Extend);
+        query.move_cursor(Motion::Left, Selection::Extend);
+        assert_eq!(query.selected_text(), "👩‍💻e\u{301}");
+
+        query.insert("界");
+        assert_eq!(query.as_str(), "A界Z");
+
+        assert!(query.apply(Edit::Delete(Motion::Left)));
+        assert_eq!(query.as_str(), "AZ");
+    }
+}
