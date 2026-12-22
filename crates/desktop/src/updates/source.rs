@@ -1,6 +1,7 @@
 //! Read personal channel configuration and resolve Linux Nix packages.
 
 mod command;
+pub(super) mod mac;
 
 use super::Channel;
 use anyhow::{Context as _, Result, ensure};
