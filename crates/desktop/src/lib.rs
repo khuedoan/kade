@@ -12,6 +12,7 @@ mod frame_recorder;
 mod layout;
 mod query;
 mod running_pair;
+mod session;
 #[cfg(feature = "frame-trace")]
 mod ui_trace;
 mod updates;
