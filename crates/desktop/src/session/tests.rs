@@ -568,6 +568,101 @@ fn lean_undo_replies() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn group_close_and_undo_refuse_a_restarted_host() -> Result<()> {
+    for op in [
+        "window.close",
+        "window.close_blocks",
+        "session.close",
+        "client.undo_close",
+    ] {
+        let undo = Arc::new(UndoRequest {
+            epoch: TEST_BOOT,
+            target: UndoTarget::Session {
+                selection: SessionClose {
+                    id: "a".repeat(32).parse().expect("valid session ID"),
+                    close: "b".repeat(32).parse().expect("valid close ID"),
+                    at: CatalogVersion {
+                        epoch: TEST_BOOT,
+                        revision: 1,
+                    },
+                },
+                pane: None,
+            },
+        });
+        let mut view = pane_workspace(
+            "a".repeat(32).parse().expect("valid window ID"),
+            TEST_BOOT,
+            &["shell"],
+        )?;
+        let peer = Peer::start(|host, tx| match op {
+            "window.close" | "window.close_blocks" | "session.close" => {
+                close(host, TEST_BOOT, op, tx, &mut view);
+            }
+            _ => execute_undo(host, Arc::clone(&undo), tx),
+        })?;
+        let mut stream = peer.discover_in(NEXT_BOOT)?;
+        assert_eq!(stream.read(&mut [0])?, 0, "{op} crossed the restart");
+
+        match op {
+            "client.undo_close" => assert!(
+                matches!(peer.event()?, Event::UndoFinished(reply, Err(_)) if Arc::ptr_eq(&undo, &reply)),
+                "missing Undo refusal"
+            ),
+            "window.close_blocks" => {
+                assert!(finish_edit(&mut view, &peer)?.result.is_err());
+            }
+            _ => assert!(peer.close_event().is_err(), "missing {op} refusal"),
+        }
+        peer.assert_idle();
+    }
+    Ok(())
+}
+
+#[test]
+fn hosted_panes_close_together_or_stay_open() -> Result<()> {
+    let id: WindowId = "a".repeat(32).parse().unwrap();
+    for accept in [false, true] {
+        let mut view = pane_workspace(id, TEST_BOOT, &["left", "right"])?;
+        let peer = Peer::start(|host, tx| {
+            let selection = vec![closing("left", "Left"), closing("right", "Right")];
+            let submission = view.close_panes(id, selection).unwrap();
+            dispatch(&view, &host, submission, tx);
+        })?;
+        let mut stream = peer.discover()?;
+        let edit = command(&mut stream)?;
+        assert_eq!(edit["op"], "window.close_blocks");
+        assert_eq!(edit["source"], json!(id));
+        assert_eq!(
+            edit["terminals"],
+            json!([super::scene_process("left"), super::scene_process("right")])
+        );
+        if accept {
+            confirm_close(&mut stream, &edit)?;
+            let reply = finish_edit(&mut view, &peer)?;
+            assert_eq!(reply.window, id);
+            assert!(matches!(reply.result?, Change::Closed(_)));
+            let UndoTarget::Panes { id: tab, panes, .. } = closed_panes(&mut view, "2 panes")?
+            else {
+                panic!("expected a pane reservation");
+            };
+            assert_eq!(tab, id);
+            assert_eq!(
+                panes,
+                ["left", "right"].map(|name| super::scene_process(name).block)
+            );
+        } else {
+            ErrorCode::Rejected.write(&mut stream, "Commit failed")?;
+            let reply = finish_edit(&mut view, &peer)?;
+            assert_eq!(reply.window, id);
+            assert!(reply.result.is_err());
+            assert!(view.begin_undo(Instant::now()).is_none());
+        }
+        peer.assert_idle();
+    }
+    Ok(())
+}
+
 fn pane_workspace(id: WindowId, run: BootId, names: &[&str]) -> Result<Workspace> {
     use kade_protocol::api::catalog::WorkspaceSnapshot;
     let panes = names
