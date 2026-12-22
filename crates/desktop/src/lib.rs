@@ -1,6 +1,7 @@
 //! Kade desktop application and client connections.
 
 mod components;
+mod platform;
 
 pub mod connection;
 mod running_pair;
