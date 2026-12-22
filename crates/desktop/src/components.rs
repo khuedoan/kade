@@ -14,6 +14,8 @@ mod modal;
 /// Pane geometry, divider placement and directional focus.
 pub(crate) mod navigation;
 mod paint;
+/// Display file contents and transfer progress.
+pub(crate) mod preview;
 
 pub(crate) use self::font::Metrics;
 pub use self::graphics::Screen;
