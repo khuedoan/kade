@@ -3,6 +3,7 @@
 mod blocks;
 mod components;
 mod platform;
+mod workspace;
 
 pub mod connection;
 mod cycle;
