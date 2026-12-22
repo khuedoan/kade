@@ -1,5 +1,7 @@
 mod action;
 mod layers;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use self::action::Navigation;
 pub(crate) use self::layers::{Divider, Layer, Tile};
