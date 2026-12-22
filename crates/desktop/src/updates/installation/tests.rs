@@ -1,3 +1,5 @@
+pub(in crate::updates) mod prebuilt;
+
 use super::{
     Change, ChannelRelease, Installation, Layout, Offer, Path, PathBuf, Source, Target, symlink,
 };
