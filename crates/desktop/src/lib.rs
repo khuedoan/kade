@@ -6,6 +6,8 @@ mod platform;
 pub mod connection;
 mod query;
 mod running_pair;
+#[cfg(feature = "frame-trace")]
+mod ui_trace;
 
 pub use crate::components::chrome::{metrics, sidebar_colors};
 pub use crate::components::navigation::PaneBounds;
