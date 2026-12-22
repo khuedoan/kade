@@ -448,3 +448,139 @@ pub(crate) fn option_input(k: &Keystroke, mode: OptionKeyMode) -> Option<OptionK
         && single_char(&k.key).is_some())
     .then(|| mode.input(k.key_char.as_deref().unwrap_or_default()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kade_config::theme::{DARK, DARK_ANSI};
+    use kade_terminal::{CellSize, Engine};
+
+    #[test]
+    fn host_encodes_layout_text_and_only_reports_requested_releases() -> Result<()> {
+        let mut host = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+        let mut stroke = Keystroke::parse("shift-2")?;
+        stroke.key_char = Some("\"".into());
+        let intent = |action| {
+            let Some(Input::Intent(view)) = key_input(&stroke, action, None) else {
+                panic!("expected a key")
+            };
+            view.intent
+        };
+        let press = intent(KeyAction::Press);
+        let release = intent(KeyAction::Release);
+        let Intent::Key(event) = &press else {
+            panic!("expected a key")
+        };
+        assert_eq!(event.unshifted, Some('2'));
+        assert_eq!(event.consumed_modifiers, key::Modifiers::SHIFT.bits());
+        assert_eq!(host.admit(press)?.unwrap(), b"\"");
+        drop(host.feed(b"\x1b[>31u"));
+        assert_eq!(host.admit(release)?.unwrap(), b"\x1b[50:34;2:3u");
+        drop(host.feed(b"\x1b[<u"));
+        assert_eq!(host.admit(intent(KeyAction::Release))?, Some(Vec::new()));
+        Ok(())
+    }
+
+    #[test]
+    fn option_key_modes_encode_alt_or_layout_text() -> Result<()> {
+        use kade_config::key::option::AppleKeyboardLayout;
+        use kade_config::key::option::OptionKeyBehavior::{
+            Alt, Automatic, LeftAlt, RightAlt, Text,
+        };
+        use kade_config::key::option::OptionKeySides::{Both, Left, Right, Unknown};
+
+        let mut host = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+        for (layout, chord, text, alt_bytes, fallback_bytes) in [
+            (
+                "com.apple.keylayout.US",
+                "alt-b",
+                "∫",
+                b"\x1bb".as_slice(),
+                b"\x1bb".as_slice(),
+            ),
+            ("com.apple.keylayout.German", "alt-5", "[", b"\x1b5", b"["),
+        ] {
+            for (behavior, sides, expected) in [
+                (Automatic, Unknown, fallback_bytes),
+                (Alt, Unknown, alt_bytes),
+                (Text, Unknown, text.as_bytes()),
+                (LeftAlt, Left, alt_bytes),
+                (LeftAlt, Right, text.as_bytes()),
+                (RightAlt, Left, text.as_bytes()),
+                (RightAlt, Right, alt_bytes),
+                (LeftAlt, Both, alt_bytes),
+                (RightAlt, Both, alt_bytes),
+                (LeftAlt, Unknown, fallback_bytes),
+                (RightAlt, Unknown, fallback_bytes),
+            ] {
+                let mut stroke = Keystroke::parse(chord)?;
+                stroke.key_char = Some(text.into());
+                let mode =
+                    Some(behavior.resolve(AppleKeyboardLayout::from_input_source(layout), sides));
+                let Some(Input::Intent(press)) = key_input(&stroke, KeyAction::Press, mode) else {
+                    panic!("expected a key");
+                };
+                let Some(Input::Intent(release)) = key_input(&stroke, KeyAction::Release, mode)
+                else {
+                    panic!("expected a key release");
+                };
+                let (Intent::Key(down), Intent::Key(up)) = (&press.intent, &release.intent) else {
+                    panic!("expected terminal key events");
+                };
+                println!(
+                    "OPTION-SIDES {}",
+                    serde_json::to_string(&(
+                        behavior,
+                        format!("{sides:?}"),
+                        layout,
+                        chord,
+                        down,
+                        up
+                    ))?
+                );
+                assert_eq!(
+                    host.admit(press.intent)?.as_deref(),
+                    Some(expected),
+                    "{behavior:?} {sides:?} {layout}"
+                );
+                assert_eq!(host.admit(release.intent)?, Some(Vec::new()));
+            }
+        }
+
+        let mut stroke = Keystroke::parse("alt-b")?;
+        stroke.key_char = Some("∫".into());
+        drop(host.feed(b"\x1b[>31u"));
+        let selected = LeftAlt.resolve(AppleKeyboardLayout::Us, Left);
+        let Some(Input::Intent(release)) = key_input(&stroke, KeyAction::Release, Some(selected))
+        else {
+            panic!("expected an Alt release");
+        };
+        assert_eq!(host.admit(release.intent)?.unwrap(), b"\x1b[98;3:3u");
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_layout_text_side_leaves_a_dead_key_to_the_input_method() -> Result<()> {
+        use kade_config::key::option::{AppleKeyboardLayout, OptionKeyBehavior, OptionKeySides};
+
+        let stroke = Keystroke::parse("alt-e")?;
+        let layout = AppleKeyboardLayout::Us;
+        let behavior = OptionKeyBehavior::LeftAlt;
+        let text = behavior.resolve(layout, OptionKeySides::Right);
+        let alt = behavior.resolve(layout, OptionKeySides::Left);
+        assert!(
+            key_input(&stroke, KeyAction::Press, Some(text)).is_none(),
+            "the text side leaves the dead key to the input method"
+        );
+        let Some(Input::Intent(input)) = key_input(&stroke, KeyAction::Press, Some(alt)) else {
+            panic!("expected an Alt chord");
+        };
+        let host = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+        assert_eq!(
+            host.admit(input.intent)?.unwrap(),
+            b"\x1be",
+            "the Alt side sends Escape and the base key"
+        );
+        Ok(())
+    }
+}
