@@ -1,5 +1,6 @@
 //! Kade desktop application and client connections.
 
+mod blocks;
 mod components;
 mod platform;
 
