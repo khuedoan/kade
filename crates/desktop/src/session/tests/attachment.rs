@@ -308,3 +308,155 @@ fn disconnect(snapshot: &Snapshot, frames: &str, request: &str) -> Result<()> {
 
     link.exit(next)
 }
+
+#[test]
+fn a_failed_write_wakes_the_reader_and_never_replays_unconfirmed_input() -> Result<()> {
+    let mut writer = None;
+    let (mut link, mut first) = Attached::open_with(|stream| {
+        writer = Some(stream.try_clone()?);
+        Ok(())
+    })?;
+    frame::write_frame(&mut first, b'r', &[])?;
+    assert!(link.next(&mut first)?);
+
+    // macOS accepts writes after the peer shuts down its read half. Shut down
+    // the client writer directly and leave the reader waiting for output.
+    writer.context("client socket")?.shutdown(Shutdown::Write)?;
+    link.input
+        .try_send(Input::UserBytes(b"old\r".to_vec()))
+        .unwrap();
+    assert!(matches!(
+        super::receive(&link.events)?,
+        Event::Pane(_, PaneEvent::Reconnecting)
+    ));
+    assert!(link.input.interrupt());
+
+    let mut next = super::accept(&link.listener)?;
+    assert_eq!(acknowledge_process(&mut next)?, Some(link.position));
+    frame::write_frame(&mut next, terminal::RESUMED, &link.position.encode())?;
+    assert!(link.next(&mut next)?);
+
+    link.input.try_send(Input::Bytes(b"new".to_vec())).unwrap();
+    assert_eq!(frame::read_frame(&mut next)?, (b'i', b"new".to_vec()));
+
+    drop(link.input);
+    assert_eq!(frame::read_frame(&mut next)?, (b'x', vec![]));
+
+    Ok(())
+}
+
+#[test]
+fn full_queue_preserves_snapshot_and_latest_size() -> Result<()> {
+    let (mut link, mut peer) = Attached::open()?;
+    let data = vec![b'x'; FRAME_LIMIT];
+    let frames = 256;
+    let snapshot = Snapshot::try_new()?;
+    snapshot.send(&mut peer, b'k')?;
+    snapshot.record(&mut peer, 0)?;
+    assert!(link.next(&mut peer)?);
+    link.input
+        .try_send(Input::Bytes(data.repeat(frames)))
+        .unwrap();
+    assert_eq!(frame::read_frame(&mut peer)?, (b'i', data.clone()));
+
+    for i in 0..session::INPUT_CAPACITY {
+        link.input
+            .try_send(Input::Bytes(i.to_be_bytes().to_vec()))
+            .unwrap();
+    }
+    assert!(matches!(
+        link.input.try_send(Input::Focus),
+        Err(InputError::Full)
+    ));
+
+    for index in 1..snapshot.records.len() {
+        snapshot.record(&mut peer, index)?;
+        assert!(!link.next(&mut peer)?);
+    }
+
+    for columns in 80..=180 {
+        let grid = GridSize { columns, rows: 40 };
+        link.input
+            .try_send(Input::Fit(grid.try_into().unwrap()))
+            .unwrap();
+    }
+
+    for _ in 1..frames {
+        let (op, frame) = frame::read_frame(&mut peer)?;
+        assert_eq!(op, b'i');
+        assert!(frame == data);
+    }
+
+    let mut ack = 0;
+    let mut size = None;
+    let mut typed = Vec::new();
+
+    for _ in 0..session::INPUT_CAPACITY + 2 {
+        let (op, frame) = frame::read_frame(&mut peer)?;
+        match op {
+            b'g' if frame.is_empty() => ack += 1,
+            terminal::FIT => size = Some(frame),
+            b'i' => typed.push(usize::from_be_bytes(frame.try_into().unwrap())),
+            _ => panic!("unexpected input {op}"),
+        }
+    }
+
+    assert_eq!(ack, 1);
+    assert_eq!(size, Some(vec![0, 40, 0, 180, 0, 9, 0, 19]));
+    assert_eq!(typed, (0..session::INPUT_CAPACITY).collect::<Vec<_>>());
+
+    link.exit(peer)
+}
+
+#[test]
+fn lean_write_traces() -> Result<()> {
+    fn send(input: &mut InputSender, kind: u8) {
+        match kind {
+            b't' => input.try_send(Input::Bytes(vec![kind])).unwrap(),
+            b'u' => input.try_send(Input::UserBytes(vec![kind])).unwrap(),
+            b'r' => {
+                input.begin_replay();
+                input.try_send(Input::UserBytes(vec![kind])).unwrap();
+                input.try_send(Input::Bytes(vec![13])).unwrap();
+                input.finish_replay().unwrap();
+            }
+            _ => panic!("unknown batch"),
+        }
+    }
+
+    for line in include_str!("../../../tests/fixtures/writes.tsv").lines() {
+        let fields: [&str; 3] = line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let [complete, pending, interrupted] = fields;
+        let (mut link, mut peer) = Attached::open()?;
+
+        frame::write_frame(&mut peer, b'r', &[])?;
+        assert!(link.next(&mut peer)?);
+        for kind in complete.bytes() {
+            send(&mut link.input, kind);
+            if kind != b't' {
+                assert_eq!(frame::read_frame(&mut peer)?.0, b'f');
+            }
+            assert_eq!(frame::read_frame(&mut peer)?, (b'i', vec![kind]));
+            if kind == b'r' {
+                assert_eq!(frame::read_frame(&mut peer)?, (b'i', vec![13]));
+            }
+        }
+
+        let data = vec![b'x'; FRAME_LIMIT];
+        link.input.try_send(Input::Bytes(data.repeat(256))).unwrap();
+        assert_eq!(frame::read_frame(&mut peer)?, (b'i', data));
+
+        for kind in pending.bytes() {
+            send(&mut link.input, kind);
+        }
+
+        assert_eq!(
+            link.interrupt(peer)?,
+            interrupted.parse::<bool>()?,
+            "{line}"
+        );
+        assert!(!link.input.interrupt(), "{line}");
+    }
+
+    Ok(())
+}
