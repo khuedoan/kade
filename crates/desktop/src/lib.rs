@@ -4,6 +4,7 @@ mod components;
 mod platform;
 
 pub mod connection;
+mod cycle;
 #[cfg(feature = "frame-trace")]
 mod frame_recorder;
 mod query;
