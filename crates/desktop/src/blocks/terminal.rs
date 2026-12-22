@@ -1020,4 +1020,120 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn first_attachment_does_not_flash_an_incomplete_replay() -> Result<()> {
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+
+        terminal.apply(Event::Reset)?;
+        terminal.apply(Event::Replay(b"partial".to_vec()))?;
+        assert!(terminal.frame()?.visible_screen().is_none());
+        assert!(terminal.screen()?.spans().next().is_none());
+
+        terminal.apply(Event::Replay(b" screen".to_vec()))?;
+        terminal.apply(Event::Snapshot(SnapshotMarker::ReplayReady, Vec::new()))?;
+        let ready = terminal.frame()?;
+        assert_eq!(
+            ready.visible_screen().unwrap().grid_text(),
+            "partial screen"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn replay_of_a_wider_screen_does_not_extend_a_partial_row() -> Result<()> {
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        let band = b"\x1b[?1049h\x1b[48;2;17;140;233m1234567890\x1b[0m".to_vec();
+
+        terminal.apply(Event::Resized(
+            GridSize {
+                columns: 10,
+                rows: 4,
+            }
+            .try_into()
+            .unwrap(),
+        ))?;
+        terminal.apply(Event::Output(band.clone()))?;
+        let previous = terminal.screen()?;
+
+        terminal.apply(Event::Reset)?;
+        let wide = GridSize {
+            columns: 13,
+            rows: 4,
+        };
+        terminal.apply(Event::Resized(wide.try_into().unwrap()))?;
+        terminal.apply(Event::Replay(band.clone()))?;
+        assert_eq!(terminal.screen()?, previous);
+        terminal.apply(Event::Snapshot(SnapshotMarker::ReplayReady, Vec::new()))?;
+
+        let mut fresh =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        fresh.apply(Event::Resized(wide.try_into().unwrap()))?;
+        fresh.apply(Event::Output(band))?;
+        assert_eq!(terminal.screen()?, fresh.screen()?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_preserves_its_visible_screen_until_replay_is_ready() -> Result<()> {
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        let original = GridSize {
+            columns: 40,
+            rows: 3,
+        };
+
+        terminal.apply(Event::Resized(original.try_into().unwrap()))?;
+        terminal.apply(Event::Output(
+            b"first\r\nsecond\r\nthird\r\nprevious screen".to_vec(),
+        ))?;
+
+        let height = terminal.metrics.line_height;
+        assert!(terminal.scroll_pixels(-1., height));
+        let previous = terminal.frame()?;
+        assert_eq!(previous.scroll_offset, height - 1.);
+        assert_eq!(previous.dimensions, original);
+
+        assert!(terminal.accepts_pointer());
+        terminal.apply(Event::Reset)?;
+        assert_eq!(terminal.screen()?, previous.screen);
+
+        let replacement = GridSize {
+            columns: 48,
+            rows: 6,
+        };
+        terminal.apply(Event::Resized(replacement.try_into().unwrap()))?;
+        terminal.apply(Event::Replay(
+            b"\x1b]8;;https://example.org/new\x07replacement\x1b]8;;\x07".to_vec(),
+        ))?;
+        assert!(!terminal.accepts_pointer());
+        assert!(matches!(
+            terminal.scroll_event(&pixels(0., 10.), None)?,
+            Scroll::Unchanged
+        ));
+
+        let held = terminal.frame()?;
+        assert_eq!(held.screen, previous.screen);
+        assert_eq!(held.dimensions, previous.dimensions);
+        assert_eq!(held.scroll_offset, previous.scroll_offset);
+
+        terminal.apply(Event::Snapshot(SnapshotMarker::ReplayReady, Vec::new()))?;
+        assert!(!terminal.accepts_pointer());
+        assert_eq!(terminal.frame()?.dimensions, replacement);
+        assert!(terminal.accepts_pointer());
+        assert!(terminal.link_at(0, 0).is_some());
+        assert_eq!(terminal.frame()?.scroll_offset, 0.);
+        assert!(
+            terminal
+                .screen()?
+                .spans()
+                .any(|span| span.text == "replacement")
+        );
+
+        Ok(())
+    }
 }
