@@ -467,3 +467,213 @@ fn shared_split_preserves_geometry_with_new_local_ids() {
     );
     assert_eq!(target.focused(), Some(crate::test_pane(41)));
 }
+
+#[test]
+fn minimizing_preserves_the_split_tree_and_restores_the_floating_position() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    let first = layout.add(&mut pane_ids);
+    let second = layout.add(&mut pane_ids);
+    layout.toggle_floating(1000, 800);
+    let visible = layout.display_tiles(1000, 800);
+
+    assert!(layout.edit_floating(FloatingEdit::Minimize { pane: second }));
+    assert_eq!(layout.focused(), Some(first));
+    assert_eq!(layout.display_tiles(1000, 800).len(), 1);
+    assert_eq!(layout.last_minimized(), Some(second));
+
+    layout.focus_pane(second);
+    assert_eq!(layout.last_minimized(), None);
+    assert_eq!(layout.display_tiles(1000, 800), visible);
+}
+
+#[test]
+fn shared_floating_state_applies_to_local_pane_ids_and_keeps_focus_visible() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    let docked = layout.add(&mut pane_ids);
+    let lower = layout.add(&mut pane_ids);
+    let upper = layout.add(&mut pane_ids);
+    let panes = [docked, upper, lower];
+
+    let bounds = FloatingBounds {
+        x: 80,
+        y: 90,
+        width: 500,
+        height: 400,
+    };
+    let mut floating = [
+        FloatingPane {
+            splits: Vec::new(),
+            pane: 2,
+            bounds,
+            minimized: false,
+        },
+        FloatingPane {
+            splits: Vec::new(),
+            pane: 1,
+            bounds,
+            minimized: true,
+        },
+    ];
+
+    assert!(layout.apply_shared_floating(&floating, &panes));
+    assert_eq!(layout.focused(), Some(docked));
+    assert_eq!(layout.last_minimized(), Some(upper));
+
+    let tiles = layout.display_tiles(1000, 800);
+    assert_eq!(
+        tiles.iter().map(|tile| tile.id).collect::<Vec<_>>(),
+        [docked, lower]
+    );
+    assert_eq!(tiles[1].floating_bounds(), bounds);
+
+    floating[1].minimized = false;
+    floating.swap(0, 1);
+    assert!(layout.apply_shared_floating(&floating, &panes));
+
+    let tiles = layout.display_tiles(1000, 800);
+    assert_eq!(
+        tiles.iter().map(|tile| tile.id).collect::<Vec<_>>(),
+        [docked, upper, lower]
+    );
+    assert_eq!(layout.share_floating(&panes), floating);
+    assert_eq!(layout.focused(), Some(docked));
+}
+
+#[test]
+fn focus_and_resize_preserve_the_tree() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut l = Layout::new();
+    let a = l.add(&mut pane_ids);
+    let b = l.add(&mut pane_ids);
+
+    l.prefer_split(SplitAxis::Vertical);
+    let c = l.add(&mut pane_ids);
+    assert_eq!(
+        l.tile(c, 1000, 600).unwrap(),
+        Tile {
+            id: c,
+            x: 500,
+            y: 300,
+            width: 500,
+            height: 300
+        }
+    );
+
+    let next = l
+        .navigation_target(
+            Navigation::Direction(Direction::Up),
+            PaneBounds::new(1000, 600),
+        )
+        .unwrap();
+    l.focus_pane(next);
+    assert_eq!(l.focused(), Some(b));
+
+    let divider = l.layers(PaneBounds::new(1000, 600), None, None)[0].dividers[1];
+    assert_eq!(
+        l.resize_divider(divider, 330).map(SplitRatio::percent),
+        Some(55)
+    );
+    assert_eq!(l.tile(b, 1000, 600).unwrap().height, 330);
+
+    assert!(l.tile(a, 400, 800).is_none());
+    assert_eq!(l.tile(b, 400, 800).unwrap().width, 400);
+
+    let visible = |layout: &Layout| [a, b, c].map(|pane| layout.tile(pane, 1000, 600));
+    let resized = visible(&l);
+
+    l.toggle_zoom();
+    let next = l
+        .navigation_target(Navigation::Cycle(Cycle::Next), PaneBounds::new(1000, 600))
+        .unwrap();
+    l.focus_pane(next);
+    assert_eq!(l.tile(c, 1000, 600).unwrap().width, 1000);
+
+    l.toggle_zoom();
+    assert_eq!(l.focused(), Some(c));
+    assert_eq!(visible(&l), resized);
+}
+
+#[test]
+fn splitting_a_zoomed_pane_reveals_the_new_split() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    let first = layout.add(&mut pane_ids);
+    layout.add(&mut pane_ids);
+
+    layout.toggle_zoom();
+    assert!(layout.tile(first, 1120, 720).is_none());
+
+    let new = layout.add(&mut pane_ids);
+    assert!(layout.tile(first, 1120, 720).is_some());
+    assert!(layout.tile(new, 1120, 720).is_some());
+    assert_eq!(layout.focused(), Some(new));
+}
+
+#[test]
+fn cycle_panes_in_both_directions_while_zoomed() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    let first = layout.add(&mut pane_ids);
+    let second = layout.add(&mut pane_ids);
+    let last = layout.add(&mut pane_ids);
+
+    layout.toggle_zoom();
+    let area = PaneBounds::new(1000, 600);
+    for (step, expected) in [
+        (Cycle::Next, first),
+        (Cycle::Previous, last),
+        (Cycle::Previous, second),
+    ] {
+        let next = layout.navigation_target(Navigation::Cycle(step), area);
+        assert_eq!(next, Some(expected));
+        layout.focus_pane(expected);
+        assert!(layout.zoomed());
+    }
+}
+
+#[test]
+fn removing_the_last_pane_clears_focus_zoom_and_navigation() {
+    let mut ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    let closed = layout.add(&mut ids);
+    layout.toggle_zoom();
+
+    layout.retain(|_| false);
+    layout.focus_pane(closed);
+    assert!(!layout.sync_focus(closed, true));
+    assert!(layout.focused().is_none());
+    assert!(!layout.zoomed());
+    assert!(layout.floating_toggle(400, 600).is_none());
+    assert_eq!(layout.display_tiles(400, 600), []);
+    assert_eq!(
+        layout.navigation_target(Navigation::Cycle(Cycle::Next), PaneBounds::new(400, 600)),
+        None
+    );
+
+    let reopened = layout.add(&mut ids);
+    layout.focus_visible_pane(closed);
+    assert_ne!(reopened, closed);
+    assert_eq!(layout.focused(), Some(reopened));
+    assert!(!layout.zoomed());
+}
+
+#[test]
+fn minimizing_after_pane_movement_keeps_the_original_docked_focus_order() {
+    let mut ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    let first = layout.add(&mut ids);
+    let second = layout.add(&mut ids);
+    let floating = layout.add(&mut ids);
+    assert!(layout.toggle_floating(1000, 800));
+
+    assert_eq!(
+        layout.place(first, second, PanePlacement::Swap, AnchorOnly),
+        Some(PanePlacement::Swap)
+    );
+    assert_eq!(layout.display_tiles(1000, 800)[0].id, second);
+
+    assert!(layout.edit_floating(FloatingEdit::Minimize { pane: floating }));
+    assert_eq!(layout.focused(), Some(first));
+}
