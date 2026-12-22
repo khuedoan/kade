@@ -347,6 +347,172 @@ fn saved_sessions_confirm_the_requested_id_and_name() -> Result<()> {
     Ok(())
 }
 
+fn close_engine(run: BootId) -> Workspace {
+    use kade_protocol::api::catalog::WorkspaceSnapshot;
+    let mut data = super::catalog(run, 1, &json!([{"name":"first"},{"name":"second"}]));
+    data["sessions"] = json!([{"id":"a".repeat(32),"name":"Tasks"}]);
+    data["windows"] = json!(["first", "second"].map(|name| {
+        let block = super::scene_process(name).block;
+        let first = name == "first";
+        json!({"id": if first {"a".repeat(32)} else {"b".repeat(32)}, "is_active":first,
+               "focused_block_id":block,"layout":{"name":name,"blocks":[block],"tree":{"k":"p","i":0}}})
+    }));
+    let snapshot: WorkspaceSnapshot = serde_json::from_value(data).unwrap();
+    let mut engine = Workspace::default();
+    engine.update(&Arc::new(snapshot.into())).unwrap();
+    engine
+}
+
+fn close(host: Host, run: BootId, op: &str, tx: Sender<Event>, view: &mut Workspace) {
+    let [first, second] = ["a", "b"].map(|id| id.repeat(32).parse().unwrap());
+    match op {
+        "window.close" => {
+            let engine = close_engine(run);
+            let tabs = [first, second]
+                .into_iter()
+                .map(|id| engine.review_tab(id, None).unwrap())
+                .collect();
+            let request = engine.close_tabs(second, tabs, "2 tabs".into()).unwrap();
+            close_group(host, request, tx);
+        }
+        "window.close_blocks" => {
+            let selection = vec![closing("shell", "Tasks")];
+            let submission = view.close_panes(first, selection).unwrap();
+            dispatch(view, &host, submission, tx);
+        }
+        "session.close" => {
+            let id = "a".repeat(32).parse().unwrap();
+            let request = close_engine(run).close_session(id, None).unwrap();
+            close_group(host, request, tx);
+        }
+        _ => panic!("unexpected close operation {op}"),
+    }
+}
+
+fn confirm_close(stream: &mut UnixStream, request: &Value) -> Result<()> {
+    let receipt = json!({
+        "close": request["close"],
+        "version": {"epoch": request["at"]["epoch"], "revision": 2},
+        "undo_before_ms": 60_000,
+    });
+    frame::write_message(stream, b't', &serde_json::to_vec(&receipt)?)?;
+    frame::write_frame(stream, b'x', &[])?;
+    Ok(())
+}
+
+#[test]
+fn close_matches_lean() -> Result<()> {
+    let traces = include_str!("../../tests/fixtures/close.tsv");
+    assert_eq!(traces.lines().count(), 15);
+
+    for trace in traces.lines() {
+        let [protocol, op, writes]: [&str; 3] =
+            trace.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let run = TEST_BOOT;
+        let id = "a".repeat(32).parse().expect("valid window ID");
+        let mut view = pane_workspace(id, run, &["shell"])?;
+        let peer = Peer::start(|host, tx| close(host, run, op, tx, &mut view))?;
+        let mut first = peer.answer_probe(&match protocol {
+            "failed" => Value::Null,
+            version => json!({
+                "protocol": version.parse::<u16>()?, "epoch": TEST_BOOT, "host_build": {"version": "1.0"},
+            }),
+        })?;
+
+        if writes == "0" {
+            assert_eq!(first.read(&mut [0])?, 0, "unexpected mutation for {trace}");
+            if op == "window.close_blocks" {
+                assert!(finish_edit(&mut view, &peer)?.result.is_err());
+            } else {
+                assert!(peer.close_event().is_err());
+            }
+            peer.assert_idle();
+            continue;
+        }
+
+        assert_eq!(writes, "1");
+        let request = command(&mut first)?;
+        assert_eq!(request["op"], op);
+        assert_eq!(request["at"], json!({"epoch":run,"revision":1}));
+        confirm_close(&mut first, &request)?;
+        let target = if op == "window.close_blocks" {
+            let result = finish_edit(&mut view, &peer)?;
+            assert_eq!(result.window, id);
+            assert!(matches!(result.result?, Change::Closed(_)));
+            closed_panes(&mut view, "Tasks")?
+        } else {
+            peer.close_event()?.target
+        };
+        assert_close_target(op, &request, target);
+        peer.assert_idle();
+    }
+
+    Ok(())
+}
+
+fn assert_close_target(op: &str, request: &Value, target: UndoTarget) {
+    let id = match (op, target) {
+        ("window.close", UndoTarget::Tabs { close, focus }) => {
+            assert_eq!(
+                request["selection"],
+                json!(["a".repeat(32), "b".repeat(32)])
+            );
+            assert_eq!(focus[0].1, super::scene_process("second").block);
+            assert_eq!(focus[1].1, super::scene_process("first").block);
+            close
+        }
+        ("session.close", UndoTarget::Session { selection, .. }) => {
+            assert_eq!(request["id"], "a".repeat(32));
+            assert_eq!(json!(selection.id), request["id"]);
+            selection.close
+        }
+        ("window.close_blocks", UndoTarget::Panes { id, close, .. }) => {
+            assert_eq!(request["source"], "a".repeat(32));
+            assert_eq!(json!(id), request["source"]);
+            close
+        }
+        _ => panic!("wrong reservation for {op}"),
+    };
+    assert_eq!(json!(id), request["close"]);
+}
+
+fn pane_workspace(id: WindowId, run: BootId, names: &[&str]) -> Result<Workspace> {
+    use kade_protocol::api::catalog::WorkspaceSnapshot;
+    let panes = names
+        .iter()
+        .map(|name| json!({"name":name}))
+        .collect::<Vec<_>>();
+    let mut data = super::catalog(run, 1, &json!(panes));
+    let blocks = names
+        .iter()
+        .map(|name| super::scene_process(name).block)
+        .collect::<Vec<_>>();
+    if let Some(first) = blocks.first() {
+        let tree = match blocks.len() {
+            1 => json!({"k":"p","i":0}),
+            2 => json!({"k":"s","d":"x","r":0.5,"a":{"k":"p","i":0},"b":{"k":"p","i":1}}),
+            _ => unreachable!(),
+        };
+        data["windows"] = json!([{"id":id, "is_active":true, "focused_block_id":first,
+            "layout":{"name":"Build", "blocks":blocks, "tree":tree}}]);
+    }
+    let snapshot: WorkspaceSnapshot = serde_json::from_value(data)?;
+    let mut view = Workspace::default();
+    view.update(&Arc::new(snapshot.into())).unwrap();
+    Ok(view)
+}
+
+fn closed_panes(view: &mut Workspace, label: &str) -> Result<UndoTarget> {
+    use kade_protocol::api::catalog::WorkspaceSnapshot;
+    let latest: WorkspaceSnapshot =
+        serde_json::from_value(super::catalog(TEST_BOOT, 2, &json!([])))?;
+    view.update(&Arc::new(latest.into())).unwrap();
+    let now = Instant::now();
+    assert_eq!(view.undo_label(now).as_deref(), Some(label));
+    let saved = view.begin_undo(now).expect("expected a pane reservation");
+    Ok(saved.target.clone())
+}
+
 fn dispatch(view: &Workspace, host: &Host, submission: Submission, events: Sender<Event>) {
     let Submission::Send(ready) = submission else {
         panic!("idle host queued an edit");

@@ -1,0 +1,15 @@
+failed	window.close_blocks	0
+failed	window.close	0
+failed	session.close	0
+0	window.close_blocks	0
+0	window.close	0
+0	session.close	0
+26	window.close_blocks	0
+26	window.close	0
+26	session.close	0
+27	window.close_blocks	1
+27	window.close	1
+27	session.close	1
+28	window.close_blocks	0
+28	window.close	0
+28	session.close	0
