@@ -358,3 +358,6 @@ mod personal;
 
 #[cfg(feature = "visual-tests")]
 pub(in crate::updates) use personal::{NEW_REVISION, PersonalFixture};
+
+#[cfg(all(target_os = "macos", feature = "visual-tests"))]
+pub(in crate::updates) mod mac;
