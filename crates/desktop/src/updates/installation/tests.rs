@@ -352,3 +352,9 @@ fn rejects_launch_via_a_moving_installation_link() -> Result<()> {
     assert!(result.is_err());
     Ok(())
 }
+
+#[cfg(feature = "visual-tests")]
+mod personal;
+
+#[cfg(feature = "visual-tests")]
+pub(in crate::updates) use personal::{NEW_REVISION, PersonalFixture};
