@@ -517,3 +517,6 @@ fn optional_link(path: &Path) -> Result<Option<PathBuf>> {
         Err(error) => Err(error).with_context(|| format!("Read link at {}", path.display())),
     }
 }
+
+#[cfg(test)]
+pub(super) mod tests;
