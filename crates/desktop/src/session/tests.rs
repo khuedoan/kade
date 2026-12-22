@@ -1,5 +1,7 @@
 //! Exercise the real desktop client over a local socket with a controlled peer.
 
+mod attachment;
+
 use super::{CloseEvent, Event, Host, UndoRequest};
 use crate::session::{NEXT_BOOT, TEST_BOOT};
 use anyhow::Result;
