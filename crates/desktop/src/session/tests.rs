@@ -476,6 +476,98 @@ fn assert_close_target(op: &str, request: &Value, target: UndoTarget) {
     assert_eq!(json!(id), request["close"]);
 }
 
+#[test]
+fn lean_undo_replies() -> Result<()> {
+    let id = |digit: &str| digit.repeat(32);
+    for trace in include_str!("../../tests/fixtures/undo-replies.tsv").lines() {
+        let [op, rows, expected]: [&str; 3] =
+            trace.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let target = match op {
+            "single" => UndoTarget::Tabs {
+                close: id("1").parse().unwrap(),
+                focus: vec![(id("a").parse().unwrap(), super::scene_process("x").block)],
+            },
+            "pane" | "panes" => UndoTarget::Panes {
+                id: id("a").parse().unwrap(),
+                panes: if op == "pane" {
+                    vec![super::scene_process("x").block]
+                } else {
+                    vec![
+                        super::scene_process("x").block,
+                        super::scene_process("y").block,
+                    ]
+                },
+                close: id("1").parse().expect("valid close ID"),
+            },
+            "session" => UndoTarget::Session {
+                selection: SessionClose {
+                    id: id("d").parse().expect("valid session ID"),
+                    close: id("1").parse().expect("valid close ID"),
+                    at: CatalogVersion {
+                        epoch: TEST_BOOT,
+                        revision: 1,
+                    },
+                },
+                pane: None,
+            },
+            "selection" => UndoTarget::Tabs {
+                close: id("1").parse().expect("valid close ID"),
+                focus: vec![
+                    (id("a").parse().unwrap(), super::scene_process("x").block),
+                    (id("b").parse().unwrap(), super::scene_process("y").block),
+                ],
+            },
+            _ => panic!("unexpected request {trace}"),
+        };
+
+        let undo = Arc::new(UndoRequest {
+            epoch: TEST_BOOT,
+            target,
+        });
+        let peer = Peer::start(|host, tx| execute_undo(host, Arc::clone(&undo), tx))?;
+        let mut link = peer.discover()?;
+        let request = command(&mut link)?;
+        assert_eq!(request["op"], "client.undo_close");
+        let key = match op {
+            "single" => "selection",
+            "pane" | "panes" => "blocks",
+            _ => op,
+        };
+        assert!(request["target"].get(key).is_some(), "{trace}");
+
+        let mut windows = Vec::new();
+        for row in rows.split(',').filter(|row| *row != "-") {
+            let mut restored = tab();
+            let tail = row.len() - 1;
+            restored.blocks = row[1..tail]
+                .chars()
+                .map(|c| super::scene_process(&c.to_string()).block)
+                .collect();
+            if restored.blocks.len() == 2 {
+                assert!(restored.tree.split(0, 1, SplitAxis::Horizontal));
+            }
+            let record = json!({
+                "id":id(&row[..1]), "layout":restored, "focused_block_id":restored.blocks.first(),"is_active":true,
+                "session":if &row[tail..=tail] == "s" {id("d")} else {id("e")},
+            });
+            windows.push(record);
+        }
+        let receipt = json!({"version":{"epoch":TEST_BOOT,"revision":2},"windows":windows});
+        frame::write_message(&mut link, b't', &serde_json::to_vec(&receipt)?)?;
+        frame::write_frame(&mut link, b'x', &[])?;
+
+        let Event::UndoFinished(reply, result) = peer.event()? else {
+            panic!("unexpected reply {trace}");
+        };
+        assert!(Arc::ptr_eq(&undo, &reply), "wrong Undo request for {trace}");
+        let accepted = result.is_ok();
+        assert_eq!(accepted, expected.parse::<bool>()?, "{trace}");
+        peer.assert_idle();
+    }
+
+    Ok(())
+}
+
 fn pane_workspace(id: WindowId, run: BootId, names: &[&str]) -> Result<Workspace> {
     use kade_protocol::api::catalog::WorkspaceSnapshot;
     let panes = names
