@@ -224,3 +224,246 @@ fn a_five_point_drag_on_a_wide_window_survives_the_host_echo() {
     restored.balance();
     assert_eq!(width(&restored), 760);
 }
+
+#[test]
+fn a_same_axis_drop_preserves_a_five_point_divider_adjustment() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    let left = layout.add(&mut pane_ids);
+    let right = layout.add(&mut pane_ids);
+
+    let bounds = PaneBounds::new(1520, 800);
+    let divider = layout.layers(bounds, None, None)[0].dividers[0];
+    assert_eq!(
+        layout.resize_divider(divider, 765).map(SplitRatio::percent),
+        Some(50)
+    );
+
+    assert_eq!(
+        layout.place(left, right, PanePlacement::Left, AutoBalance),
+        None
+    );
+    assert_eq!(layout.ordered_panes(), [left, right]);
+    assert_eq!(layout.display_tiles(1520, 800)[0].width, 765);
+
+    assert_eq!(
+        layout.place(left, right, PanePlacement::Right, AutoBalance),
+        Some(PanePlacement::Swap)
+    );
+    assert_eq!(layout.ordered_panes(), [right, left]);
+    assert_eq!(layout.display_tiles(1520, 800)[0].width, 765);
+
+    assert_eq!(
+        layout.place(left, right, PanePlacement::Above, AutoBalance),
+        Some(PanePlacement::Above)
+    );
+    assert_eq!(layout.ordered_panes(), [left, right]);
+    assert_eq!(layout.display_tiles(1520, 800)[0].height, 400);
+}
+
+#[test]
+fn host_balance_clears_a_local_adjustment_at_the_same_percentage() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    layout.add(&mut pane_ids);
+    layout.add(&mut pane_ids);
+
+    let bounds = PaneBounds::new(1520, 800);
+    let divider = layout.layers(bounds, None, None)[0].dividers[0];
+    assert_eq!(
+        layout.resize_divider(divider, 765).map(SplitRatio::percent),
+        Some(50)
+    );
+
+    let mut tree = layout.share(&[1, 2].map(crate::test_pane)).unwrap();
+    tree.balance();
+    layout.apply_shared(&tree, &[1, 2].map(crate::test_pane));
+    assert_eq!(layout.display_tiles(1520, 800)[0].width, 760);
+}
+
+#[test]
+fn docking_a_split_by_its_child_preserves_the_manual_divider_and_focus() {
+    let mut layout = Layout::new();
+    layout.add_pane(crate::test_pane(81));
+    layout.add_pane(crate::test_pane(7));
+    let bounds = PaneBounds::new(1441, 801);
+    let divider = layout.layers(bounds, None, None)[0].dividers[0];
+    layout.resize_divider(divider, 539).unwrap();
+
+    assert!(layout.toggle_floating(1441, 801));
+    layout.add_pane_along(crate::test_pane(53), SplitAxis::Vertical);
+    assert!(layout.place_split(crate::test_pane(7), None));
+    let separate = layout.next_floating_bounds(1441, 801);
+    layout.add_pane(crate::test_pane(14));
+    assert!(layout.place_split(crate::test_pane(53), Some(separate)));
+
+    let ids = [14, 81, 53, 7].map(crate::test_pane);
+    let groups = layout.share_floating(&ids);
+    assert_eq!(groups[0].splits, [2]);
+    assert_eq!(groups[1].bounds, separate);
+    assert!(!layout.apply_shared_floating(&groups, &ids));
+
+    layout.toggle_zoom();
+    assert!(layout.edit_floating(FloatingEdit::MinimizeAll));
+    assert!(!layout.zoomed());
+    assert_eq!(layout.focused(), Some(crate::test_pane(81)));
+
+    layout.focus_pane(crate::test_pane(53));
+    assert!(layout.toggle_floating(1441, 801));
+    assert!(!layout.is_floating(crate::test_pane(7)));
+    assert_eq!(layout.focused(), Some(crate::test_pane(53)));
+    assert_eq!(layout.last_minimized(), Some(crate::test_pane(14)));
+    assert_eq!(layout.layers(bounds, None, None)[0].dividers[0].offset, 539);
+}
+
+#[test]
+fn dragging_a_floating_split_leaves_docked_terminals_in_place() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    layout.add(&mut pane_ids);
+    let left = layout.add(&mut pane_ids);
+    layout.toggle_floating(1000, 800);
+    layout.add(&mut pane_ids);
+    assert!(layout.place_split(left, None));
+
+    let bounds = PaneBounds::new(1000, 800);
+    let before = layout.layers(bounds, None, None);
+    let mut divider = before[1].dividers[0];
+    divider.offset += 17;
+
+    let preview = layout.layers(bounds, None, Some(divider));
+    assert_eq!(preview[0].tiles, before[0].tiles);
+    assert_eq!(preview[1].tiles[0].width, before[1].tiles[0].width + 17);
+    assert_eq!(preview[1].tiles[1].width, before[1].tiles[1].width - 17);
+
+    layout.resize_divider(divider, divider.offset).unwrap();
+    assert_eq!(layout.layers(bounds, None, None)[1].tiles, preview[1].tiles);
+}
+
+#[test]
+fn saved_split_keeps_its_geometry_after_divider_resize() -> serde_json::Result<()> {
+    let tree = serde_json::from_value(serde_json::json!({
+        "k":"s", "d":"x", "r":0.4,
+        "a":{"k":"p","i":0},
+        "b":{"k":"s","d":"y","r":0.6,"a":{"k":"p","i":1},"b":{"k":"p","i":2}}
+    }))?;
+    let mut layout = Layout::new();
+    let ids = [9, 4, 7].map(crate::test_pane);
+    layout.apply_shared(&tree, &ids);
+    layout.focus_pane(crate::test_pane(7));
+    let tiles = |layout: &Layout| {
+        layout
+            .display_tiles(801, 501)
+            .into_iter()
+            .map(|t| (t.id, t.x, t.y, t.width, t.height))
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(
+        tiles(&layout),
+        [
+            (crate::test_pane(9), 0, 0, 320, 501),
+            (crate::test_pane(4), 320, 0, 481, 300),
+            (crate::test_pane(7), 320, 300, 481, 201)
+        ]
+    );
+
+    let divider = layout.layers(PaneBounds::new(801, 501), None, None)[0].dividers[1];
+    assert_eq!(
+        layout.resize_divider(divider, 350).map(SplitRatio::percent),
+        Some(70)
+    );
+    assert_eq!(
+        tiles(&layout),
+        [
+            (crate::test_pane(9), 0, 0, 320, 501),
+            (crate::test_pane(4), 320, 0, 481, 350),
+            (crate::test_pane(7), 320, 350, 481, 151)
+        ]
+    );
+    assert_eq!(layout.focused(), Some(crate::test_pane(7)));
+
+    let saved = serde_json::to_value(layout.share(&ids).unwrap())?;
+    let mut restored = Layout::new();
+    restored.apply_shared(&serde_json::from_value(saved)?, &ids);
+    assert_eq!(tiles(&restored), tiles(&layout));
+
+    Ok(())
+}
+
+#[test]
+fn a_remote_edit_keeps_only_unchanged_dividers_in_their_visible_layer() {
+    let mut layout = Layout::new();
+    let ids = [1, 2, 3, 4].map(crate::test_pane);
+    for id in ids {
+        layout.insert_pane(id, SplitAxis::Horizontal, AutoBalance);
+    }
+
+    layout.focus_pane(crate::test_pane(2));
+    layout.toggle_floating(1940, 650);
+    let bounds = PaneBounds::new(1940, 650);
+    let left = |layout: &Layout| layout.layers(bounds, None, None)[0].dividers[0];
+    let divider = left(&layout);
+    assert_eq!(
+        (divider.first, divider.second),
+        (crate::test_pane(1), crate::test_pane(3))
+    );
+    assert_eq!(
+        layout
+            .resize_divider(divider, 1114)
+            .map(SplitRatio::percent),
+        Some(57)
+    );
+
+    let mut tree = layout.share(&ids).unwrap();
+    assert!(tree.resize_divider(2, 3, SplitRatio::from_percent(55).unwrap()));
+    layout.apply_shared(&tree, &ids);
+    assert_eq!(left(&layout).offset, 1114);
+
+    assert!(tree.resize_divider(0, 2, SplitRatio::from_percent(60).unwrap()));
+    layout.apply_shared(&tree, &ids);
+    assert_eq!(left(&layout).offset, 1164);
+
+    assert!(tree.resize_divider(0, 2, SplitRatio::from_percent(57).unwrap()));
+    layout.apply_shared(&tree, &ids);
+    assert_eq!(left(&layout).offset, 1105);
+}
+
+#[test]
+fn shared_split_preserves_geometry_with_new_local_ids() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut source = Layout::new();
+    let first = source.add(&mut pane_ids);
+    let second = source.add(&mut pane_ids);
+    let divider = source.layers(PaneBounds::new(1000, 700), None, None)[0].dividers[0];
+    assert_eq!(
+        source.resize_divider(divider, 450).map(SplitRatio::percent),
+        Some(45)
+    );
+    let layout = source.share(&[first, second]).unwrap();
+
+    let mut target = Layout::new();
+    target.add_pane(crate::test_pane(41));
+    target.apply_shared(&layout, &[41, 42].map(crate::test_pane));
+    assert_eq!(
+        target.validated_panes(),
+        Some(BTreeSet::from([41, 42].map(crate::test_pane)))
+    );
+
+    let expected = source.display_tiles(1000, 700);
+    let actual = target.display_tiles(1000, 700);
+    assert_eq!(
+        actual,
+        vec![
+            Tile {
+                id: crate::test_pane(41),
+                ..expected[0]
+            },
+            Tile {
+                id: crate::test_pane(42),
+                ..expected[1]
+            }
+        ]
+    );
+    assert_eq!(target.focused(), Some(crate::test_pane(41)));
+}
