@@ -583,4 +583,147 @@ mod tests {
         );
         Ok(())
     }
+
+    fn pixels(x: f32, y: f32) -> ScrollEvent {
+        ScrollEvent {
+            delta: ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+            ..ScrollEvent::default()
+        }
+    }
+
+    #[test]
+    fn precise_history_scroll_follows_the_pointer_at_any_font_size() -> Result<()> {
+        for size in [9, 12, 21] {
+            let metrics = font_metrics(FontSize::from_points(size));
+            let height = metrics.line_height;
+            let mut pane = Emulator::try_new(metrics, TerminalColors::default())?;
+            pane.core.resize(GridSize {
+                columns: 30,
+                rows: 3,
+            })?;
+            pane.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+            let bounds = Bounds::default();
+
+            assert!(matches!(
+                pane.scroll_event(&pixels(8., 1.), Some(bounds))?,
+                Scroll::Unchanged
+            ));
+            assert_eq!(pane.scroll_position()?, (2, 2));
+
+            assert!(matches!(
+                pane.scroll_event(&pixels(0., 1.), Some(bounds))?,
+                Scroll::Repaint
+            ));
+            pane.screen()?;
+
+            let hit = |y| pane.cell_at(gpui::point(px(0.), px(y)), bounds).1;
+            assert_eq!(hit(0.5), 0);
+            assert_eq!(hit(1.5), 1);
+            assert_eq!(hit(height.mul_add(2., 2.)), 3);
+
+            assert!(matches!(
+                pane.scroll_event(&pixels(0., -1.), None)?,
+                Scroll::Repaint
+            ));
+            assert!(matches!(
+                pane.scroll_event(&pixels(0., -1.), None)?,
+                Scroll::Unchanged
+            ));
+            assert_eq!(pane.scroll_offset(), 0.);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn fractional_wheel_events_move_the_same_distance_as_one_notch() -> Result<()> {
+        let metrics = font_metrics(FontSize::from_points(14));
+        let mut pane = Emulator::try_new(metrics, TerminalColors::default())?;
+        pane.core.resize(GridSize {
+            columns: 30,
+            rows: 3,
+        })?;
+        pane.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\nf\r\ng\r\nh\r\ni");
+        assert_eq!(pane.scroll_position()?, (6, 6));
+
+        // Wayland can split a 120-unit wheel notch into twelve 10-unit events.
+        for (count, lines) in [(12, 0.25), (6, 0.5), (4, 0.75), (1, 3.)] {
+            let wheel = ScrollEvent {
+                delta: ScrollDelta::Lines(gpui::point(0., lines)),
+                ..ScrollEvent::default()
+            };
+
+            for _ in 0..count {
+                assert!(matches!(pane.scroll_event(&wheel, None)?, Scroll::Repaint));
+            }
+            assert_eq!(pane.scroll_position()?, (3, 6));
+            assert_eq!(pane.scroll_offset(), 0.);
+
+            let down = ScrollEvent {
+                delta: ScrollDelta::Lines(gpui::point(0., -3.)),
+                ..ScrollEvent::default()
+            };
+            pane.scroll_event(&down, None)?;
+            assert_eq!(pane.scroll_position()?, (6, 6));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn precise_application_wheel_reports_whole_ticks_only() -> Result<()> {
+        let metrics = font_metrics(FontSize::default());
+        let height = metrics.line_height;
+        let mut pane = Emulator::try_new(metrics, TerminalColors::default())?;
+        let bounds = Some(Bounds::default());
+
+        for (mode, mouse) in [
+            ("\x1b[?1049h\x1b[?1007h", false),
+            ("\x1b[?1000h\x1b[?1006h", true),
+        ] {
+            pane.feed(mode.as_bytes());
+            let report = |scroll| match scroll {
+                Scroll::Input(Input::Intent(view)) => match view.intent {
+                    Intent::ScrollArrows(lines) if !mouse => lines,
+                    Intent::Mouse {
+                        action: MouseAction::Wheel(lines),
+                        ..
+                    } if mouse => lines,
+                    _ => panic!("expected wheel steps"),
+                },
+                Scroll::Unchanged => 0,
+                _ => panic!("unexpected application wheel input"),
+            };
+            let mut scroll = |distance| -> Result<i32> {
+                Ok(report(pane.scroll_event(&pixels(0., distance), bounds)?))
+            };
+
+            assert_eq!(scroll(height - 1.)?, 0);
+            assert_eq!(scroll(1.)?, -1);
+            assert_eq!(scroll(-2.)?, 0);
+            assert_eq!(scroll(2.)?, 0);
+            assert_eq!(scroll(height.mul_add(-2., -0.5))?, 2);
+            assert_eq!(scroll(height)?, -1);
+            assert_eq!(scroll(height - 1.)?, 0);
+
+            pane.cancel_wheel();
+            assert!(matches!(
+                pane.scroll_event(&pixels(0., 1.), bounds)?,
+                Scroll::Unchanged
+            ));
+
+            let notch = ScrollEvent {
+                delta: ScrollDelta::Lines(gpui::point(0., 3.)),
+                ..ScrollEvent::default()
+            };
+            assert_eq!(report(pane.scroll_event(&notch, bounds)?), -1);
+
+            assert!(matches!(
+                pane.scroll_event(&pixels(0., 2.), bounds)?,
+                Scroll::Unchanged
+            ));
+        }
+
+        Ok(())
+    }
 }
