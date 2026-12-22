@@ -8,6 +8,9 @@ pub(crate) mod chrome;
 pub(crate) mod font;
 mod graphics;
 mod icons;
+/// Text composition and caret placement for input methods.
+pub(crate) mod ime;
+mod modal;
 /// Pane geometry, divider placement and directional focus.
 pub(crate) mod navigation;
 mod paint;
@@ -15,6 +18,7 @@ mod paint;
 pub(crate) use self::font::Metrics;
 pub use self::graphics::Screen;
 pub use self::icons::Icons;
+pub(crate) use self::modal::ModalBackground;
 pub(crate) use self::paint::{
     Cursor, CursorDecoration, PaneBackground, PaneCursor, PaneStyle, TextLayers, Viewport, paint,
     paint_line,
