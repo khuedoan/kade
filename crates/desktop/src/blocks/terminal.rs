@@ -726,4 +726,194 @@ mod tests {
 
         Ok(())
     }
+
+    #[test]
+    fn resize_stays_pending_until_it_is_queued() -> Result<()> {
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+
+        let requested = terminal
+            .resize(850., 380., &font_metrics(FontSize::default()))?
+            .unwrap();
+        assert_eq!(
+            terminal.resize(850., 380., &font_metrics(FontSize::default()))?,
+            Some(requested)
+        );
+
+        let latest = terminal
+            .resize(425., 380., &font_metrics(FontSize::default()))?
+            .unwrap();
+        assert_ne!(latest, requested);
+        assert_eq!(
+            terminal.resize(425., 380., &font_metrics(FontSize::default()))?,
+            Some(latest)
+        );
+
+        terminal.mark_size_queued(latest);
+        assert_eq!(
+            terminal.resize(425., 380., &font_metrics(FontSize::default()))?,
+            None
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_resized_editor_is_ready_after_the_first_complete_redraw() -> Result<()> {
+        let original = GridSize {
+            columns: 75,
+            rows: 46,
+        };
+        let short = GridSize {
+            columns: 75,
+            rows: 21,
+        };
+
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        terminal.apply(Event::Resized(original.try_into().unwrap()))?;
+        terminal.apply(Event::Output(b"\x1b[?1049hstatus".to_vec()))?;
+        let previous = terminal.frame()?;
+        terminal.mark_size_queued(original);
+        assert!(!terminal.waiting_for_resize());
+
+        terminal.mark_size_queued(short);
+        assert!(terminal.waiting_for_resize());
+        terminal.apply(Event::Resized(short.try_into().unwrap()))?;
+        assert!(terminal.waiting_for_resize());
+
+        terminal.apply(Event::Output(b"\x1b[?2026h\x1b[2J".to_vec()))?;
+        assert!(terminal.waiting_for_resize());
+        assert!(Arc::ptr_eq(&terminal.last_frame().screen, &previous.screen));
+
+        terminal.apply(Event::Output(b"\x1b[21;1Hready\x1b[?2026l".to_vec()))?;
+        assert!(!terminal.waiting_for_resize());
+        assert_eq!(terminal.frame()?.dimensions, short);
+
+        terminal.apply(Event::Output(b"\x1b[?1049l".to_vec()))?;
+        terminal.mark_size_queued(original);
+        terminal.apply(Event::Resized(original.try_into().unwrap()))?;
+        assert!(!terminal.waiting_for_resize());
+
+        Ok(())
+    }
+
+    #[test]
+    fn restored_editor_keeps_its_cursor_through_font_zoom_and_resize() -> Result<()> {
+        use kade_config::theme::CursorStyle::{Bar, Block, Underline};
+        use kade_protocol::terminal::{Decoder, snapshot_spans};
+
+        let mut host = Engine::try_new(GridSize::INITIAL, CellSize::default())?;
+        drop(host.feed(b"\x1b[6 q\x1b[?1049h\x1b[2 q"));
+        let bytes = host.snapshot()?;
+
+        let metrics = font_metrics(FontSize::from_points(12));
+        let mut client = Emulator::try_new(metrics.clone(), TerminalColors::default())?;
+        client.apply(Event::Reset)?;
+
+        let mut decoder = Decoder::default();
+        let mut start = 0;
+        for (end, op) in snapshot_spans(&bytes).expect("valid snapshot") {
+            assert!(decoder.receive(b'k', bytes[start..end].to_vec())?.is_none());
+            client.apply(decoder.receive(op, vec![])?.expect("snapshot record"))?;
+            start = end;
+        }
+
+        let original = client.frame()?;
+        assert_eq!(original.screen.cursor.unwrap().style, Block);
+
+        let mut zoom = font_metrics(FontSize::from_points(20));
+        zoom.cursor_style = Underline;
+        let size = original.grid_pixels(&metrics);
+        let requested = client
+            .resize(size.width.into(), size.height.into(), &zoom)?
+            .expect("zoom requests a smaller grid");
+        assert!(requested.rows < 24 && requested.columns < 80);
+
+        client.mark_size_queued(requested);
+        client.apply(Event::Resized(requested.try_into().unwrap()))?;
+        client.apply(Event::Output(b"\x1b[?2026h\x1b[?25l\x1b[3;5H".to_vec()))?;
+        assert!(client.waiting_for_resize());
+        assert!(Arc::ptr_eq(&client.screen()?, &original.screen));
+
+        client.apply(Event::Output(b"\x1b[?25h\x1b[?2026l".to_vec()))?;
+        assert!(!client.waiting_for_resize());
+
+        let resized = client.frame()?;
+        assert_eq!(resized.dimensions, requested);
+        let cursor = resized.screen.cursor.expect("editor cursor");
+        assert!(cursor.visible);
+        assert_eq!((cursor.column, cursor.row, cursor.style), (4, 2, Block));
+        assert_eq!(resized.screen.cursor_bounds(), Some((4, 1)));
+
+        for (sequence, style) in [
+            ("\x1b[6 q", Bar),
+            ("\x1b[4 q", Underline),
+            ("\x1b[?1049l", Bar),
+            ("\x1b[0 q", Underline),
+        ] {
+            client.apply(Event::Output(sequence.as_bytes().to_vec()))?;
+            assert_eq!(
+                client.screen()?.cursor.unwrap().style,
+                style,
+                "{sequence:?}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn restore_before_the_first_zoom_frame_waits_for_the_original_grid() -> Result<()> {
+        let normal = GridSize {
+            columns: 75,
+            rows: 46,
+        };
+        let wide = GridSize {
+            columns: 155,
+            rows: 46,
+        };
+
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        terminal.apply(Event::Resized(normal.try_into().unwrap()))?;
+        terminal.apply(Event::Output(b"\x1b[?1049hstatus".to_vec()))?;
+        let original = terminal.frame()?;
+
+        terminal.mark_size_queued(wide);
+        terminal.apply(Event::Resized(wide.try_into().unwrap()))?;
+        terminal.mark_size_queued(normal);
+        assert!(terminal.waiting_for_resize());
+        terminal.apply(Event::Output(b"wide".to_vec()))?;
+        assert!(terminal.waiting_for_resize());
+
+        terminal.apply(Event::Resized(normal.try_into().unwrap()))?;
+        assert!(terminal.waiting_for_resize());
+        assert!(Arc::ptr_eq(&terminal.last_frame().screen, &original.screen));
+
+        terminal.apply(Event::Output(b"restored".to_vec()))?;
+        assert!(!terminal.waiting_for_resize());
+
+        Ok(())
+    }
+
+    #[test]
+    fn releasing_a_selection_during_redraw_cannot_copy_it_on_a_later_click() -> Result<()> {
+        let mut terminal =
+            Emulator::try_new(font_metrics(FontSize::default()), TerminalColors::default())?;
+        terminal.apply(Event::Output(b"selected".to_vec()))?;
+        terminal.start_selection(0, 0, false)?;
+        assert!(terminal.extend_selection(7, 0)?);
+        terminal.frame()?;
+
+        terminal.apply(Event::Output(b"\x1b[?2026h".to_vec()))?;
+        assert!(!terminal.finish_pointer_selection());
+
+        terminal.apply(Event::Output(b"\x1b[?2026l".to_vec()))?;
+        terminal.frame()?;
+        assert!(terminal.has_selection());
+        assert!(!terminal.finish_pointer_selection());
+
+        Ok(())
+    }
 }
