@@ -18,6 +18,7 @@ pub(crate) mod split_resize;
 mod structure_edits;
 mod tab_edits;
 mod tab_ownership;
+mod terminal_events;
 mod terminal_input;
 mod undo;
 

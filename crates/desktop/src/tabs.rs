@@ -24,6 +24,12 @@ pub(crate) enum TabSelection {
 }
 
 impl Desktop {
+    pub(crate) fn remove_exited_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        if self.prune_pane(id, cx) {
+            self.workspace.save();
+        }
+    }
+
     pub(crate) fn prune_pane(&mut self, id: PaneId, cx: &mut Context<Self>) -> bool {
         let Some(removed) = self
             .workspace
