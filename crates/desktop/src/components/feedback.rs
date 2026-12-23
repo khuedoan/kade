@@ -39,6 +39,39 @@ struct Notice {
     _expiry: Task<()>,
 }
 
+impl Desktop {
+    pub(crate) fn present_queued_feedback(&mut self, cx: &mut Context<Self>) {
+        let message = self
+            .feedback
+            .queued
+            .take()
+            .or_else(|| self.feedback.host_error.take())
+            .or_else(|| self.background_host_error(cx));
+        if let Some(message) = message {
+            self.feedback.show(message, cx);
+        }
+    }
+
+    fn background_host_error(&self, cx: &mut Context<Self>) -> Option<SharedString> {
+        if self.feedback.active.is_some()
+            || !self.feedback.downloads.is_empty()
+            || self.input.keyboard.pending_paste.is_some()
+            || self.overlay.close_review.is_some()
+            || self.previews.file_dialog_open(&self.input)
+        {
+            return None;
+        }
+
+        let source = self
+            .other_hosts(cx)
+            .find_map(|(id, app)| app.feedback.host_error.as_ref().map(|_| id))?;
+        let name = self.host_label(source, cx)?;
+        let view = self.machines.host_view(source, cx)?;
+        let error = view.update(cx, |app, _| app.feedback.host_error.take())?;
+        Some(format!("{name} · {error}").into())
+    }
+}
+
 impl Feedback {
     pub(crate) fn defer(&mut self, message: impl Into<SharedString>) {
         self.queued = Some(message.into());

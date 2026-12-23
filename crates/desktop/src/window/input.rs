@@ -11,6 +11,7 @@ use crate::blocks::terminal::copy_mode::CopyMode;
 use crate::blocks::terminal::ime::Composition;
 use crate::blocks::terminal::insert::{Insertion, PendingInsert, PendingPaste};
 use crate::components::query_field::FieldOwner as _;
+use crate::platform::keyboard::option_key_mode;
 use crate::tabs::drag::{DragLabel, TabTarget};
 use crate::window::Desktop;
 use crate::window::pointer::{LinkPress, Press};
@@ -19,6 +20,7 @@ use crate::workspace::drag::PaneDrag;
 use gpui::{ClipboardEntry, Context, KeyDownEvent, KeyUpEvent, Keystroke, WeakEntity, Window};
 use kade_client::{PaneBinding, PaneId};
 use kade_protocol::SessionId;
+use kade_protocol::terminal::KeyAction;
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) struct ClosingPane {
@@ -145,9 +147,50 @@ impl HeldKeys {
     fn forget_pane(&mut self, id: PaneId) {
         self.owners.retain(|_, owner| *owner != id);
     }
+
+    fn release(&mut self, key: &str, captured: bool) -> Release {
+        let suppressed = self.suppressed.remove(key);
+
+        match self.owners.remove(key) {
+            Some(pane) => Release::Pane(pane),
+            None if suppressed || captured => Release::Ignore,
+            None => Release::Pending,
+        }
+    }
 }
 
 impl Desktop {
+    pub(super) fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        match self
+            .input
+            .keyboard
+            .held_keys
+            .release(&key.key, self.ui_has_keyboard())
+        {
+            Release::Pane(id) => self.release_terminal_key(id, key, cx),
+            Release::Pending => {
+                self.input.queue_pending_input(
+                    &mut self.workspace,
+                    &mut self.feedback,
+                    || PendingEvent::Key {
+                        key: key.clone(),
+                        action: KeyAction::Release,
+                    },
+                    cx,
+                );
+            }
+            Release::Ignore => (),
+        }
+    }
+
+    fn release_terminal_key(&mut self, id: PaneId, key: &Keystroke, cx: &Context<Self>) {
+        let option = option_key_mode(self.settings.config.terminal.option_key, key, cx);
+        if let Some(input) = terminal::key_input(key, KeyAction::Release, option) {
+            self.workspace.send_pane_input(id, input);
+        }
+    }
+
     pub(crate) fn ui_has_keyboard(&self) -> bool {
         self.key_owner().is_some()
     }

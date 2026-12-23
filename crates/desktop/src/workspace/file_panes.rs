@@ -13,6 +13,14 @@ pub(crate) enum Target {
     File(PaneId),
 }
 
+impl Target {
+    pub(crate) const fn id(self) -> PaneId {
+        match self {
+            Self::Terminal(id) | Self::File(id) => id,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FilePanes {
     branches: BTreeMap<PaneId, Branch>,
@@ -72,5 +80,9 @@ impl WorkspaceView {
         self.layout()
             .focused()
             .map(|anchor| self.file_panes.focused(anchor))
+    }
+
+    pub(crate) fn focused_display_pane(&self) -> Option<PaneId> {
+        self.pane_target().map(Target::id)
     }
 }

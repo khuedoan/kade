@@ -3,11 +3,14 @@
 use crate::hosts::HostViewId;
 
 use super::MAX_LOCAL_TABS;
+use crate::window::Desktop;
 use crate::window::input::{PendingEvent, PendingInput};
 use crate::workspace::WorkspaceView;
+use gpui::Context;
 use kade_client::workspace::{Restored, UndoOffer};
 use kade_client::{PaneId, Result};
 use kade_protocol::{SessionId, WindowId};
+use std::time::Instant;
 
 pub(super) enum PendingUndo {
     Request {
@@ -29,6 +32,25 @@ pub(crate) struct UndoNotice {
     pub(crate) owner: HostViewId,
     pub(crate) offer: UndoOffer,
     pub(crate) label: gpui::SharedString,
+}
+
+impl Desktop {
+    pub(crate) fn undo_notice(&self, cx: &Context<Self>) -> Option<UndoNotice> {
+        let (owner, offer) = self
+            .host_views(cx)
+            .filter_map(|(id, app)| Some((id, app.workspace.undo_offer()?)))
+            .max_by_key(|(_, offer)| offer.received)?;
+        let label = if owner == HostViewId::current(cx) {
+            format!("Closed {}", offer.name)
+        } else {
+            format!("{} · Closed {}", self.host_label(owner, cx)?, offer.name)
+        };
+        Some(UndoNotice {
+            owner,
+            offer,
+            label: label.into(),
+        })
+    }
 }
 
 impl WorkspaceView {
@@ -57,6 +79,13 @@ impl WorkspaceView {
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn undo_offer(&self) -> Option<UndoOffer> {
+        if self.undo.is_some() {
+            return None;
+        }
+        self.catalog.undo_offer(Instant::now())
     }
 
     pub(crate) fn cancel_undo(&mut self) {

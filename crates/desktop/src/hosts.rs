@@ -105,10 +105,113 @@ impl HostDeck {
     }
 }
 
+impl Render for HostDeck {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let hosts = self.hosts.read(cx);
+        let active = hosts.active_view();
+        let app = active.read(cx);
+
+        let mut title = if hosts.views.len() > 1 || app.workspace.has_reported_host_name() {
+            format!("Kade · {}", app.workspace.host_display_name())
+        } else {
+            "Kade".to_owned()
+        };
+        if cfg!(target_os = "macos")
+            && let Some(name) = app
+                .workspace
+                .current_session()
+                .and_then(|id| app.workspace.catalog().session_name(id))
+        {
+            title.push_str(" · ");
+            title.push_str(name);
+        }
+
+        if self.title != title {
+            w.set_window_title(&title);
+            self.title = title;
+        }
+
+        if !app.focus.contains_focused(w, cx) {
+            app.focus.clone().focus(w, cx);
+        }
+
+        active
+    }
+}
+
 /// The other machines in the same window.
 pub(crate) struct Machines {
     pub(crate) hosts: WeakEntity<Hosts>,
     pub(crate) access: Access,
+}
+
+impl Desktop {
+    // The current view is already borrowed by GPUI. Read it through self.
+    pub(crate) fn host_views<'a>(
+        &'a self,
+        cx: &'a Context<Self>,
+    ) -> impl Iterator<Item = (HostViewId, &'a Self)> {
+        let current = HostViewId::current(cx);
+        self.machines
+            .host_state(cx)
+            .into_iter()
+            .flat_map(|hosts| &hosts.views)
+            .map(move |host| {
+                let id = HostViewId::of(&host.desktop);
+                let app = if id == current {
+                    self
+                } else {
+                    host.desktop.read(cx)
+                };
+                (id, app)
+            })
+    }
+
+    pub(crate) fn for_each_labeled_host<'a>(
+        &'a self,
+        cx: &'a Context<Self>,
+        mut visit: impl FnMut(&'a Self, HostViewId, String, bool),
+    ) {
+        let hosts: Vec<_> = self
+            .host_views(cx)
+            .map(|(id, app)| (id, app.workspace.host_display_name(), app))
+            .collect();
+
+        for (index, (id, name, app)) in hosts.iter().enumerate() {
+            let label = if hosts
+                .iter()
+                .any(|(other, label, _)| other != id && label == name)
+            {
+                let hint = app.workspace.host().remote_client().map_or_else(
+                    || format!("{}", index + 1),
+                    |client| format!("{:.8}", client.target_id()),
+                );
+                format!("{hint} · {name}")
+            } else {
+                name.clone()
+            };
+
+            visit(app, *id, label, hosts.len() > 1);
+        }
+    }
+
+    pub(crate) fn host_label(&self, owner: HostViewId, cx: &Context<Self>) -> Option<String> {
+        let mut label = None;
+        self.for_each_labeled_host(cx, |_, id, name, _| {
+            if id == owner {
+                label = Some(name);
+            }
+        });
+        label
+    }
+
+    pub(crate) fn other_hosts<'a>(
+        &'a self,
+        cx: &'a Context<Self>,
+    ) -> impl Iterator<Item = (HostViewId, &'a Self)> {
+        let current = HostViewId::current(cx);
+        self.host_views(cx).filter(move |(id, _)| *id != current)
+    }
 }
 
 impl Machines {
@@ -129,6 +232,10 @@ impl Machines {
 
     pub(crate) fn host_state<'a>(&self, cx: &'a App) -> Option<&'a Hosts> {
         Some(self.hosts.upgrade()?.read(cx))
+    }
+
+    pub(crate) fn host_view(&self, id: HostViewId, cx: &App) -> Option<Entity<Desktop>> {
+        self.host_state(cx)?.view(id)
     }
 
     pub(crate) fn host_window(&self, cx: &App) -> Option<WindowHandle<HostDeck>> {

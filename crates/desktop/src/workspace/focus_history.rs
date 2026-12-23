@@ -1,4 +1,7 @@
 use crate::hosts::{HostDeck, HostViewId, Machines};
+use crate::window::Desktop;
+use crate::workspace::WorkspaceView;
+use gpui::{Context, Window};
 use kade_client::PaneId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,8 +16,65 @@ struct Location {
     pane: PaneFocus,
 }
 
+impl Location {
+    fn matches(self, host: HostViewId, pane: PaneId) -> bool {
+        self.host == host && self.pane.id == pane
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FocusHistory {
     entries: Vec<Location>,
     index: usize,
+}
+
+impl FocusHistory {
+    fn remember(&mut self, location: Location) {
+        if let Some(current) = self.entries.get_mut(self.index)
+            && current.matches(location.host, location.pane.id)
+        {
+            *current = location;
+            return;
+        }
+
+        self.entries.truncate(self.index + 1);
+        if self.entries.len() == 64 {
+            self.entries.remove(0);
+        }
+
+        self.entries.push(location);
+        self.index = self.entries.len() - 1;
+    }
+}
+
+impl WorkspaceView {
+    pub(crate) fn remember_focus(
+        &mut self,
+        machines: &Machines,
+        w: &Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        let Some(id) = self.focused_display_pane().filter(|_| {
+            machines.is_visible_host(cx) && w.is_window_active() && self.active_tab_in_scope()
+        }) else {
+            self.report_terminal_focus(None);
+            return;
+        };
+
+        self.report_terminal_focus(self.focused_pane());
+        let location = Location {
+            host: HostViewId::current(cx),
+            pane: self.pane_focus(id),
+        };
+        machines.update(cx, |hosts, _| {
+            hosts.focus_history.remember(location);
+        });
+    }
+
+    pub(crate) const fn pane_focus(&self, id: PaneId) -> PaneFocus {
+        PaneFocus {
+            id,
+            scoped: self.preferences.session_scope.is_some(),
+        }
+    }
 }
