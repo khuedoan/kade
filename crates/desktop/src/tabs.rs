@@ -5,6 +5,7 @@ pub(crate) mod list;
 pub(crate) mod overview;
 
 use crate::actions::{MenuTab, Page, Palette, TabMark};
+use crate::components::feedback::ErrorDisplay;
 use crate::hosts::WindowSpec;
 use crate::workspace::{TabView, WorkspaceView};
 use gpui::{Context, Pixels, Point};

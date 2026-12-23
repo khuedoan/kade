@@ -6,6 +6,7 @@ mod blocks;
 mod components;
 mod diagnostics;
 mod hosts;
+mod notifications;
 mod palette;
 mod panels;
 mod platform;

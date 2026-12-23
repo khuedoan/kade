@@ -6,8 +6,10 @@ pub(crate) mod titlebar;
 use super::sidebar::Sidebar;
 use crate::activity::ActivityPanel;
 use crate::blocks::preview::Previews;
+use crate::components::feedback::Feedback;
 use crate::connection::Host;
 use crate::hosts::{RemoteConnections, WindowSpec};
+use crate::notifications::ProgramNotices;
 use crate::panels::Dock;
 #[cfg(target_os = "macos")]
 use crate::platform::macos;
