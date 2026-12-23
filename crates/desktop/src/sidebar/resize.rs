@@ -118,6 +118,23 @@ impl Desktop {
         width.min(limit(window_width))
     }
 
+    pub(crate) fn reload_sidebar(&mut self, workspace: &Workspace, cx: &mut Context<Self>) {
+        let previous = &self.settings.config.workspace;
+        let width_changed = previous.sidebar_width != workspace.sidebar_width;
+        if width_changed
+            || previous.sidebar_position != workspace.sidebar_position
+            || previous.sidebar_open != workspace.sidebar_open
+        {
+            self.cancel_sidebar_resize();
+        }
+
+        if width_changed {
+            self.machines.update(cx, |hosts, _| {
+                hosts.sidebar_width.adjusted = None;
+            });
+        }
+    }
+
     pub(crate) fn cancel_sidebar_resize(&mut self) {
         if let Some(PaneDrag::Sidebar(drag)) = self
             .input

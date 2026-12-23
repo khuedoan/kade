@@ -43,3 +43,41 @@ struct Hotkeys {
 }
 
 impl Global for Hotkeys {}
+
+impl Hotkeys {
+    fn replace(&mut self, next: Bindings) -> Result<()> {
+        if next == self.bindings {
+            return Ok(());
+        }
+        if next.is_empty() {
+            *self = Self::default();
+            return Ok(());
+        }
+
+        let manager = match self.manager.as_ref() {
+            Some(manager) => manager,
+            None => self.manager.insert(GlobalHotKeyManager::new()?),
+        };
+        let mut added = Vec::new();
+        for &(key, _) in &next {
+            if !self.bindings.iter().any(|&(other, _)| other == key) {
+                if let Err(error) = manager.register(key) {
+                    manager.unregister_all(&added)?;
+                    return Err(error).context("Cannot register global shortcut");
+                }
+                added.push(key);
+            }
+        }
+        for &(key, _) in &self.bindings {
+            if !next.iter().any(|&(other, _)| other == key) {
+                manager.unregister(key)?;
+            }
+        }
+        self.bindings = next;
+        Ok(())
+    }
+}
+
+pub(super) fn apply(settings: &Workspace, cx: &mut App) -> Result<()> {
+    cx.global_mut::<Hotkeys>().replace(parse(settings)?)
+}

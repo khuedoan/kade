@@ -207,6 +207,15 @@ fn read_settings() -> Result<Input, String> {
         .map_err(|error| format!("{error:#}"))
 }
 
+fn apply_settings(result: Result<Prepared, String>, cx: &mut App) {
+    #[cfg(target_os = "macos")]
+    let result = result.and_then(|prepared| {
+        platform::macos::configure(cx, &prepared.workspace, &prepared.shortcuts)
+            .map(|()| prepared)
+            .map_err(|error| format!("{error:#}"))
+    });
+    cx.global_mut::<Loaded>().replace(result);
+}
 pub(crate) fn initial_panel(cx: &App) -> Option<String> {
     cx.global::<Loaded>().valid.initial_panel.clone()
 }
