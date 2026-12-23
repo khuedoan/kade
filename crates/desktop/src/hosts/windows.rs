@@ -2,8 +2,10 @@
 
 use super::preferences::{self, MAX_WINDOWS, SavedWindow, WindowSet};
 use super::{Desktop, Host, HostDeck, Hosts, RemoteConnections};
+use crate::hosts::HostViewId;
 use crate::resume::ViewPreferences;
 use crate::window::{self, Placement};
+use crate::workspace::WorkspaceView;
 use async_channel::Sender;
 use gpui::{App, AppContext as _, Context, Task, Window, WindowHandle, WindowId};
 use kade_protocol::{SessionId, WindowId as TabId};
@@ -28,6 +30,21 @@ impl WindowSpec {
             sidebar_width: None,
             views: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn for_tab(
+        workspace: &WorkspaceView,
+        tab: TabId,
+        session: Option<SessionId>,
+    ) -> Self {
+        let mut request = Self::new(vec![(workspace.host().clone(), None)]);
+        request.tab = Some(tab);
+        let mut preferences = workspace.preferences().clone();
+        preferences.session_scope = session;
+        request
+            .views
+            .insert(workspace.host().identity().to_owned(), preferences);
+        request
     }
 }
 
@@ -114,5 +131,134 @@ impl OpenWindows {
             WindowSet::Open(windows)
         };
         drop(updates.force_send(state));
+    }
+
+    fn request(&mut self, id: WindowId) -> Option<&mut WindowSpec> {
+        self.live
+            .iter_mut()
+            .find(|(key, _)| *key == id)
+            .map(|(_, request)| request)
+    }
+
+    fn frame(&mut self, id: WindowId, placement: Placement) {
+        if let Some(request) = self.request(id)
+            && request.placement != Some(placement)
+        {
+            request.placement = Some(placement);
+            self.save();
+        }
+    }
+}
+
+impl HostDeck {
+    pub(super) fn watch_window(&self, request: WindowSpec, w: &mut Window, cx: &mut Context<Self>) {
+        let id = w.window_handle().window_id();
+        let windows = OpenWindows::get(cx);
+        windows.last = None;
+        windows.live.push((id, request));
+
+        cx.observe_window_bounds(w, Self::save_frame).detach();
+        cx.observe_window_display(w, Self::save_frame).detach();
+        cx.observe_window_activation(w, move |_, w, cx| {
+            if w.is_window_active() {
+                let windows = OpenWindows::get(cx);
+                if let Some(i) = windows.live.iter().position(|(key, _)| *key == id)
+                    && i + 1 < windows.live.len()
+                {
+                    let entry = windows.live.remove(i);
+                    windows.live.push(entry);
+                    windows.save();
+                }
+            }
+        })
+        .detach();
+
+        cx.observe(&self.hosts, move |_, hosts, cx| {
+            let hosts = hosts.read(cx);
+            let machines = hosts.machines(cx);
+            let active = hosts.active_view();
+            let active = &active.read(cx).workspace;
+            let tab = active.active_editor().map(|tab| tab.id);
+            let width = hosts.sidebar_width.saved_resize();
+            let windows = OpenWindows::get(cx);
+            if let Some(request) = windows.request(id) {
+                let changed = request
+                    .machines
+                    .iter()
+                    .map(|(host, _)| host.identity())
+                    .ne(machines.iter().map(|(host, _)| host.identity()));
+                if changed || width.is_some_and(|value| Some(value) != request.sidebar_width) {
+                    request
+                        .views
+                        .retain(|key, _| machines.iter().any(|(host, _)| host.identity() == key));
+                    request.machines = machines;
+                    request.tab = tab;
+                    request.sidebar_width = width.or(request.sidebar_width);
+                    windows.save();
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn save_frame(_: &mut Self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(placement) = Placement::capture(w, cx) {
+            OpenWindows::get(cx).frame(w.window_handle().window_id(), placement);
+        }
+    }
+}
+
+impl Hosts {
+    fn machines(&self, cx: &App) -> Vec<(Host, Option<String>)> {
+        let mut views = self.views.iter().collect::<Vec<_>>();
+        views.sort_by_key(|view| HostViewId::of(&view.desktop) != self.active);
+        views
+            .into_iter()
+            .map(|view| {
+                let workspace = &view.desktop.read(cx).workspace;
+                let name = workspace
+                    .has_reported_host_name()
+                    .then(|| workspace.host_display_name());
+                (workspace.host().clone(), name)
+            })
+            .collect()
+    }
+}
+
+impl Desktop {
+    pub(crate) fn watch_selection(w: &Window, cx: &mut Context<Self>) {
+        let id = w.window_handle().window_id();
+        cx.observe_self(move |app, cx| {
+            if !app.workspace.catalog().connected() {
+                return;
+            }
+            let workspace = &app.workspace;
+            let identity = workspace.host().identity();
+            let visible = app.machines.is_visible_host(cx);
+            let windows = OpenWindows::get(cx);
+            let Some(request) = windows.request(id) else {
+                return;
+            };
+            let mut changed = request.views.get(identity) != Some(workspace.preferences());
+            if changed {
+                request
+                    .views
+                    .insert(identity.to_owned(), workspace.preferences().clone());
+            }
+            if visible
+                && request
+                    .machines
+                    .first()
+                    .is_some_and(|(host, _)| host.identity() == identity)
+            {
+                let tab = workspace.active_editor().map(|entry| entry.id);
+                changed |= request.tab != tab;
+                request.tab = tab;
+            }
+            if changed {
+                windows.save();
+            }
+        })
+        .detach();
     }
 }

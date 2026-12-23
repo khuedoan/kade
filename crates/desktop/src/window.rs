@@ -113,6 +113,68 @@ pub(crate) fn with_progress<V: 'static, P: Send + 'static, T: Send + 'static>(
 }
 
 impl Desktop {
+    fn observe_window(w: &mut Window, cx: &Context<Self>) {
+        cx.observe_window_activation(w, |app, w, cx| {
+            if w.is_window_active() {
+                if app.machines.is_visible_host(cx) {
+                    app.workspace.select_view();
+                }
+                #[cfg(target_os = "macos")]
+                if app.workspace.view().native_io() {
+                    macos::update_motion_preference(cx);
+                }
+
+                app.workspace
+                    .send_terminal_focus(&app.settings, &app.machines, cx);
+            } else {
+                if let Some(palette) = &mut app.overlay.palette {
+                    palette.query.blur();
+                }
+                app.overlay.stop_camera();
+                app.workspace.report_terminal_focus(None);
+                app.cancel_pane_drag();
+                app.input.cancel_pending_input(&mut app.workspace);
+            }
+
+            cx.notify();
+        })
+        .detach();
+
+        cx.observe_window_appearance(w, |app, w, cx| {
+            app.settings.system_light = settings::system_light(w);
+            app.workspace.update_colors(&app.settings);
+            cx.notify();
+        })
+        .detach();
+    }
+
+    fn open_panes(
+        &mut self,
+        saved: Option<Checkpoint<ViewPreferences>>,
+        preferences: Option<&ViewPreferences>,
+    ) {
+        if let Some(mut saved) = saved {
+            if let View::OpeningTab(tab) = self.workspace.view() {
+                saved.active = Some(*tab);
+            }
+            self.restore_view_checkpoint(saved);
+        }
+        if let Some(preferences) = preferences {
+            self.workspace.restore_presentation(preferences);
+        }
+
+        self.sidebar.set_tabs_open(
+            self.settings
+                .config
+                .workspace
+                .sidebar_open
+                .unwrap_or_else(|| self.workspace.preferences().sidebar_open),
+        );
+
+        self.settings
+            .apply_config_preferences(&self.workspace, &mut self.activity);
+    }
+
     pub(crate) fn on_ready<T: 'static>(
         cx: &Context<Self>,
         task: impl Future<Output = T> + 'static,

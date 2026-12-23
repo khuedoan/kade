@@ -7,10 +7,12 @@ pub(crate) use self::inspect::inspect;
 pub(crate) use self::view::open_settings;
 
 use crate::actions::PendingAction;
+use crate::activity::ActivityPanel;
 use crate::blocks::terminal;
 use crate::resume::PanePreferences;
 use crate::sidebar::filter::Choice;
 use crate::theme::Ui;
+use crate::workspace::WorkspaceView;
 use crate::{components, layout, platform};
 use kade_config::commands::Invocation;
 use kade_config::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, TerminalColors, Theme};
@@ -355,6 +357,16 @@ impl Settings {
             pane_style: PanePreferences::default(),
             config,
         }
+    }
+
+    pub(crate) fn apply_config_preferences(
+        &mut self,
+        workspace: &WorkspaceView,
+        activity: &mut ActivityPanel,
+    ) {
+        let configured = &self.config.workspace;
+        self.pane_style = workspace.preferences().panes.configured(configured);
+        activity.group_by(configured.activity_group);
     }
 
     pub(crate) const fn ui(&self) -> Ui {

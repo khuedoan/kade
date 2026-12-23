@@ -100,6 +100,10 @@ gpui::actions!(
     ]
 );
 
+pub(crate) fn update_motion_preference(cx: &mut App) {
+    cx.set_reduce_motion(NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion());
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(no_json)]
 struct Activate(Option<Builtin>);

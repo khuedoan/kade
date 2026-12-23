@@ -5,6 +5,7 @@ use crate::window::Desktop;
 use crate::window::input::InputState;
 use crate::workspace::{View, WorkspaceView};
 use gpui::{AppContext as _, Context, Entity, Window};
+use kade_client::connection::PeerId;
 use std::mem;
 
 #[derive(Clone, Copy)]
@@ -13,7 +14,26 @@ pub(crate) enum RemoteView {
     Denied(HostViewId),
 }
 
+impl RemoteView {
+    pub(super) const fn id(self) -> HostViewId {
+        match self {
+            Self::Open(id) | Self::Denied(id) => id,
+        }
+    }
+}
+
 impl Hosts {
+    pub(super) fn sort_views(&mut self) {
+        for key in self.views.iter().map(|view| &view.identity) {
+            if !self.order.contains(key) {
+                self.order.push(key.clone());
+            }
+        }
+
+        self.views
+            .sort_by_cached_key(|view| self.order.iter().position(|saved| saved == &view.identity));
+    }
+
     fn activate(&mut self, next: HostViewId) -> Option<HostViewId> {
         (self.active != next && self.index(next).is_some())
             .then(|| mem::replace(&mut self.active, next))
@@ -27,6 +47,30 @@ impl Hosts {
 }
 
 impl Machines {
+    pub(crate) fn remote_view(
+        &self,
+        peer: &PeerId,
+        current: &Host,
+        cx: &Context<Desktop>,
+    ) -> Option<RemoteView> {
+        self.host_state(cx)?.views.iter().find_map(|view| {
+            let id = HostViewId::of(&view.desktop);
+            let host = if id == HostViewId::current(cx) {
+                current
+            } else {
+                view.desktop.read(cx).workspace.host()
+            };
+            let client = host.remote_client()?;
+            (client.target_id() == peer).then(|| {
+                if client.access_denied() {
+                    RemoteView::Denied(id)
+                } else {
+                    RemoteView::Open(id)
+                }
+            })
+        })
+    }
+
     pub(crate) fn switch_host(
         &self,
         workspace: &mut WorkspaceView,
