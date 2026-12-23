@@ -82,3 +82,25 @@ pub(crate) struct Machines {
     pub(crate) hosts: WeakEntity<Hosts>,
     pub(crate) access: Access,
 }
+
+impl Machines {
+    pub(crate) fn active_host_window(&self, cx: &Context<Desktop>) -> bool {
+        self.is_visible_host(cx)
+            && self
+                .host_window(cx)
+                .is_some_and(|window| cx.active_window() == Some(window.into()))
+    }
+
+    pub(crate) fn host_state<'a>(&self, cx: &'a App) -> Option<&'a Hosts> {
+        Some(self.hosts.upgrade()?.read(cx))
+    }
+
+    pub(crate) fn host_window(&self, cx: &App) -> Option<WindowHandle<HostDeck>> {
+        Some(self.host_state(cx)?.window)
+    }
+
+    pub(crate) fn is_visible_host(&self, cx: &Context<Desktop>) -> bool {
+        self.host_state(cx)
+            .is_some_and(|hosts| hosts.active == HostViewId::current(cx))
+    }
+}

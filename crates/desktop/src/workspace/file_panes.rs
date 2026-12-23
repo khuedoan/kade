@@ -45,6 +45,19 @@ impl FilePanes {
             .find_map(|branch| branch.files.get(&id))
     }
 
+    pub(crate) fn anchor(&self, id: PaneId) -> PaneId {
+        self.branches
+            .iter()
+            .find_map(|(&anchor, branch)| branch.files.contains_key(&id).then_some(anchor))
+            .unwrap_or(id)
+    }
+
+    pub(super) fn select(&mut self, anchor: PaneId, id: PaneId) {
+        if let Some(branch) = self.branches.get_mut(&anchor) {
+            branch.layout.focus_pane(id);
+        }
+    }
+
     fn focused(&self, anchor: PaneId) -> Target {
         self.branches
             .get(&anchor)

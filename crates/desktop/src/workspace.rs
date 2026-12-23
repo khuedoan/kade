@@ -1,4 +1,5 @@
 use crate::hosts::HostViewId;
+mod demand;
 pub(crate) mod drag;
 pub(crate) mod file_panes;
 pub(crate) mod focus_history;
@@ -125,6 +126,27 @@ impl WorkspaceView {
             events,
             view,
             quick_terminal: None,
+        }
+    }
+
+    pub(crate) fn send_terminal_focus(
+        &mut self,
+        settings: &Settings,
+        machines: &Machines,
+        cx: &Context<Desktop>,
+    ) {
+        let Some(focused) = self.focused_pane() else {
+            self.report_terminal_focus(None);
+            return;
+        };
+
+        if self.focus_on_input != Some(focused) && machines.active_host_window(cx) {
+            self.wake_pane(settings, focused);
+            if let Some(pane) = self.panes.get_mut(&focused) {
+                pane.send(Input::Focus);
+            }
+
+            self.report_terminal_focus(Some(focused));
         }
     }
 
@@ -260,6 +282,41 @@ impl WorkspaceView {
     pub(crate) fn prefer_split(&mut self, axis: SplitAxis) {
         self.layout_mut().prefer_split(axis);
         self.save();
+    }
+
+    pub(crate) const fn clear_pending_terminal_focus(&mut self) {
+        self.focus_on_input = None;
+    }
+
+    pub(crate) fn focus_view_pane(&mut self, pane: PaneId) {
+        let anchor = self.file_panes.anchor(pane);
+        if !self.layout().contains(anchor) {
+            return;
+        }
+
+        self.focus_on_input = None;
+        self.file_panes.select(anchor, pane);
+        self.layout_mut().focus_visible_pane(anchor);
+    }
+
+    pub(crate) fn report_terminal_focus(&mut self, next: Option<PaneId>) {
+        let next = next.filter(|&id| self.live_input(id));
+        if self.reported_focus == next {
+            return;
+        }
+
+        if let Some(id) = self.reported_focus
+            && self.live_input(id)
+            && let Some(pane) = self.panes.get_mut(&id)
+        {
+            pane.report_focus(false);
+        }
+
+        self.reported_focus = next.filter(|id| {
+            self.panes
+                .get_mut(id)
+                .is_some_and(|pane| pane.report_focus(true))
+        });
     }
 }
 
