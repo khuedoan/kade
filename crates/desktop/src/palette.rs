@@ -31,6 +31,52 @@ enum LabelMatch {
     OtherField,
 }
 
+fn label_match(label: &str, query: &str) -> LabelMatch {
+    let label = label.to_lowercase();
+    if label == query {
+        LabelMatch::Exact
+    } else if label.starts_with(query) {
+        LabelMatch::Prefix
+    } else if query.split_whitespace().all(|term| {
+        label
+            .split(|ch: char| !ch.is_alphanumeric())
+            .any(|word| word.starts_with(term))
+    }) {
+        LabelMatch::WordStarts
+    } else if query.split_whitespace().all(|term| label.contains(term)) {
+        LabelMatch::Contains
+    } else {
+        LabelMatch::OtherField
+    }
+}
+
+const fn command_order(command: &Command) -> u8 {
+    match command {
+        Command::Action(Builtin::NewTab) => 0,
+        Command::Action(Builtin::GoToDirectory) | Command::BrowseDirectory(_, _) => 1,
+        Command::Action(Builtin::Split(SplitDirection::Right)) => 2,
+        Command::Action(Builtin::Split(SplitDirection::Down)) => 3,
+        Command::Action(Builtin::NewFloatingTerminal) => 4,
+        Command::Action(Builtin::FindTerminalText) => 5,
+        Command::Action(Builtin::ToggleSidebar) => 6,
+        Command::Action(Builtin::TabOverview) => 7,
+        Command::Action(Builtin::Activity) => 8,
+        Command::Action(Builtin::ConnectToHost) => 9,
+        _ => 10,
+    }
+}
+
+fn rank_matches<'a>(mut items: PaletteItems<'a>, query: &str) -> PaletteItems<'a> {
+    if query.is_empty() {
+        items.sort_by_key(|(command, ..)| command_order(command));
+    } else {
+        items.sort_by_cached_key(|(command, label, _)| {
+            (label_match(label, query), command_order(command))
+        });
+    }
+    items
+}
+
 impl Desktop {
     pub(crate) fn open_pane_picker(&mut self, cx: &Context<Self>) {
         let palette = Palette {
@@ -112,6 +158,52 @@ impl Desktop {
 
         panes
     }
+
+    fn command_item(&self, action: Builtin, w: &Window) -> Option<(Command, &'static str, &str)> {
+        let command = Command::from(action);
+        self.can_run(&command, w).then(|| {
+            (
+                command,
+                action.label(),
+                self.input.shortcuts.hint(action.invocation()),
+            )
+        })
+    }
+
+    fn pane_menu(&self, w: &Window) -> PaletteItems<'_> {
+        let layout = self.workspace.layout();
+        let zoom = if layout.zoomed() {
+            "Restore splits"
+        } else {
+            "Zoom"
+        };
+        let layer = if layout.focused_is_floating() {
+            "Dock"
+        } else {
+            "Float"
+        };
+
+        let mut items: PaletteItems<'_> = [
+            (Builtin::Split(SplitDirection::Right), "Split right"),
+            (Builtin::Split(SplitDirection::Down), "Split down"),
+            (Builtin::ZoomOrRestorePane, zoom),
+            (Builtin::FloatOrDockPane, layer),
+            (Builtin::MinimizeFloat, "Minimize"),
+            (Builtin::MovePaneToTab, "Move to tab…"),
+            (Builtin::RenamePane, "Rename…"),
+        ]
+        .into_iter()
+        .filter_map(|(action, label)| {
+            let (command, _, hint) = self.command_item(action, w)?;
+            Some((command, label, hint))
+        })
+        .collect();
+
+        items.push((Command::ShowPaneActions, "More actions…", ""));
+        items.extend(self.command_item(Builtin::ClosePane, w));
+
+        items
+    }
 }
 
 impl Overlay {
@@ -187,5 +279,132 @@ impl Overlay {
                 owner.finish_find();
             }
         }
+    }
+}
+
+impl WorkspaceView {
+    fn checked_session_save(
+        &self,
+        id: Option<SessionId>,
+        name: &str,
+    ) -> Result<SessionSave, Rejection> {
+        let save = id.map_or_else(
+            || SessionSave::Create((!name.is_empty()).then(|| name.to_owned())),
+            |id| SessionSave::Rename(id, name.to_owned()),
+        );
+        self.catalog().check_session_save(self.host(), &save)?;
+        Ok(save)
+    }
+
+    fn name_items(&self, entry: NameEntry, name: &str) -> PaletteItems<'static> {
+        let name = (!name.is_empty()).then_some(name);
+        let (command, label) = match entry {
+            NameEntry::Session(id) => {
+                let Ok(save) = self.checked_session_save(id, name.unwrap_or_default()) else {
+                    return Vec::new();
+                };
+                (Command::SaveSession(save), "Save session")
+            }
+            NameEntry::Pane(id) if self.panes().contains_key(&id) && valid_pane_label(name) => {
+                let label = if name.is_some() {
+                    "Save pane label"
+                } else {
+                    "Restore Default Title"
+                };
+                (Command::SetPaneLabel(id, name.map(str::to_owned)), label)
+            }
+            NameEntry::Tab(target)
+                if self.catalog().live_window(target).is_some()
+                    && name.is_none_or(valid_tab_name) =>
+            {
+                let label = if name.is_some() {
+                    "Save tab name"
+                } else {
+                    "Restore Default Title"
+                };
+                (Command::SetTabName(target, name.map(str::to_owned)), label)
+            }
+            _ => return Vec::new(),
+        };
+        vec![(command, label, "↩")]
+    }
+
+    fn pane_items<'a>(&'a self, query: &str, other: &'a [WindowPane]) -> PaletteItems<'a> {
+        let active = self.tabs().active();
+        let panes = |(index, tab): (usize, &'a TabView)| {
+            self.file_panes()
+                .expand(&tab.layout)
+                .ordered_panes()
+                .into_iter()
+                .filter_map(move |id| {
+                    let block = self.block(id);
+                    let label = self.block_label(id);
+                    let detail = match block {
+                        Block::File(file) => actions::matches_query(
+                            query,
+                            [file.selected().path().as_ref(), &tab.name],
+                        )
+                        .then(|| file.folder().unwrap_or(&tab.name)),
+                        Block::Terminal(pane, _) => {
+                            let status = pane.message().unwrap_or(&pane.activity_detail);
+                            let directory = self.pane_directory(pane).unwrap_or_default();
+                            actions::matches_query(
+                                query,
+                                [label, &pane.title, &tab.name, directory, status],
+                            )
+                            .then_some(
+                                if status.is_empty() && !directory.is_empty() {
+                                    directory
+                                } else if index == active {
+                                    status
+                                } else {
+                                    tab.name.as_str()
+                                },
+                            )
+                        }
+                    }?;
+                    Some((Command::FocusPane(PaneTarget::Attached(id)), label, detail))
+                })
+        };
+
+        panes((active, &self.tabs()[active]))
+            .chain(
+                self.tabs()
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| *index != active && !query.is_empty())
+                    .flat_map(panes),
+            )
+            .chain(
+                self.unattached_panes()
+                    .map(|pane| {
+                        let display = self.host_activity().presentation(pane.name, pane.process);
+                        (pane.display_label(display), pane)
+                    })
+                    .filter(|(label, pane)| actions::matches_query(query, [*label, pane.name]))
+                    .map(|(label, pane)| {
+                        (
+                            Command::FocusPane(PaneTarget::Host(pane.process)),
+                            label,
+                            "On this host",
+                        )
+                    }),
+            )
+            .chain(
+                other
+                    .iter()
+                    .filter(|pane| {
+                        !query.is_empty()
+                            && actions::matches_query(query, [&pane.label, &pane.detail])
+                    })
+                    .map(|pane| {
+                        (
+                            Command::FocusPane(pane.target.clone()),
+                            pane.label.as_str(),
+                            pane.detail.as_str(),
+                        )
+                    }),
+            )
+            .collect()
     }
 }
