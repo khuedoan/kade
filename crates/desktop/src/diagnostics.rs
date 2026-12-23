@@ -27,6 +27,54 @@ pub(crate) struct Diagnostics {
     opening: Option<Task<()>>,
 }
 
+impl Diagnostics {
+    pub(crate) fn open(
+        &mut self,
+        workspace: &WorkspaceView,
+        ui: Ui,
+        source_window: &Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        if self.opening.is_some() {
+            return;
+        }
+        if let Some(report) = self.window
+            && report.update(cx, |_, w, _| w.activate_window()).is_ok()
+        {
+            return;
+        }
+
+        let source = cx.weak_entity();
+        let source_handle = source_window.window_handle();
+        let graphics = Graphics::read(source_window, workspace.view().native_io());
+        let state = Source::read(workspace, ui, graphics, cx);
+        let bounds = Bounds::centered(None, size(px(560.), px(590.)), cx);
+        let open = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(300.), px(320.))),
+                window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Server),
+                app_id: Some(APP_ID.into()),
+                ..WindowOptions::default()
+            },
+            move |w, cx| {
+                w.set_window_title("Diagnostics");
+                cx.new(|cx| Report::new(state, source, source_handle, w, cx))
+            },
+        );
+        self.opening = Some(Desktop::on_ready(cx, open, |app, result, cx| {
+            app.diagnostics.opening = None;
+            match result {
+                Ok(report) => app.diagnostics.window = Some(report),
+                Err(error) => {
+                    tracing::warn!(%error, "Cannot open diagnostics");
+                    app.feedback.show("Cannot open diagnostics.", cx);
+                }
+            }
+        }));
+    }
+}
+
 #[derive(PartialEq)]
 struct Source {
     summary: Snapshot,
@@ -224,6 +272,184 @@ impl Report {
     }
 }
 
+impl Render for Report {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = self.state.ui;
+        let page = self.page;
+        let can_copy = match page {
+            Page::Summary => true,
+            Page::Requests => self.requests.can_copy(),
+            Page::Network => !self.state.network.is_empty(),
+        };
+        let copy = button("diagnostics-copy", page.copy_label(), ui, false, can_copy)
+            .track_focus(&self.copy_focus)
+            .when(can_copy, |button| {
+                button.on_click(cx.listener(|report, _, _, cx| report.copy(cx)))
+            });
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(ui.canvas))
+            .text_size(px(13.))
+            .text_color(rgb(ui.text))
+            .on_key_down(|event, w, cx| {
+                if event.keystroke.key == "escape" {
+                    w.remove_window();
+                    cx.stop_propagation();
+                }
+            })
+            .children(titlebar::panel(w, ui, "Diagnostics", |_, window, _| {
+                window.remove_window();
+            }))
+            .child(self.page_bar(cx))
+            .child(
+                div()
+                    .id(("diagnostics-scroll", page as usize))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_4()
+                    .py_2()
+                    .child(self.page_contents()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(ui.edge))
+                    .bg(rgb(ui.chrome))
+                    .child(copy)
+                    .when(self.copied, |footer| {
+                        footer.child(div().text_color(rgb(ui.muted)).child("Copied"))
+                    }),
+            )
+    }
+}
+
+impl Report {
+    fn page_bar(&self, cx: &Context<Self>) -> Div {
+        let ui = self.state.ui;
+        let pages = div()
+            .id("diagnostics-pages")
+            .role(Role::TabList)
+            .flex()
+            .gap_1()
+            .children(Page::ALL.map(|page| {
+                button(page.id(), page.label(), ui, self.page == page, true)
+                    .role(Role::Tab)
+                    .aria_selected(self.page == page)
+                    .on_click(cx.listener(move |report, _, _, cx| report.select(page, cx)))
+            }));
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(rgb(ui.edge))
+            .child(pages)
+            .when(self.page == Page::Requests, |bar| {
+                bar.child(self.request_bar(cx))
+            })
+    }
+
+    fn request_bar(&self, cx: &Context<Self>) -> Div {
+        let ui = self.state.ui;
+        let refresh = self.state.scope.is_some() && !self.requests.loading();
+        let failed = self.requests.failures_only;
+        div()
+            .flex()
+            .gap_2()
+            .child(
+                button("diagnostics-failures", "Failures only", ui, failed, true)
+                    .aria_toggled(if failed {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .on_click(cx.listener(|report, _, _, cx| {
+                        report.requests.failures_only = !report.requests.failures_only;
+                        report.copied = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button("diagnostics-refresh", "Refresh", ui, false, refresh).when(
+                    refresh,
+                    |button| {
+                        button.on_click(cx.listener(|report, _, _, cx| {
+                            report.refresh_requests(cx);
+                        }))
+                    },
+                ),
+            )
+    }
+
+    fn page_contents(&self) -> Div {
+        let ui = self.state.ui;
+        match self.page {
+            Page::Summary => div()
+                .child(section("Connection", self.state.summary.connection(), ui))
+                .child(section("Sync", self.state.summary.sync(), ui))
+                .child(section("Graphics", self.state.summary.graphics.rows(), ui)),
+            Page::Requests => self.requests.view(self.state.scope.is_some(), ui),
+            Page::Network if self.state.network.is_empty() => div()
+                .py_3()
+                .text_color(rgb(ui.muted))
+                .child("No connection changes recorded."),
+            Page::Network => div().children(self.state.network.iter().rev().enumerate().map(
+                |(index, entry)| {
+                    let (event, detail) = entry.labels();
+                    line(index, event, detail, entry.at, ui)
+                },
+            )),
+        }
+    }
+}
+
+fn button(
+    id: &'static str,
+    label: &'static str,
+    ui: Ui,
+    selected: bool,
+    enabled: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_stop(enabled)
+        .rounded_md()
+        .px_2()
+        .py_1()
+        .border_1()
+        .border_color(rgb(if selected { ui.focus } else { ui.edge }))
+        .focus(|style| style.border_color(rgb(ui.focus)))
+        .bg(rgb(if selected { ui.selection } else { ui.surface }))
+        .when(enabled, |button| {
+            button
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(ui.selection)))
+        })
+        .when(!enabled, |button| {
+            button
+                .aria_description("Unavailable")
+                .text_color(rgb(ui.muted))
+        })
+        .child(label)
+}
+
 fn seconds(time: SystemTime) -> u64 {
     time.duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
@@ -264,4 +490,40 @@ fn line(
                 .child(time)
                 .when(!detail.is_empty(), |row| row.child(detail)),
         )
+}
+
+fn section(
+    title: &'static str,
+    facts: impl IntoIterator<Item = (&'static str, SharedString)>,
+    ui: Ui,
+) -> Div {
+    div()
+        .pb_3()
+        .child(
+            div()
+                .id(title)
+                .role(Role::Heading)
+                .aria_label(title)
+                .py_2()
+                .border_b_1()
+                .border_color(rgb(ui.edge))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(ui.title))
+                .child(title),
+        )
+        .children(facts.into_iter().map(|(label, value)| {
+            div()
+                .flex()
+                .gap_2()
+                .items_start()
+                .py_1()
+                .child(
+                    div()
+                        .w(px(132.))
+                        .flex_shrink_0()
+                        .text_color(rgb(ui.muted))
+                        .child(label),
+                )
+                .child(div().min_w_0().flex_1().whitespace_normal().child(value))
+        }))
 }
