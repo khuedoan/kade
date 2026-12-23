@@ -1,3 +1,4 @@
+use crate::actions::{MenuTab, SessionTabs};
 use crate::components::chrome::metrics;
 use crate::hosts::HostViewId;
 use crate::theme::Ui;
@@ -56,6 +57,52 @@ struct PaneDropPreview {
     name: SharedString,
 }
 
+impl Render for PanePreview {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = self.pane.ui;
+        let cursor = w.mouse_position();
+
+        let target = self.source.upgrade().and_then(|app| {
+            let app = app.read(cx);
+            if self.window != w.window_handle().window_id()
+                || self.pane.tab != app.workspace.tabs().current().id
+            {
+                return None;
+            }
+
+            app.pane_drop_at(self.pane.id, w, cx)
+        });
+
+        let destination = self.pane.destination.borrow();
+        let detail = target
+            .as_ref()
+            .map(|drop| drop.label().to_owned())
+            .or_else(|| {
+                destination
+                    .as_ref()
+                    .filter(|tab| tab.bounds.contains(&cursor))
+                    .map(|tab| format!("Move to {}", tab.name))
+            });
+
+        let card = drag_preview(ui, self.pane.name.clone()).when_some(detail, |card, label| {
+            card.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(ui.text))
+                    .truncate()
+                    .child(label),
+            )
+        });
+
+        div()
+            .relative()
+            .left(self.offset.x)
+            .top(self.offset.y)
+            .children(target.map(|drop| drop.highlight(cursor, ui.title)))
+            .child(beside_pointer(cursor, card))
+    }
+}
+
 fn beside_pointer(cursor: Point<Pixels>, card: Div) -> impl IntoElement {
     // Leave the target label visible. GPUI flips the offset at the window edges.
     anchored()
@@ -108,5 +155,180 @@ impl TabTarget {
         } else if let Some(host) = app.machines.host_view(HostViewId::weak(&self.host), cx) {
             host.update(cx, |app, cx| app.open_tab_window_by_id(self.id, cx));
         }
+    }
+
+    pub(crate) fn bind(
+        self,
+        row: Stateful<Div>,
+        close: Option<Stateful<Div>>,
+        label: SharedString,
+        drag: TabDrag,
+        ui: Ui,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        let active = HostViewId::weak(&self.host) == HostViewId::current(cx);
+        let target = self.id;
+        let row = self.bind_actions(row, close, cx);
+        let row = self.bind_drag(row, label.clone(), drag, ui, cx);
+        if active {
+            Self::bind_pane(row, target, label, ui, cx)
+        } else {
+            row
+        }
+    }
+
+    fn bind_actions(
+        &self,
+        row: Stateful<Div>,
+        close: Option<Stateful<Div>>,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        let host = HostViewId::weak(&self.host);
+        let target = MenuTab {
+            other_host: (host != HostViewId::current(cx)).then_some(host),
+            id: self.id,
+        };
+        row.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |app, event: &MouseDownEvent, w, cx| {
+                if target.owner(app, cx).is_none() {
+                    return;
+                }
+
+                cx.stop_propagation();
+                app.workspace.remember_focus(&app.machines, w, cx);
+                app.overlay.open_tab_actions(
+                    &mut app.workspace,
+                    &mut app.input,
+                    target,
+                    event.position,
+                );
+                cx.notify();
+            }),
+        )
+        .on_aux_click(cx.listener(move |app, event: &ClickEvent, w, cx| {
+            if event.is_middle_click() {
+                cx.stop_propagation();
+                target.close(app, w, cx);
+            }
+        }))
+        .when_some(close, |row, button| {
+            row.child(
+                button
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |app, event: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        if event.standard_click() {
+                            target.close(app, w, cx);
+                        }
+                    })),
+            )
+        })
+    }
+
+    fn bind_drag(
+        self,
+        row: Stateful<Div>,
+        name: SharedString,
+        drag: TabDrag,
+        ui: Ui,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        let host = HostViewId::weak(&self.host);
+        let active = host == HostViewId::current(cx);
+        let target = self.id;
+        let owner = self.host.clone();
+        row.can_drop(move |value, _, cx| {
+            let Some(view) = owner.upgrade() else {
+                return false;
+            };
+            let workspace = &view.read(cx).workspace;
+            if let Some(pane) = value.downcast_ref::<DraggedPane>() {
+                return active
+                    && pane.host == host
+                    && workspace.resolve_pane_move(pane.id, target).is_some();
+            }
+            drag != TabDrag::Fixed
+                && value.downcast_ref::<Self>().is_some_and(|tab| {
+                    HostViewId::weak(&tab.host) == host
+                        && workspace.reorder_target(&[tab.id], target).is_some()
+                })
+        })
+        .when(drag != TabDrag::Fixed, |row| {
+            let active = cx.weak_entity();
+            let destination = self.host.clone();
+            row.on_drag(self, move |tab, _, _, cx| {
+                let preview = cx.new(|_| DragLabel(name.clone(), ui));
+                if drag == TabDrag::Detach {
+                    update_if_alive(&active, cx, |app, _| {
+                        app.input.drag.window = Some((tab.clone(), preview.downgrade()));
+                    });
+                }
+                preview
+            })
+            .drag_over::<Self>(move |style, _, _, _| style.bg(rgb(ui.selection)))
+            .on_drop(move |tab: &Self, _, cx| {
+                if tab.host == destination {
+                    update_if_alive(&destination, cx, |app, cx| {
+                        app.workspace
+                            .drop_tabs(&mut app.feedback, &[tab.id], tab.id, target);
+                        cx.notify();
+                    });
+                }
+            })
+        })
+    }
+
+    fn bind_pane(
+        row: Stateful<Div>,
+        target: WindowId,
+        label: SharedString,
+        ui: Ui,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        row.drag_over::<DraggedPane>(move |style, _, _, _| {
+            style
+                .bg(rgb(ui.selection))
+                .border_1()
+                .border_color(rgb(ui.accent))
+        })
+        .on_drag_move(
+            cx.listener(move |app, event: &DragMoveEvent<DraggedPane>, w, cx| {
+                let pane = event.drag(cx);
+                if pane.host != HostViewId::current(cx) {
+                    return;
+                }
+
+                let mut preview = pane.destination.borrow_mut();
+                if event.bounds.contains(&event.event.position)
+                    && app.workspace.resolve_pane_move(pane.id, target).is_some()
+                {
+                    if preview
+                        .as_ref()
+                        .is_none_or(|preview| preview.bounds != event.bounds)
+                    {
+                        *preview = Some(PaneDropPreview {
+                            bounds: event.bounds,
+                            name: label.clone(),
+                        });
+                        w.refresh();
+                    }
+                } else if preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.bounds == event.bounds)
+                {
+                    *preview = None;
+                    w.refresh();
+                }
+            }),
+        )
+        .on_drop(cx.listener(move |app, pane: &DraggedPane, _, cx| {
+            if pane.host == HostViewId::current(cx)
+                && let Some(change) = app.workspace.resolve_pane_move(pane.id, target)
+            {
+                app.move_pane(&change, cx);
+            }
+            cx.notify();
+        }))
     }
 }

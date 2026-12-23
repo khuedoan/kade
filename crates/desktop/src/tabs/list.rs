@@ -10,6 +10,8 @@ use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
 use crate::{actions, connection};
 use gpui::{App, Context, Window};
+use kade_client::PaneId;
+use kade_client::workspace::directory_detail;
 use kade_protocol::api::window::WindowView;
 use kade_protocol::{SessionId, WindowId};
 
@@ -54,6 +56,38 @@ impl Desktop {
                 location: connection::location(app.workspace.host()),
             })
             .collect()
+    }
+
+    pub(crate) fn tab_items<'a>(
+        &'a self,
+        query: &str,
+        other: &'a [TabHost],
+        scope: Option<SessionId>,
+        cx: &'a App,
+    ) -> PaletteItems<'a> {
+        let mut items = self
+            .workspace
+            .local_tab_items(&self.settings, query, scope, None);
+        if scope.is_some() {
+            return items;
+        }
+
+        for host in other {
+            let Some(view) = self.machines.host_view(host.view, cx) else {
+                continue;
+            };
+            let app = view.read(cx);
+            for tab in app.workspace.listed_tabs(&app.settings, None) {
+                if actions::matches_query(query, [tab.label, &host.host, &host.location]) {
+                    let command = Command::OpenHostTab {
+                        host: host.view,
+                        target: tab.target,
+                    };
+                    items.push((command, tab.label, &host.host));
+                }
+            }
+        }
+        items
     }
 
     pub(crate) fn open_host_tab(
@@ -152,6 +186,50 @@ impl WorkspaceView {
         })
     }
 
+    pub(crate) fn local_tab_items<'a>(
+        &'a self,
+        settings: &Settings,
+        query: &str,
+        scope: Option<SessionId>,
+        moving: Option<PaneId>,
+    ) -> PaletteItems<'a> {
+        let mut items = Vec::new();
+
+        for row in self.listed_tabs(settings, scope) {
+            let session = row.session.and_then(|id| self.catalog().session_name(id));
+            let directory = directory_detail(row.label, row.directory);
+            if !actions::matches_query(
+                query,
+                [
+                    row.label,
+                    row.name,
+                    session.unwrap_or_default(),
+                    directory.unwrap_or_default(),
+                ],
+            ) {
+                continue;
+            }
+
+            let target = row.target;
+            let command = match moving {
+                Some(source) if self.resolve_pane_move(source, target).is_some() => {
+                    Command::MovePane { source, target }
+                }
+                Some(_) => continue,
+                None => Command::OpenTab(target),
+            };
+
+            let hint = match row.index {
+                None => "On host",
+                Some(index) if index == self.tabs().active() => "Current",
+                _ => "",
+            };
+            items.push((command, row.label, session.or(directory).unwrap_or(hint)));
+        }
+
+        items
+    }
+
     pub(crate) fn tab_selection(&self, target: WindowId) -> Option<TabSelection> {
         if let Some(index) = self.tabs().position(target) {
             return Some(TabSelection::Attached(index));
@@ -160,5 +238,72 @@ impl WorkspaceView {
             && self.can_open_tab(target)
             && self.catalog().tab(target).is_some())
         .then_some(TabSelection::Hosted(target))
+    }
+}
+
+impl MenuTab {
+    pub(crate) fn owner<'a>(self, menu: &'a Desktop, cx: &'a App) -> Option<&'a Desktop> {
+        let owner = match self.other_host {
+            Some(host) => menu.machines.host_view(host, cx)?.read(cx),
+            None => menu,
+        };
+        owner.workspace.tab_selection(self.id)?;
+        Some(owner)
+    }
+
+    fn command(self, action: TabAction) -> Command {
+        self.other_host.map_or_else(
+            || action.command(self.id),
+            |host| Command::OtherHostTab {
+                host,
+                target: self.id,
+                action,
+            },
+        )
+    }
+
+    pub(super) fn close(self, app: &mut Desktop, w: &Window, cx: &mut Context<Desktop>) {
+        if self
+            .owner(app, cx)
+            .is_some_and(|owner| owner.workspace.can_close_tab(self.id))
+        {
+            app.run(&self.command(TabAction::Close), w, cx);
+        }
+    }
+
+    pub(crate) fn actions(self, menu: &Desktop, cx: &App) -> PaletteItems<'static> {
+        let Some(owner) = self.owner(menu, cx) else {
+            return Vec::new();
+        };
+        let view = &owner.workspace;
+        let target = self.id;
+        let mut actions = Vec::new();
+        if let Some(view) = self.other_host {
+            actions.push((Command::OpenHostTab { host: view, target }, "Open tab", ""));
+        } else if target != view.tabs().current().id {
+            actions.push((Command::OpenTab(target), "Open tab", ""));
+        }
+        if view.catalog().live_window(target).is_some() {
+            actions.push((self.command(TabAction::Rename), "Rename tab", ""));
+        }
+
+        if view.can_assign_session(&SessionTabs::Marked(vec![target])) {
+            actions.push((
+                self.command(TabAction::MoveToSession),
+                "Move to session…",
+                "",
+            ));
+        }
+
+        for mark in TabMark::choices(view.marks(target)) {
+            let command = self.command(TabAction::Mark(mark));
+            actions.push((command, mark.builtin().label(), ""));
+        }
+
+        if view.can_close_tab(target) {
+            actions.push((self.command(TabAction::Close), "Close tab", ""));
+        }
+
+        actions
     }
 }
