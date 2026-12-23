@@ -1,6 +1,7 @@
 use crate::actions::{
     Command, NameEntry, Page, Palette, PaletteItems, SessionAction, SessionSearch, WindowSession,
 };
+use crate::components::feedback::{ErrorDisplay, Feedback};
 use crate::hosts::{HostViewId, sessions as remote_sessions};
 use crate::window::Desktop;
 use crate::window::input::{InputState, PendingEvent, PendingInput};
@@ -42,6 +43,37 @@ impl Desktop {
             }
         } else {
             self.follow_selection(session, cx);
+        }
+    }
+
+    pub(crate) fn session_saved(
+        &mut self,
+        result: kade_client::Result<SessionView>,
+        cx: &mut Context<Self>,
+    ) {
+        let (input, reply) = self
+            .workspace
+            .opening_session
+            .take()
+            .map_or((None, None), |opening| (Some(opening.input), opening.reply));
+        let result = result.map_err(|error| error.to_string());
+        if let (Ok(session), Some(input)) = (&result, input) {
+            self.overlay
+                .dismiss_palette(&mut self.workspace, &mut self.input);
+            if self.new_tab_in(None, Some(session.id), cx) {
+                self.replay_input(input, None, cx);
+            } else if let Some(reply) = reply {
+                drop(reply.try_send(Err(format!(
+                    "Created session {} but could not open a tab",
+                    session.id
+                ))));
+                return;
+            }
+        }
+        if let Some(reply) = reply {
+            drop(reply.try_send(result));
+        } else if let Err(error) = result {
+            self.show_host_error(error, ErrorDisplay::SessionPicker, cx);
         }
     }
 

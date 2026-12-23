@@ -251,6 +251,62 @@ impl Feed {
 }
 
 impl Desktop {
+    pub(crate) fn follow_host(&mut self, cx: &mut Context<Self>) {
+        let Some(feed) = self.workspace.feed().cloned() else {
+            return;
+        };
+        if self.machines.active_host_window(cx) {
+            self.workspace.select_view();
+        }
+        let shared = feed.clone();
+        cx.observe_self(move |_, cx| {
+            if shared.read(cx).views.marks.take_changed() {
+                shared.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+        cx.observe(&feed, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&feed, |app, feed, change, cx| {
+            let shared = feed.read(cx);
+            let current = shared.current.clone();
+            match change {
+                Change::Connecting => {}
+                Change::Disconnected => {
+                    if app.workspace.adopt_host(&feed, cx) {
+                        app.stop_client_control(cx);
+                        app.configure_client_control(cx);
+                    }
+                    app.disconnect_catalog();
+                    platform::refresh_badge(cx);
+                }
+                Change::Connected(_) | Change::Workspace => {
+                    if let Some(snapshot) = current {
+                        app.receive_workspace(&snapshot.workspace, cx);
+                        app.receive_activity(snapshot.activity, cx);
+                    }
+                }
+                Change::Notice(event) => app.show_host_terminal_notice(event, cx),
+                Change::Activity => {
+                    if let Some(snapshot) = current {
+                        app.receive_activity(snapshot.activity, cx);
+                    }
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+
+        if let Some(Snapshot {
+            workspace,
+            activity,
+        }) = feed.read(cx).current.clone()
+        {
+            self.workspace.record_host_activity(activity);
+            self.receive_workspace(&workspace, cx);
+            platform::refresh_badge(cx);
+        }
+    }
+
     fn receive_activity(&mut self, activity: Arc<HostActivity>, cx: &mut Context<Self>) {
         platform::refresh_badge(cx);
         if Arc::ptr_eq(self.workspace.host_activity(), &activity) {

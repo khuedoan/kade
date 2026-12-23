@@ -122,6 +122,35 @@ impl Desktop {
             .record(cooldown, cx.background_executor().now());
     }
 
+    pub(crate) fn show_host_terminal_notice(&mut self, event: &HostNotice, cx: &Context<Self>) {
+        if self.notifications_allowed(cx)
+            && self
+                .program_notices
+                .ready(Cooldown::Host, cx.background_executor().now())
+            && self
+                .settings
+                .config
+                .workspace
+                .notification_enabled(TERMINAL_NOTIFICATION)
+            && !self.workspace.block_muted(event.address.block)
+            && self.workspace.catalog().process(&event.pane) == Some(event.address)
+            && let Some(pane) = self.workspace.catalog().pane(&event.pane)
+        {
+            let tag = self.program_notices.hosted_tag(&event.pane, event.address);
+            let title = self
+                .workspace
+                .notice_title(pane.label(), event.notice.title.as_deref());
+            self.post_notice(
+                TERMINAL_NOTIFICATION,
+                Cooldown::Host,
+                tag,
+                title,
+                event.notice.body.as_deref().unwrap_or_default(),
+                cx,
+            );
+        }
+    }
+
     pub(crate) fn show_host_program_notice(&mut self, rows: &HostActivity, cx: &Context<Self>) {
         if !self.notifications_allowed(cx) {
             return;

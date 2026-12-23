@@ -5,12 +5,17 @@ use crate::session::{Event, PaneEvent, SceneViewer, Viewer, scene_process};
 use anyhow::{Result, anyhow};
 use async_channel::Sender;
 use gpui::{App, ClipboardItem};
+use kade_client::session::structure::Reply;
 use kade_client::workspace::CatalogEdit;
 use kade_client::{PaneBinding, PaneId};
 use kade_protocol::api::activity::PaneActivity;
+use kade_protocol::api::block::TerminalResource;
+use kade_protocol::api::catalog::WorkspaceSnapshot;
+use kade_protocol::api::window::{WindowFocus, WindowView};
 use kade_protocol::terminal::ProgramStatus;
 pub use kade_protocol::terminal::{Event as TerminalEvent, Input};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// Host replies accepted by a local scene.
 pub enum HostEvent {
@@ -85,6 +90,136 @@ impl HostStream {
 }
 
 impl Driver {
+    /// Announce all of the window's tabs in the scene's Development session.
+    ///
+    /// # Errors
+    /// Fails if the scene is offline.
+    pub fn publish_tabs(&self, cx: &mut App) -> Result<()> {
+        self.catalog_update(true, cx)
+    }
+
+    /// Confirm the current layout without changing session membership.
+    ///
+    /// # Errors
+    /// Fails if the scene is offline.
+    pub fn confirm_layout(&self, cx: &mut App) -> Result<()> {
+        self.catalog_update(false, cx)
+    }
+
+    fn catalog_update(&self, group: bool, cx: &mut App) -> Result<()> {
+        self.desktop.update(cx, |app, cx| {
+            let mut catalog = app
+                .workspace
+                .catalog()
+                .live()
+                .ok_or_else(|| anyhow!("offline scene"))?
+                .clone();
+            catalog.version.revision += 1;
+            catalog.terminals.clear();
+            let group_session = group.then(|| catalog.sessions[0].id);
+            let active_session = group_session.or_else(|| app.workspace.tabs().current().session);
+            let mut tabs = Vec::new();
+            for index in 0..app.workspace.tabs().len() {
+                let id = app.workspace.tabs()[index].id;
+                let session = group_session.or_else(|| app.workspace.tabs()[index].session);
+                let layout = &app.workspace.tabs()[index].layout;
+                let Some(focus) = layout.focused() else {
+                    continue;
+                };
+                let tab = app.workspace.shared_layout(index);
+                for name in &tab.blocks {
+                    let process = scene_process(name);
+                    catalog.terminals.push(TerminalResource {
+                        name: name.clone(),
+                        block_id: process.block,
+                        process_id: process.process,
+                        label: None,
+                        session,
+                    });
+                }
+                let process = scene_process(&app.workspace.panes()[&focus].resource);
+                let block = process.block;
+                let entry = WindowView {
+                    focus: WindowFocus {
+                        focused_block_id: block,
+                        is_active: if session == active_session {
+                            index == app.workspace.tabs().active()
+                        } else {
+                            app.workspace
+                                .catalog()
+                                .tab(id)
+                                .is_some_and(|tab| tab.focus.is_active)
+                        },
+                        zoomed_block_id: layout.zoomed().then_some(block),
+                    },
+                    id,
+                    layout: tab.map_blocks(|name| scene_process(&name).block),
+                    session,
+                };
+                if let Some(request) = app.workspace.catalog().write_in_flight(id).cloned() {
+                    app.update_event(
+                        Event::Structure(Reply::Registered {
+                            terminal: PaneBinding {
+                                pane: focus,
+                                process,
+                            },
+                            request,
+                            entry: entry.clone(),
+                            version: catalog.version,
+                        }),
+                        cx,
+                    );
+                }
+                tabs.push(entry);
+            }
+            app.apply_catalog(
+                &Arc::new(
+                    WorkspaceSnapshot {
+                        catalog,
+                        windows: tabs,
+                    }
+                    .into(),
+                ),
+                cx,
+            );
+            cx.notify();
+            Ok(())
+        })
+    }
+
+    /// Send the catalog that results from the last requested tab move.
+    ///
+    /// # Errors
+    /// Fails if no valid move was submitted to a live host.
+    pub fn confirm_move(&self, cx: &mut App) -> Result<()> {
+        self.desktop.update(cx, |app, cx| {
+            let mut catalog = app
+                .workspace
+                .catalog()
+                .live()
+                .ok_or_else(|| anyhow!("offline scene"))?
+                .clone();
+            let mut tabs = app.workspace.catalog().tabs().to_vec();
+            anyhow::ensure!(
+                app.workspace.take_scene_move(&mut tabs),
+                "missing or invalid tab move"
+            );
+            catalog.version.revision += 1;
+            app.apply_catalog(
+                &Arc::new(
+                    WorkspaceSnapshot {
+                        catalog,
+                        windows: tabs,
+                    }
+                    .into(),
+                ),
+                cx,
+            );
+            cx.notify();
+            Ok(())
+        })
+    }
+
     /// Publish a complete host report independently of terminal output.
     ///
     /// # Errors
@@ -146,6 +281,19 @@ impl Driver {
             pane,
             viewer,
             events: app.workspace.scene_event_sender(),
+        })
+    }
+
+    /// Apply a decoded host reply immediately. Useful for selecting the exact frame.
+    ///
+    /// # Errors
+    /// Returns an error if the pane is no longer attached.
+    pub fn apply(&self, pane: PaneId, event: HostEvent, cx: &mut App) -> Result<()> {
+        let source = self.source(pane, cx)?;
+        self.desktop.update(cx, |app, cx| {
+            app.update_event(event.into_event(source.viewer), cx);
+            cx.notify();
+            Ok(())
         })
     }
 
