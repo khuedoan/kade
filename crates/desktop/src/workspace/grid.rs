@@ -259,6 +259,17 @@ impl PaneViewport {
             transition::settled_layers(layout, bounds)
         }
     }
+
+    fn grid(&self, layout: &Layout, drag: Option<&PaneDrag>) -> PaneGrid {
+        let layers =
+            preview_layers(layout, self.bounds(), drag).unwrap_or_else(|| self.layers(layout));
+
+        PaneGrid {
+            layers,
+            focus: layout.focused(),
+            title_actions: title::Actions::new(layout),
+        }
+    }
 }
 
 fn preview_layers(
@@ -454,6 +465,25 @@ impl Cell {
 }
 
 impl Desktop {
+    fn header_controls(&self, window: &Window) -> (f32, f32) {
+        if self.sidebar.focus_mode().is_some() {
+            return Self::focus_title_controls(window);
+        }
+
+        let right = self.settings.sidebar_on_right();
+        let toggle = if self.sidebar.tabs_open() {
+            0.
+        } else {
+            titlebar::sidebar_button_inset(window, right) + BUTTON + header::TOGGLE_GAP
+        };
+
+        if right {
+            (titlebar::native_controls_width(window), toggle)
+        } else {
+            (toggle, 0.)
+        }
+    }
+
     pub(crate) fn cancel_pane_drag(&mut self) {
         self.grid.layout_frame = None;
         self.cancel_sidebar_resize();
@@ -526,6 +556,145 @@ impl Desktop {
                 }
             }
         }
+    }
+
+    pub(crate) fn measure_pane_grid(
+        &mut self,
+        size: (i32, i32),
+        single_surface: bool,
+        window: &Window,
+    ) {
+        if (single_surface || self.workspace.layout().single_pane(size.0))
+            && matches!(
+                self.input.drag.pane,
+                Some(PaneDrag::Split(_) | PaneDrag::Floating(_))
+            )
+        {
+            self.cancel_pane_drag();
+        }
+        if single_surface {
+            self.grid.layout_frame = None;
+        }
+
+        self.grid.pane_viewport = PaneViewport {
+            size,
+            single_surface,
+            controls: self.header_controls(window),
+        };
+    }
+
+    fn prepare_grid(&mut self) -> PaneGrid {
+        let grid = self.grid.pane_viewport.grid(
+            &self.workspace.display_layout(),
+            self.input.drag.pane.as_ref(),
+        );
+
+        self.workspace.show_terminals(
+            &self.settings,
+            &mut self.input,
+            grid.layers
+                .iter()
+                .flat_map(|layer| layer.tiles.iter().map(|tile| tile.id)),
+        );
+        self.grid
+            .update_resize_hold(&mut self.workspace, &grid.layers);
+        self.input.drag.pane.take_if(|drag| {
+            matches!(drag, PaneDrag::Scroll(scroll) if !grid.layers
+                .iter()
+                .any(|layer| layer.tiles.iter().any(|tile| tile.id == scroll.pane)))
+        });
+
+        grid
+    }
+
+    pub(crate) fn pane_grid(&mut self, window: &Window, cx: &Context<Self>) -> Div {
+        let ui = self.settings.ui();
+        let workspace = self.grid.pane_viewport.bounds();
+        let grid = self.prepare_grid();
+        let style = GridStyle::new(self, &grid.layers);
+
+        let single_surface = self.grid.pane_viewport.single_surface;
+
+        let drag_handle = !single_surface
+            && (self.workspace.has_tab_drop_targets()
+                || (style.several && self.workspace.active_editor().is_some()));
+
+        let mut frame = self.grid.pane_clock.frame(window.is_window_active());
+        let background = if self.settings.pane_style.compact {
+            ui.edge
+        } else {
+            ui.chrome
+        };
+        let mut floating_find = None;
+        let mut body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgb(background));
+
+        for layer in grid.layers {
+            let floating = layer.floating.is_some();
+            body = body.children(
+                layer
+                    .floating
+                    .map(|group| chrome::floating_shadow(ui, panel(group))),
+            );
+
+            let mut resize_pane = layer
+                .tiles
+                .first()
+                .map(|tile| self.workspace.file_panes.anchor(tile.id));
+
+            for tile in layer.tiles {
+                let id = tile.id;
+                let measured = style.measure(self, workspace, tile, floating);
+                let cell = Cell {
+                    id,
+                    joined: joined_edges(measured.rect, layer.floating),
+                    layout: measured,
+                    focus: if Some(id) == grid.focus {
+                        style.selected
+                    } else {
+                        style.unfocused
+                    },
+                    drag_handle: drag_handle && self.workspace.can_move_pane(id),
+                    title_actions: grid.title_actions,
+                    titlebar: !floating && tile.bounds().top == 0,
+                };
+
+                if let Block::File(file) = self.workspace.block(id) {
+                    body = body.child(cell.file(self, file, &mut frame, cx));
+                    continue;
+                }
+
+                let mut inline_find = None;
+                if cell.selected() {
+                    resize_pane = Some(id);
+                    match cell.prepare_find(self, cx) {
+                        Some(find::Bar::Inline(bar)) => inline_find = Some(bar),
+                        Some(find::Bar::Floating(bar)) => floating_find = Some(bar),
+                        None => {}
+                    }
+                }
+
+                let (view, pane_ui) = cell.content(self, tile, &mut frame, cx);
+                body = body.child(cell.decorate(self, pane_ui, view, inline_find, window, cx));
+            }
+
+            body = self.split_handles(body, layer.dividers, cx);
+            if let (Some(pane), Some(bounds)) = (resize_pane, layer.floating)
+                && !matches!(self.input.drag.pane, Some(PaneDrag::Floating(_)))
+                && self.workspace.can_edit_floating()
+            {
+                body = body.child(Self::floating_handles(pane, bounds, workspace, cx));
+            }
+        }
+
+        self.grid
+            .pane_clock
+            .schedule(&frame, self.grid.layout_frame.as_ref(), window, cx);
+        body.children(floating_find)
     }
 }
 
