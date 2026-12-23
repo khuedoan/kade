@@ -2,6 +2,7 @@ mod clock;
 mod content;
 mod decoration;
 mod drop;
+mod file;
 mod find;
 mod header;
 mod scrollbar;
@@ -406,6 +407,15 @@ struct Cell {
     focus: Focus,
     drag_handle: bool,
     titlebar: bool,
+}
+
+fn panel(rect: PaneBounds) -> Div {
+    div()
+        .absolute()
+        .left(px(layout::logical_pixels(rect.left)))
+        .top(px(layout::logical_pixels(rect.top)))
+        .w(px(layout::logical_pixels(rect.width().max(1))))
+        .h(px(layout::logical_pixels(rect.height().max(1))))
 }
 
 fn joined_edges(rect: PaneBounds, floating: Option<PaneBounds>) -> Edges<bool> {
