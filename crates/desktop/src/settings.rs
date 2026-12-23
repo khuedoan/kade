@@ -1,6 +1,7 @@
 mod edit;
 mod inspect;
 mod theme;
+mod view;
 mod watch;
 pub(crate) use self::inspect::inspect;
 
