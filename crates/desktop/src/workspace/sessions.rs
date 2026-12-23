@@ -58,6 +58,14 @@ impl WorkspaceView {
             .or_else(|| self.current_tab_session())
     }
 
+    pub(crate) fn movable_session_tab(&self) -> Option<WindowId> {
+        if self.catalog.live_sessions()?.is_empty() || !self.active_tab_in_scope() {
+            return None;
+        }
+
+        Some(self.host_tab(self.tabs.active())?.id)
+    }
+
     pub(crate) fn cancel_session_save(&mut self) {
         self.catalog.cancel_session_save();
         self.opening_session = None;

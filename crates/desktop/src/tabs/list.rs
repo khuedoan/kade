@@ -1,6 +1,8 @@
 //! Tabs available from a window.
 
 use super::TabSelection;
+use crate::settings::Settings;
+use crate::workspace::WorkspaceView;
 use kade_protocol::api::window::WindowView;
 use kade_protocol::{SessionId, WindowId};
 
@@ -15,4 +17,65 @@ pub(crate) struct ListedTab<'tab> {
     pub(crate) index: Option<usize>,
     pub(crate) hosted: Option<&'tab WindowView>,
     pub(crate) session: Option<SessionId>,
+}
+
+impl WorkspaceView {
+    pub(super) fn listed_ids(
+        &self,
+        scope: Option<SessionId>,
+    ) -> impl Iterator<Item = WindowId> + Clone {
+        let connected = self.catalog().connected();
+        let hosted = self.displayed_tabs().filter_map(move |tab| {
+            let visible = scope.is_none_or(|id| tab.session == Some(id))
+                && if connected {
+                    self.can_open_tab(tab.id)
+                } else {
+                    self.tabs().position(tab.id).is_some()
+                };
+            visible.then_some(tab.id)
+        });
+        let opening = self.tabs().iter().filter_map(move |tab| {
+            (self.catalog().tab(tab.id).is_none() && scope.is_none_or(|id| tab.session == Some(id)))
+                .then_some(tab.id)
+        });
+        hosted.chain(opening)
+    }
+
+    pub(crate) fn listed_tabs(
+        &self,
+        settings: &Settings,
+        scope: Option<SessionId>,
+    ) -> Vec<ListedTab<'_>> {
+        self.listed_ids(scope)
+            .filter_map(|id| self.listed_tab(settings, id))
+            .collect()
+    }
+
+    pub(super) fn listed_tab(
+        &self,
+        settings: &Settings,
+        target: WindowId,
+    ) -> Option<ListedTab<'_>> {
+        let index = self.tabs().position(target);
+        let hosted = self.catalog().tab(target);
+        let (display, session) = if let Some(entry) = hosted {
+            (
+                self.hosted_presentation(settings, entry, index),
+                entry.session,
+            )
+        } else {
+            let tab = self.tabs().get(index?)?;
+            (self.tab_presentation(settings, tab), tab.session)
+        };
+        Some(ListedTab {
+            target,
+            label: display.label,
+            name: display.name,
+            directory: display.directory,
+            program: display.program,
+            index,
+            hosted,
+            session,
+        })
+    }
 }

@@ -3,6 +3,7 @@ pub(crate) mod drag;
 mod labels;
 pub(crate) mod list;
 pub(crate) mod overview;
+mod selection;
 
 use super::window::Desktop;
 use crate::actions::{MenuTab, Page, Palette, TabMark};
@@ -23,6 +24,10 @@ pub(crate) enum TabSelection {
 }
 
 impl WorkspaceView {
+    pub(crate) fn host_tab(&self, index: usize) -> Option<&WindowView> {
+        self.hosted_entry(self.tabs().get(index)?)
+    }
+
     pub(crate) fn hosted_entry(&self, tab: &TabView) -> Option<&WindowView> {
         self.catalog().tab(tab.id)
     }
