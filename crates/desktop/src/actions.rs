@@ -1,4 +1,5 @@
 mod command;
+pub(crate) mod control;
 mod machines;
 mod palette;
 pub(crate) mod shortcuts;
