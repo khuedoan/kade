@@ -1,7 +1,9 @@
 mod command;
 pub(crate) mod control;
+mod dispatch;
 mod machines;
 mod palette;
+mod prompt;
 pub(crate) mod shortcuts;
 mod tab;
 pub(crate) use self::command::*;

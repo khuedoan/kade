@@ -4,6 +4,7 @@ pub(crate) use self::placement::Placement;
 pub(crate) mod titlebar;
 
 use super::sidebar::Sidebar;
+use crate::actions::control::Control;
 use crate::activity::ActivityPanel;
 use crate::blocks::preview::Previews;
 use crate::components::feedback::Feedback;
