@@ -23,7 +23,9 @@ use gpui::{
 };
 use kade_config::commands::Builtin;
 use kade_protocol::WindowId;
+use std::ops::Range;
 use std::rc::Rc;
+use uuid::Uuid;
 
 struct DraggedSelection {
     key: WindowId,
@@ -98,6 +100,95 @@ impl Desktop {
         }
 
         cx.notify();
+    }
+
+    pub(crate) fn render_tab_overview(&mut self, w: &Window, cx: &Context<Self>) -> Div {
+        let ui = self.settings.ui();
+        let (tabs, at) = self.workspace.overview_tabs(&self.overlay);
+        let width = f32::from(w.viewport_size().width);
+        let grid = grid::Grid::new(
+            tabs.len(),
+            width,
+            f32::from(w.viewport_size().height) - WINDOW_CONTROLS_HEIGHT,
+        );
+        let columns = grid.columns;
+
+        let view = self
+            .overlay
+            .tab_overview
+            .as_mut()
+            .expect("Only an open tab overview is rendered");
+        let selection =
+            actions::visible_selection(&mut view.marked, |target| tabs.contains(target));
+
+        if view.revealed != Some((at, grid)) {
+            view.scroll
+                .scroll_to_item(at / columns, ScrollStrategy::Nearest);
+            view.revealed = Some((at, grid));
+        }
+        let scroll = view.scroll.clone();
+
+        let body = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_sm()
+            .bg(rgb(ui.chrome))
+            .child(self.overview_header(selection.len(), w, cx));
+        if tabs.is_empty() {
+            return body.child(div().px_3().child("No tabs in this session"));
+        }
+
+        let previews = uniform_list(
+            "tab-previews",
+            grid.rows,
+            cx.processor(move |app, range: Range<usize>, w, cx| {
+                let dimensions = app.dims(w, cx);
+                range
+                    .map(|row| {
+                        let start = row * columns;
+                        let end = (start + columns).min(tabs.len());
+                        let mut line = div().flex().w_full().h(px(grid.row_height));
+
+                        for (offset, &target) in tabs[start..end].iter().enumerate() {
+                            let Some(card) = app.workspace.overview_card(
+                                &app.settings,
+                                Card {
+                                    target,
+                                    slot: start + offset,
+                                    selected: start + offset == at,
+                                },
+                                &selection,
+                                dimensions,
+                                cx,
+                            ) else {
+                                continue;
+                            };
+                            line = line.child(
+                                div()
+                                    .w(px(grid.cell_width))
+                                    .h_full()
+                                    .p(px(grid::CARD_INSET))
+                                    .child(card),
+                            );
+                        }
+
+                        line
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&scroll)
+        .size_full();
+
+        body.child(
+            div()
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .p(px(grid::INSET))
+                .child(previews),
+        )
     }
 
     fn overview_header(&self, marked: usize, w: &Window, cx: &Context<Self>) -> Div {
@@ -241,6 +332,111 @@ impl WorkspaceView {
             });
 
         (label, title)
+    }
+
+    fn overview_card(
+        &self,
+        settings: &Settings,
+        Card {
+            target,
+            slot,
+            selected,
+        }: Card,
+        selection: &Rc<Vec<WindowId>>,
+        dimensions: (i32, i32),
+        cx: &Context<Desktop>,
+    ) -> Option<Div> {
+        let ui = settings.ui();
+        let display = self.listed_tab(settings, target)?;
+        let preview = if display.index.is_some() {
+            preview::terminal(target, dimensions, cx).into_any_element()
+        } else {
+            preview::on_host(ui, display.directory).into_any_element()
+        };
+        let marked = selection.contains(&target);
+        let (label, title) = self.overview_title(settings, display);
+        let mark = mark_button(ui, target, slot, &label, marked, cx);
+
+        let card = div()
+            .id(Uuid::from_u128(target.0.get()))
+            .role(Role::Button)
+            .aria_label(label)
+            .when(target == self.tabs().current().id, |card| {
+                card.aria_description("Current tab")
+            })
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .cursor_pointer()
+            .rounded(px(metrics::PANE_RADIUS))
+            .px(px(grid::CARD_INSET))
+            .pb(px(grid::CARD_INSET))
+            .bg(rgb(ui.surface))
+            .border_1()
+            .border_color(rgb(ui.edge))
+            .when(marked, |card| {
+                card.bg(rgb(ui.selection)).aria_description("Selected")
+            })
+            .when(selected, |card| {
+                card.aria_active_descendant().border_color(rgb(ui.accent))
+            })
+            .when(!selected, |card| {
+                card.hover(|style| style.border_color(rgb(ui.muted)))
+            })
+            .child(title)
+            .child(preview)
+            .when(marked && self.catalog().connected(), |card| {
+                let drag = DraggedSelection {
+                    key: target,
+                    marked: Rc::clone(selection),
+                };
+                card.on_drag(drag, move |drag, _, _, cx| {
+                    cx.new(|_| DragLabel(format!("{} selected", drag.marked.len()).into(), ui))
+                })
+            })
+            .when(!marked, |card| {
+                let selection = Rc::clone(selection);
+                let app = cx.weak_entity();
+
+                card.can_drop(move |item, _, cx| {
+                    item.downcast_ref::<DraggedSelection>().is_some_and(|drag| {
+                        drag.can_drop(&selection, target)
+                            && app.upgrade().is_some_and(|app| {
+                                app.read(cx)
+                                    .workspace
+                                    .reorder_target(&selection, target)
+                                    .is_some()
+                            })
+                    })
+                })
+                .drag_over::<DraggedSelection>(move |style, _, _, _| {
+                    style.bg(rgb(ui.selection)).border_color(rgb(ui.accent))
+                })
+                .on_drop(cx.listener(
+                    move |app, drag: &DraggedSelection, _, cx| {
+                        app.workspace.drop_overview_tabs(
+                            &app.overlay,
+                            &mut app.feedback,
+                            drag,
+                            target,
+                            cx,
+                        );
+                    },
+                ))
+            })
+            .on_click(cx.listener(move |app, event: &ClickEvent, w, cx| {
+                if let ClickEvent::Mouse(mouse) = event
+                    && (mouse.down.modifiers.control || mouse.down.modifiers.platform)
+                {
+                    app.overlay.mark_overview_tab(target, slot);
+                    cx.notify();
+                } else {
+                    app.run(&Command::OpenTab(target), w, cx);
+                }
+            }));
+
+        Some(div().relative().size_full().child(card).child(mark))
     }
 }
 
