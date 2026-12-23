@@ -1,3 +1,5 @@
+pub(crate) mod copy_mode;
+
 use crate::components::navigation;
 use crate::platform::keyboard::key_modifiers;
 use crate::theme::TerminalColors;
