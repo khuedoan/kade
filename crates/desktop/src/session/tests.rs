@@ -3,6 +3,7 @@
 mod activity;
 mod attachment;
 mod layout;
+mod recovery;
 mod rename;
 
 use super::{CloseEvent, Event, Host, UndoRequest};
