@@ -1,6 +1,7 @@
 mod animation;
 mod content;
 mod controls;
+mod download;
 mod drag;
 #[cfg(target_os = "macos")]
 mod finder;

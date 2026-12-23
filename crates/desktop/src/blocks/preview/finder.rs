@@ -1,5 +1,6 @@
 //! Finder chooses the destination before a remote file or directory starts to download.
 
+use super::download;
 use super::drag::RemoteFile;
 use crate::window::Desktop;
 use anyhow::{Context as _, Result};

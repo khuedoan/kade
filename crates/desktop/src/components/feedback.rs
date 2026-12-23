@@ -4,6 +4,7 @@ use crate::blocks::preview::{ActiveTransfer, FileDrag};
 use crate::components::chrome::Pressable as _;
 use crate::window::{Desktop, with_progress};
 use crate::workspace::UndoNotice;
+use async_channel::Sender;
 use gpui::prelude::*;
 use gpui::{Context, Div, Role, SharedString, Task, px};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,10 @@ struct Notice {
 }
 
 impl Feedback {
+    pub(crate) fn defer(&mut self, message: impl Into<SharedString>) {
+        self.queued = Some(message.into());
+    }
+
     pub(crate) fn defer_host_error(&mut self, message: impl Into<SharedString>) {
         self.host_error = Some(message.into());
     }
@@ -64,5 +69,70 @@ impl Feedback {
 
     pub(crate) fn dismiss(&mut self) {
         self.active = None;
+    }
+
+    pub(crate) fn saved(&mut self, path: Arc<Path>, directory: bool, cx: &mut Context<Desktop>) {
+        self.notice(
+            format!("Saved {}", path.display()).into(),
+            Some(FileDrag::Saved { path, directory }),
+            cx,
+        );
+    }
+
+    pub(crate) fn track_download(
+        &mut self,
+        destination: PathBuf,
+        write: impl FnOnce(&Path, &Sender<u8>) -> anyhow::Result<()> + Send + 'static,
+        finish: impl FnOnce(&mut Self, Arc<Path>, bool, &mut Context<Desktop>) + 'static,
+        cx: &mut Context<Desktop>,
+    ) {
+        if self
+            .downloads
+            .iter()
+            .any(|job| job.path.as_ref() == destination)
+        {
+            return self.show("Already saving to this path", cx);
+        }
+        let path: Arc<Path> = destination.into();
+        let target = Arc::clone(&path);
+        let current = Arc::clone(&path);
+        let saved = Arc::clone(&path);
+        let task = with_progress(
+            cx,
+            move |progress| write(&target, progress).map(|()| target.is_dir()),
+            move |app, percent| {
+                if let Some(job) = app
+                    .feedback
+                    .downloads
+                    .iter_mut()
+                    .find(|job| job.path == current)
+                {
+                    job.percent = percent;
+                }
+            },
+            move |app, result, cx| {
+                app.feedback.downloads.retain(|job| job.path != saved);
+                match result {
+                    Ok(directory) => finish(&mut app.feedback, saved, directory, cx),
+                    Err(error) => app
+                        .feedback
+                        .show(format!("Cannot download file. {error:#}"), cx),
+                }
+            },
+        );
+        self.downloads.push(Download {
+            path,
+            percent: 0,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_download(&mut self, cx: &mut Context<Desktop>) -> bool {
+        if self.downloads.pop().is_none() {
+            return false;
+        }
+        self.show("Download canceled", cx);
+        true
     }
 }
