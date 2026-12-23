@@ -3,6 +3,7 @@
 use super::{Driver, GridSize};
 use crate::session::{Event, PaneEvent, SceneViewer, Viewer, scene_process};
 use async_channel::Sender;
+use gpui::{App, ClipboardItem};
 use kade_client::workspace::CatalogEdit;
 use kade_client::{PaneBinding, PaneId};
 pub use kade_protocol::terminal::{Event as TerminalEvent, Input};
@@ -24,6 +25,19 @@ pub(crate) struct Services {
     pub(crate) paints: super::Paints,
     pub(crate) edit: Option<CatalogEdit>,
     delay_catalog: bool,
+}
+
+impl Services {
+    pub(crate) fn read_clipboard(&self) -> Option<ClipboardItem> {
+        self.clipboard
+            .borrow()
+            .clone()
+            .map(ClipboardItem::new_string)
+    }
+
+    pub(crate) fn write_clipboard(&self, text: String) {
+        *self.clipboard.borrow_mut() = Some(text);
+    }
 }
 
 /// One pane's sender on the desktop's bounded host event channel.

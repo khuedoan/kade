@@ -5,9 +5,11 @@ pub(crate) mod probe;
 
 use self::input::Handler;
 pub(crate) use self::key::key;
+use crate::actions::Palette;
 use crate::components;
 use crate::query::{Edit, InputSession, Privacy, Query, Selection};
 use crate::theme::Ui;
+use crate::window::Desktop;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Canvas, ClipboardItem, ContentMask, Context, CursorStyle, FocusHandle, Hitbox,
@@ -36,6 +38,61 @@ pub(crate) trait FieldOwner: Sized + 'static {
     fn paste(&self, cx: &App) -> Option<String> {
         cx.read_from_clipboard()?.text()
     }
+}
+
+pub(crate) fn editor(
+    id: &'static str,
+    label: &str,
+    placeholder: &str,
+    ui: Ui,
+    palette: &Palette,
+    cx: &Context<Desktop>,
+) -> gpui::Stateful<gpui::Div> {
+    let masked = palette.masks_input();
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .role(Role::TextInput)
+        .aria_label(label.to_owned())
+        .when(!masked, |field| {
+            field.aria_value(palette.query.display().to_owned())
+        })
+        .flex_1()
+        .min_w_0()
+        .text_color(rgb(ui.text))
+        .child(layer(ui, (), &palette.query, placeholder, masked, cx))
+}
+
+pub(crate) fn menu_input(focus: &FocusHandle, query: &Query, cx: &Context<Desktop>) -> Canvas<()> {
+    let focus = focus.clone();
+    let view = cx.weak_entity();
+    let session = query.session();
+
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            let layout = Rc::new(Layout {
+                line: ShapedLine::default(),
+                bounds,
+                origin: bounds.origin,
+                empty: true,
+            });
+            register(
+                &focus,
+                || Handler {
+                    view: view.clone(),
+                    field: (),
+                    session,
+                    layout: Rc::clone(&layout),
+                },
+                window,
+                cx,
+            );
+        },
+    )
+    .absolute()
+    .w_full()
+    .h(px(20.))
 }
 
 fn register<V: FieldOwner>(

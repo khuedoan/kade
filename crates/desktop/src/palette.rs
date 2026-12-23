@@ -30,3 +30,32 @@ enum LabelMatch {
     Contains,
     OtherField,
 }
+
+impl Overlay {
+    pub(crate) fn find_palette(&self) -> Option<&Palette> {
+        self.palette
+            .as_ref()
+            .filter(|palette| matches!(palette.page, Page::FindText { .. }))
+    }
+
+    pub(crate) const fn accept_palette(&mut self) -> Option<Palette> {
+        self.palette.take()
+    }
+
+    pub(crate) fn dismiss_palette(
+        &mut self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+    ) {
+        if let Some(Palette {
+            page: Page::FindText { pane, .. },
+            ..
+        }) = self.accept_palette()
+        {
+            input.cancel_copy_find();
+            if let Some(owner) = workspace.screen_mut(pane) {
+                owner.finish_find();
+            }
+        }
+    }
+}

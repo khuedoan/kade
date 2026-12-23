@@ -118,12 +118,34 @@ impl Machines {
                 .is_some_and(|window| cx.active_window() == Some(window.into()))
     }
 
+    pub(crate) fn update(
+        &self,
+        cx: &mut impl gpui::AppContext,
+        update: impl FnOnce(&mut Hosts, &mut Context<Hosts>),
+    ) {
+        update_if_alive(&self.hosts, cx, update);
+    }
+
     pub(crate) fn host_state<'a>(&self, cx: &'a App) -> Option<&'a Hosts> {
         Some(self.hosts.upgrade()?.read(cx))
     }
 
     pub(crate) fn host_window(&self, cx: &App) -> Option<WindowHandle<HostDeck>> {
         Some(self.host_state(cx)?.window)
+    }
+
+    pub(crate) fn sidebar_filter<'a>(&self, cx: &'a App) -> &'a str {
+        self.host_state(cx)
+            .map_or("", |hosts| &hosts.sidebar_filter)
+    }
+
+    pub(crate) fn set_sidebar_filter(&self, filter: &str, cx: &mut App) {
+        if self.sidebar_filter(cx) != filter {
+            self.update(cx, |hosts, cx| {
+                filter.clone_into(&mut hosts.sidebar_filter);
+                cx.notify();
+            });
+        }
     }
 
     pub(crate) fn is_visible_host(&self, cx: &Context<Desktop>) -> bool {

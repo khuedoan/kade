@@ -152,6 +152,13 @@ impl Desktop {
         self.key_owner().is_some()
     }
 
+    pub(crate) fn has_field_focus(&self) -> bool {
+        matches!(
+            self.key_owner(),
+            Some(KeyOwner::Palette | KeyOwner::Find | KeyOwner::CopyFind)
+        )
+    }
+
     fn key_owner(&self) -> Option<KeyOwner> {
         match self.overlay.palette.as_ref().map(|p| &p.page) {
             _ if self.overlay.close_review.is_some() => Some(KeyOwner::CloseReview),

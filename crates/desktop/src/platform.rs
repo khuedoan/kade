@@ -1,5 +1,6 @@
 //! Native window and clipboard integration.
 
+mod clipboard;
 pub(crate) mod keyboard;
 pub(crate) mod login;
 #[cfg(target_os = "macos")]
