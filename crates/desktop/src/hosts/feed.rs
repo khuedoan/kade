@@ -10,6 +10,7 @@ use kade_client::host::{ActivityFeed, Change, HostActivity, ServerEngine, Snapsh
 use kade_client::hub::checkpoint::Checkpoint;
 use kade_client::hub::{Hub, Update};
 use kade_client::{Connection, Error};
+use kade_protocol::BootId;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -41,6 +42,11 @@ impl EventEmitter<Change> for Feed {}
 impl Feed {
     pub(crate) fn server<'a>(&self, cx: &'a App) -> Option<&'a ServerEngine> {
         cx.global::<HostClients>().hub.server(self.host.identity())
+    }
+
+    pub(crate) fn request_scope(&self) -> Option<(Connection, BootId)> {
+        let boot = self.current.as_ref()?.workspace.catalog.version.epoch;
+        Some((self.connection.clone()?, boot))
     }
 
     pub(crate) fn replacement_for(&self, previous: &Host) -> Option<Host> {
