@@ -239,6 +239,30 @@ impl Desktop {
         self.host_views(cx).filter(move |(id, _)| *id != current)
     }
 
+    pub(crate) fn focus_in_host(
+        &mut self,
+        host: HostViewId,
+        w: &Window,
+        cx: &mut Context<Self>,
+        focus: impl FnOnce(&mut Self, &mut Context<Self>) -> bool,
+    ) -> bool {
+        if host == HostViewId::current(cx) {
+            return focus(self, cx);
+        }
+        let Some(view) = self.machines.host_view(host, cx) else {
+            return false;
+        };
+
+        view.update(cx, |app, cx| {
+            if !focus(app, cx) {
+                return false;
+            }
+
+            activate(app, w, cx);
+            true
+        })
+    }
+
     pub(crate) fn toggle_sidebar_group(
         &mut self,
         host: HostViewId,

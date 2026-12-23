@@ -3,6 +3,7 @@ use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
 use gpui::{Context, Window};
 use kade_client::PaneId;
+use kade_protocol::ProcessRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PaneFocus {
@@ -48,6 +49,19 @@ impl FocusHistory {
 }
 
 impl Desktop {
+    pub(crate) fn focus_host_pane(&mut self, address: ProcessRef, cx: &Context<Self>) {
+        if self.workspace.catalog.process_name(address).is_none() {
+            return;
+        }
+        let Some(entry) = self.workspace.catalog.owner(address.block).cloned() else {
+            return;
+        };
+        self.workspace
+            .follow_tab_scope(&mut self.input, entry.session);
+        self.open_shared_tab(entry, Some(address.block), cx);
+        self.workspace.save();
+    }
+
     pub(crate) fn focus_attached_pane(&mut self, id: PaneId, cx: &mut Context<Self>) -> bool {
         self.restore_pane(self.workspace.pane_focus(id), cx)
     }
