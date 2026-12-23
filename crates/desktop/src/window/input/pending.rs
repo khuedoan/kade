@@ -46,8 +46,106 @@ impl PendingInput {
         Ok(())
     }
 
+    fn events(self, paste: Option<String>) -> Option<impl Iterator<Item = PendingEvent>> {
+        let Self::Recording(events) = self else {
+            return None;
+        };
+
+        Some(paste.into_iter().map(PendingEvent::Paste).chain(events))
+    }
+
     pub(crate) const fn is_empty(&self) -> bool {
         matches!(self, Self::Recording(events) if events.is_empty())
+    }
+
+    pub(crate) const fn overflowed(&self) -> bool {
+        matches!(self, Self::Overflowed)
+    }
+}
+
+impl Desktop {
+    pub(crate) fn replay_input(
+        &mut self,
+        input: PendingInput,
+        paste: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(focus) = self.workspace.layout().focused() else {
+            return false;
+        };
+        let Some(events) = input.events(paste) else {
+            self.workspace.pause_pane_input(focus);
+            cx.notify();
+            return false;
+        };
+        if !self.workspace.begin_terminal_replay(focus) {
+            return false;
+        }
+
+        let mut pasted = true;
+
+        for event in events {
+            if self.input.keyboard.pending_insert.is_some() {
+                break;
+            }
+
+            if self.input.keyboard.pending_paste.is_some() {
+                self.input.queue_pending_input(
+                    &mut self.workspace,
+                    &mut self.feedback,
+                    || event,
+                    cx,
+                );
+                continue;
+            }
+
+            match event {
+                PendingEvent::Key {
+                    key,
+                    action: KeyAction::Release,
+                } => {
+                    if let Some(id) = self.input.keyboard.held_keys.owners.remove(&key.key) {
+                        self.release_terminal_key(id, &key, cx);
+                    }
+                }
+                PendingEvent::Key { key, action } => {
+                    self.input.terminal_press(
+                        &self.settings,
+                        &mut self.workspace,
+                        &key,
+                        action,
+                        cx,
+                    );
+                }
+                PendingEvent::Clipboard(action) => {
+                    self.terminal_clipboard(self.workspace.layout().focused(), action, cx);
+                }
+                PendingEvent::Commit(text) => {
+                    self.workspace
+                        .send_terminal_commit(&self.settings, &text, cx);
+                }
+                PendingEvent::Paste(text) => {
+                    if !self
+                        .workspace
+                        .paste_terminal_text(&self.settings, &text, cx)
+                    {
+                        pasted = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if !self.workspace.finish_terminal_replay(focus, pasted) {
+            self.input.keyboard.held_keys.forget_pane(focus);
+            self.input.keyboard.pending_paste = None;
+            self.input.keyboard.pending_insert = None;
+            self.feedback
+                .show("Cannot send pending input. Nothing was sent.", cx);
+            return false;
+        }
+
+        true
     }
 }
 

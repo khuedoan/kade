@@ -1,5 +1,6 @@
 use super::content;
 use super::drag::{self, FileDrag, RemoteFile};
+use crate::blocks::terminal::insert::{Insertion, PendingInsert};
 use crate::components::buttons::toolbar_button;
 use crate::components::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
 use crate::components::feedback::Feedback;
@@ -7,10 +8,13 @@ use crate::components::preview;
 use crate::theme::Ui;
 use crate::window::Desktop;
 use crate::window::input::InputState;
+use crate::workspace::WorkspaceView;
 use crate::{layout, window};
 use gpui::{ClipboardItem, Context, Div, PathPromptOptions};
+use kade_client::PaneId;
 use kade_client::connection::Client;
 use kade_client::files::{CopyEvent, CopyOptions, LocalTargets, RemoteTarget, Transfer};
+use kade_protocol::filesystem::host_path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -168,7 +172,295 @@ impl ActiveTransfer {
     }
 }
 
+impl Desktop {
+    fn focus_for_insert(&mut self, pane: PaneId, cx: &mut Context<Self>) -> bool {
+        if self.overlay.palette.is_some()
+            || self.input.keyboard.copy_mode.is_some()
+            || self.previews.file_dialog_open(&self.input)
+            || self.input.keyboard.pending_paste.is_some()
+            || !self.workspace.active_tab_in_scope()
+            || !self.workspace.live_input(pane)
+        {
+            return false;
+        }
+
+        self.focus_id(pane, cx);
+        self.workspace.layout().focused() == Some(pane)
+    }
+
+    pub(crate) fn drop_file(&mut self, pane: PaneId, file: &FileDrag, cx: &mut Context<Self>) {
+        match file {
+            FileDrag::Saved { path, .. } => self.insert_paths(pane, &[path.to_path_buf()], cx),
+            FileDrag::Preview(path, _) => {
+                self.insert_paths(pane, &[PathBuf::from(path.as_ref())], cx);
+            }
+            FileDrag::Remote(file, _) => {
+                if host_path(&file.path).is_err() || !self.focus_for_insert(pane, cx) {
+                    return;
+                }
+                match self.workspace.host().remote_client() {
+                    None => self.input.start_copy(
+                        &self.workspace,
+                        &mut self.feedback,
+                        Batch::Download(file.clone()),
+                        cx,
+                    ),
+                    Some(client) if client.target_id() == file.client.target_id() => {
+                        self.workspace.send_file_paths(
+                            &self.settings,
+                            &[file.path.to_string()],
+                            cx,
+                        );
+                    }
+                    Some(_) => self.input.confirm_upload(
+                        &self.workspace,
+                        pane,
+                        vec![Upload::Remote(file.clone())],
+                        cx,
+                    ),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn insert_paths(&mut self, pane: PaneId, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if !(1..=8).contains(&paths.len())
+            || paths.iter().any(|path| {
+                !path.is_absolute()
+                    || path
+                        .to_str()
+                        .is_none_or(|name| name.chars().any(char::is_control))
+            })
+        {
+            return self
+                .feedback
+                .show("Choose up to eight files or folders with valid paths", cx);
+        }
+
+        if !self.focus_for_insert(pane, cx) {
+            return;
+        }
+        if self.workspace.host().is_remote() {
+            return self.input.confirm_upload(
+                &self.workspace,
+                pane,
+                paths.iter().cloned().map(Upload::File).collect(),
+                cx,
+            );
+        }
+        {
+            let paths = paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            self.workspace.send_file_paths(&self.settings, &paths, cx);
+        }
+    }
+
+    pub(crate) fn insert_file(&self, folder: bool, cx: &Context<Self>) {
+        if !self.workspace.can_insert_file(&self.input) {
+            return;
+        }
+
+        let Some(pane) = self.workspace.layout().focused() else {
+            return;
+        };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: true,
+            prompt: Some(
+                if folder {
+                    "Insert folder"
+                } else {
+                    "Insert file"
+                }
+                .into(),
+            ),
+        });
+
+        Self::on_ready(
+            cx,
+            async move { picked.await? },
+            move |app, selection, cx| match selection {
+                Ok(Some(paths))
+                    if (folder || paths.len() > 1)
+                        && app.workspace.file_pane() == Some(pane)
+                        && app.machines.is_visible_host(cx) =>
+                {
+                    app.insert_paths(pane, &paths, cx);
+                }
+                Ok(Some(paths)) if app.workspace.file_pane() == Some(pane) => {
+                    app.start_upload(paths.into_iter().map(Upload::File).collect(), false, cx);
+                }
+                Err(error) => app
+                    .feedback
+                    .show(format!("Cannot choose file. {error}"), cx),
+                _ => (),
+            },
+        )
+        .detach();
+    }
+
+    pub(crate) fn paste_image(&mut self, image: gpui::Image, cx: &mut Context<Self>) {
+        if self.workspace.host().is_remote() {
+            self.start_upload(vec![Upload::Image(image)], false, cx);
+            return;
+        }
+        self.paste_local_image(image, cx);
+    }
+
+    fn paste_local_image(&mut self, image: gpui::Image, cx: &mut Context<Self>) {
+        use gpui::AppContext as _;
+
+        let copy = cx.background_spawn(async move {
+            let suffix = format!(".{}", image.format.extension());
+            content::temporary_copy("kade-clipboard-", &suffix, &image.bytes)
+        });
+
+        let task = Self::on_ready(cx, copy, move |app, result, cx| {
+            let Some(input) = app.finish_paste(cx) else {
+                return;
+            };
+
+            let copy = match result {
+                Ok(copy) => copy,
+                Err(error) => {
+                    return app.feedback.show(format!("Cannot save image. {error}"), cx);
+                }
+            };
+
+            if copy.is_absolute()
+                && let Some(path) = copy.to_str()
+                && let Ok(text) = kade_terminal::Emulator::quote_file_paths(&[path.to_owned()])
+                && app.replay_input(input, Some(text), cx)
+            {
+                content::keep_until_quit(copy, cx);
+            } else {
+                app.feedback
+                    .show("Cannot insert the image path in this pane.", cx);
+            }
+        });
+
+        self.input
+            .begin_paste(&self.workspace, &mut self.feedback, task, None, cx);
+    }
+
+    pub(in crate::blocks) fn start_upload(
+        &mut self,
+        files: Vec<Upload>,
+        recursive: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = self.workspace.host().remote_client() else {
+            return;
+        };
+        if files.is_empty()
+            || !self.workspace.can_insert_file(&self.input)
+            || !self.machines.is_visible_host(cx)
+        {
+            return;
+        }
+
+        self.input.start_copy(
+            &self.workspace,
+            &mut self.feedback,
+            Batch::Upload {
+                client: Arc::clone(client),
+                files,
+                recursive,
+            },
+            cx,
+        );
+    }
+}
+
 impl InputState {
+    fn confirm_upload(
+        &mut self,
+        workspace: &WorkspaceView,
+        pane: PaneId,
+        files: Vec<Upload>,
+        cx: &mut Context<Desktop>,
+    ) {
+        self.keyboard.pending_insert = Some(PendingInsert {
+            pane,
+            claim: workspace.panes()[&pane].claim_key,
+            content: Insertion::Upload(files),
+        });
+        cx.notify();
+    }
+
+    fn start_copy(
+        &mut self,
+        workspace: &WorkspaceView,
+        feedback: &mut Feedback,
+        batch: Batch,
+        cx: &mut Context<Desktop>,
+    ) {
+        let Some(pane) = workspace.layout().focused() else {
+            return;
+        };
+        let names = batch.names();
+        let transfer = ActiveTransfer {
+            names: Arc::clone(&names),
+            index: 0,
+            percent: 0,
+        };
+
+        feedback.dismiss();
+        let task = window::with_progress(
+            cx,
+            move |progress| batch.copy(&names, progress),
+            |app, (index, percent)| {
+                if let Some(transfer) = app
+                    .input
+                    .keyboard
+                    .pending_paste
+                    .as_mut()
+                    .and_then(|paste| paste.transfer.as_mut())
+                {
+                    transfer.index = index;
+                    transfer.percent = percent;
+                }
+            },
+            move |app, result, cx| {
+                let Some(input) = app.finish_paste(cx) else {
+                    return;
+                };
+
+                let Inserted { paths, scratch } = match result {
+                    Ok(paths) => paths,
+                    Err(error) => {
+                        return app
+                            .feedback
+                            .show(format!("Cannot copy file. {error:#}"), cx);
+                    }
+                };
+
+                let Ok(quoted) = kade_terminal::Emulator::quote_file_paths(&paths) else {
+                    return app.feedback.show("Copy complete. Invalid paths.", cx);
+                };
+
+                if !app.accepts_composition(pane) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(quoted));
+                    app.feedback.show("Copy complete. Paths copied.", cx);
+                } else if !app.replay_input(input, Some(quoted), cx) {
+                    return;
+                }
+                if let Some(scratch) = scratch {
+                    content::keep_until_quit(scratch, cx);
+                } else {
+                    for path in paths {
+                        app.previews.remember_path(path);
+                    }
+                }
+            },
+        );
+
+        self.begin_paste(workspace, feedback, task, Some(transfer), cx);
+    }
+
     fn cancel_copy(&mut self, feedback: &mut Feedback, cx: &mut Context<Desktop>) {
         if self
             .keyboard

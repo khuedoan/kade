@@ -12,16 +12,21 @@ use crate::blocks::terminal::ime::Composition;
 use crate::blocks::terminal::insert::{Insertion, PendingInsert, PendingPaste};
 use crate::components::query_field::FieldOwner as _;
 use crate::platform::keyboard::option_key_mode;
+use crate::settings::Settings;
 use crate::tabs::drag::{DragLabel, TabTarget};
 use crate::window::Desktop;
 use crate::window::overlay::Overlay;
 use crate::window::pointer::{LinkPress, Press};
 use crate::workspace::WorkspaceView;
 use crate::workspace::drag::PaneDrag;
+#[cfg(target_os = "linux")]
+use gpui::Modifiers;
 use gpui::{ClipboardEntry, Context, KeyDownEvent, KeyUpEvent, Keystroke, WeakEntity, Window};
 use kade_client::{PaneBinding, PaneId};
 use kade_protocol::SessionId;
+use kade_protocol::api::client::InteractionKind;
 use kade_protocol::terminal::KeyAction;
+use kade_terminal::{Paste, PasteDecision};
 use std::collections::{BTreeMap, HashSet};
 
 pub(crate) struct ClosingPane {
@@ -141,6 +146,38 @@ impl InputState {
             self.cancel_pending_input(workspace);
         }
     }
+
+    fn terminal_press(
+        &mut self,
+        settings: &Settings,
+        workspace: &mut WorkspaceView,
+        k: &Keystroke,
+        action: KeyAction,
+        cx: &mut Context<Desktop>,
+    ) {
+        let Some(focused) = workspace.terminal_key_target(k, action, cx) else {
+            return;
+        };
+
+        // XKB reports a dead key without text while composition is pending.
+        #[cfg(target_os = "linux")]
+        if k.key_char.is_none()
+            && k.modifiers.is_subset_of(&Modifiers::shift())
+            && terminal::single_char(&k.key).is_some()
+        {
+            return;
+        }
+
+        let option = option_key_mode(settings.config.terminal.option_key, k, cx);
+        if let Some(input) = terminal::key_input(k, action, option)
+            && workspace.send_terminal_input(settings, input, cx)
+        {
+            self.keyboard
+                .held_keys
+                .owners
+                .insert(k.key.clone(), focused);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -187,6 +224,128 @@ impl HeldKeys {
 }
 
 impl Desktop {
+    pub(crate) fn terminal_clipboard(
+        &mut self,
+        pane: Option<PaneId>,
+        action: ClipboardAction,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.workspace.active_tab_in_scope()
+            || self.workspace.focus_sidebar_open(&self.sidebar)
+            || matches!(self.workspace.pane_target(), Some(Target::File(_)))
+        {
+            return;
+        }
+
+        if matches!(action, ClipboardAction::Copy | ClipboardAction::Paste)
+            && self.input.queue_pending_input(
+                &mut self.workspace,
+                &mut self.feedback,
+                || PendingEvent::Clipboard(action),
+                cx,
+            )
+        {
+            return;
+        }
+
+        let Some(focused) = pane.filter(|&id| self.workspace.layout().focused() == Some(id)) else {
+            return;
+        };
+        let can_paste = self
+            .workspace
+            .panes()
+            .get(&focused)
+            .is_some_and(|pane| !pane.input_paused && !pane.status.is_closed());
+        let Some(terminal) = self.workspace.screen_mut(focused) else {
+            return;
+        };
+        match action {
+            ClipboardAction::SelectAll => {
+                if let Err(error) = terminal.select_all() {
+                    self.feedback
+                        .show(format!("Cannot select scrollback. {error}"), cx);
+                }
+            }
+            ClipboardAction::Copy => {
+                if !terminal.defer_copy() {
+                    match terminal.copy_selection() {
+                        Ok(Some(text)) => self.client_control.copy_terminal_text(
+                            &self.workspace,
+                            focused,
+                            text,
+                            cx,
+                        ),
+                        Ok(None) => {}
+                        Err(error) => {
+                            self.feedback
+                                .show(format!("Cannot copy selection. {error}"), cx);
+                        }
+                    }
+                }
+            }
+            ClipboardAction::Paste if can_paste => {
+                let Some(item) = self.workspace.view().read_clipboard(cx) else {
+                    return;
+                };
+
+                if let Some(paths) = item.entries().iter().find_map(|entry| match entry {
+                    ClipboardEntry::ExternalPaths(paths) => Some(paths),
+                    _ => None,
+                }) {
+                    self.insert_paths(focused, paths.paths(), cx);
+                } else if let Some(text) = item.text() {
+                    self.paste_clipboard_text(Paste::Text(text), cx);
+                } else if let Some(image) = item.into_entries().find_map(|entry| match entry {
+                    ClipboardEntry::Image(image) => Some(image),
+                    _ => None,
+                }) {
+                    self.paste_image(image, cx);
+                }
+            }
+            ClipboardAction::Paste => {}
+        }
+    }
+
+    pub(crate) fn paste_clipboard_text(&mut self, request: Paste, cx: &mut Context<Self>) {
+        let Some(focused) = self.workspace.layout().focused() else {
+            return;
+        };
+        let Some(claim) = self
+            .workspace
+            .panes()
+            .get(&focused)
+            .map(|pane| pane.claim_key)
+        else {
+            return;
+        };
+        let Some(terminal) = self.workspace.screen_mut(focused) else {
+            return;
+        };
+        match terminal.clipboard_paste(request) {
+            Ok(PasteDecision::Confirm(prompt)) => {
+                self.input.keyboard.pending_insert = Some(PendingInsert {
+                    pane: focused,
+                    claim,
+                    content: Insertion::Paste(prompt),
+                });
+                cx.notify();
+            }
+            Ok(PasteDecision::Write(input)) => {
+                if self
+                    .workspace
+                    .send_terminal_input(&self.settings, input, cx)
+                {
+                    self.client_control.report_interaction(
+                        &self.workspace,
+                        focused,
+                        InteractionKind::ClipboardPaste,
+                    );
+                }
+            }
+            Err(error) => self.feedback.show(format!("Cannot paste. {error}"), cx),
+        }
+    }
+
     pub(super) fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         match self
