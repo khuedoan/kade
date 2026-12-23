@@ -1,21 +1,195 @@
 use crate::actions::{Command, Page, Palette, SidebarMenu};
+use crate::components::buttons::Tool;
 use crate::components::chrome::metrics;
 use crate::components::chrome::metrics::{BUTTON, WINDOW_CONTROLS_HEIGHT};
 use crate::components::{buttons, chrome, navigation};
+use crate::layout;
+use crate::sidebar::FocusMode;
 use crate::window::{Desktop, titlebar};
 use gpui::prelude::*;
 use gpui::{
     ClickEvent, Div, HoverListenerMode, MouseButton, MouseDownEvent, Pixels, Point, Role, Stateful,
     Window, div, px, rgb,
 };
+use kade_config::SidebarPosition;
 use kade_config::commands::Builtin;
 
 pub(crate) const FOCUS_CONTROLS_WIDTH: f32 =
     metrics::HEADER_CENTER + metrics::BUTTON_PITCH + metrics::HEADER_CENTER;
 
+fn focus_title_insets(native: f32) -> (f32, f32) {
+    (native, FOCUS_CONTROLS_WIDTH + metrics::BUTTON_GAP)
+}
+
+fn sidebar_slots(width: f32, inset: f32) -> usize {
+    let space = width - inset - BUTTON - metrics::BUTTON_INSET;
+    navigation::slots(space + metrics::SIDEBAR_GAP, metrics::SIDEBAR_PITCH).max(1)
+}
+
+fn toolbar_tools(slots: usize, zoomed: bool, dock: Option<SidebarPosition>) -> [Option<Tool>; 4] {
+    let restore = zoomed && (dock.is_none() || slots >= 3);
+
+    let mut tools = [
+        (slots >= 3 + usize::from(restore)).then_some(Tool::Activity),
+        restore.then_some(Tool::Restore),
+        Some(Tool::Commands {
+            overflow: slots < 2,
+        }),
+        (slots >= 2).then_some(Tool::NewTab),
+    ];
+
+    if dock == Some(SidebarPosition::Right) {
+        tools.reverse();
+    }
+
+    tools
+}
+
+fn hidden_actions(shown: [Option<Tool>; 4], zoomed: bool) -> impl Iterator<Item = Tool> {
+    toolbar_tools(4, zoomed, None)
+        .into_iter()
+        .flatten()
+        .filter(move |tool| matches!(tool, Tool::Commands { .. }) || !shown.contains(&Some(*tool)))
+}
+
 const TOOLBAR_PADDING: f32 = metrics::BUTTON_INSET;
 
 impl Desktop {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "GPUI passes hover events to listeners by reference"
+    )]
+    fn reveal_edge_controls(&mut self, hovered: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.edge_controls_visible != *hovered {
+            self.sidebar.edge_controls_visible = *hovered;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn workspace_sidebar_control(
+        &self,
+        window_width: i32,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let ui = self.settings.ui();
+        let hover_only = self
+            .settings
+            .config
+            .workspace
+            .reveal_toolbar_on_hover
+            .unwrap_or_else(|| {
+                !self.sidebar.tabs_open() && !self.settings.pane_style.collapsed_pane_headers
+            });
+        let visible = !hover_only || self.sidebar.edge_controls_visible;
+
+        let inset = titlebar::sidebar_button_inset(window, self.settings.sidebar_on_right());
+        let button_top = metrics::BUTTON_INSET;
+
+        let control = div().id("workspace-sidebar-control").absolute().top_0();
+        let control = if self.settings.sidebar_on_right() {
+            let panel_width = if self.docked_sidebar_width(window_width, cx) == 0 {
+                self.panel_width(window_width, cx)
+            } else {
+                0
+            };
+            control.right(px(inset + layout::logical_pixels(panel_width)))
+        } else {
+            control.left(px(inset))
+        };
+
+        control
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .w(px(BUTTON))
+            .h(px(if visible { button_top + BUTTON } else { 12. }))
+            .on_hover(cx.listener(Self::reveal_edge_controls))
+            .when(!self.sidebar.tabs_open(), |control| {
+                control.on_drag_move(cx.listener(Self::open_pane_drop_picker))
+            })
+            .when(visible, |control| {
+                control.block_mouse_except_scroll().child(
+                    self.tool_button(
+                        ui,
+                        Tool::Sidebar {
+                            open: self.sidebar.tabs_open(),
+                        },
+                        cx,
+                    )
+                    .absolute()
+                    .top(px(button_top))
+                    .size(px(BUTTON))
+                    .when(hover_only, |button| button.bg(rgb(ui.chrome))),
+                )
+            })
+    }
+
+    pub(crate) fn focus_title_controls(window: &Window) -> (f32, f32) {
+        focus_title_insets(titlebar::native_controls_width(window))
+    }
+
+    pub(super) fn focus_controls(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let ui = self.settings.ui();
+
+        let in_header =
+            self.workspace.focus_sidebar_open(&self.sidebar) && self.settings.sidebar_on_right();
+        let visible = in_header
+            || self.sidebar.edge_controls_visible
+            || !self
+                .settings
+                .config
+                .workspace
+                .reveal_toolbar_on_hover
+                .unwrap_or(true);
+        let height = if visible {
+            WINDOW_CONTROLS_HEIGHT
+        } else {
+            3. * metrics::STEP
+        };
+
+        div()
+            .id("edge-controls")
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .absolute()
+            .top_0()
+            .right_0()
+            .w(px(FOCUS_CONTROLS_WIDTH))
+            .h(px(height))
+            .on_hover(cx.listener(Self::reveal_edge_controls))
+            .when(visible, |controls| {
+                controls
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(metrics::BUTTON_GAP))
+                    .map(|row| {
+                        let border = if in_header { 0. } else { metrics::BORDER };
+                        let (top, bottom) =
+                            metrics::header_padding(WINDOW_CONTROLS_HEIGHT - border);
+                        row.pt(px(top))
+                            .pb(px(bottom))
+                            .justify_end()
+                            .pr(px(metrics::BUTTON_INSET))
+                    })
+                    .when(!in_header, |controls| {
+                        controls
+                            .rounded_bl_lg()
+                            .border_l_1()
+                            .border_b_1()
+                            .border_color(rgb(ui.edge))
+                            .bg(rgb(ui.chrome))
+                    })
+                    .child(self.tool_button(
+                        ui,
+                        Tool::Sidebar {
+                            open: self.sidebar.focus_mode() == Some(FocusMode::Sidebar),
+                        },
+                        cx,
+                    ))
+                    .child(self.tool_button(ui, Tool::ExitFocus, cx))
+            })
+    }
+
     pub(crate) fn tab_selector(&self, cx: &Context<Self>) -> Stateful<Div> {
         let ui = self.settings.ui();
         let workspace = self.workspace.tabs().current();
