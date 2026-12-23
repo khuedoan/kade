@@ -54,6 +54,24 @@ impl Overlay {
             .filter(|palette| matches!(palette.page, Page::FindText { .. }))
     }
 
+    pub(crate) fn sidebar_filter_palette(&self) -> Option<&Palette> {
+        self.palette
+            .as_ref()
+            .filter(|palette| matches!(palette.page, Page::SidebarFilter))
+    }
+
+    pub(crate) fn finish_sidebar_filter(
+        &mut self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        cx: &mut Context<Desktop>,
+    ) {
+        if self.sidebar_filter_palette().is_some() {
+            self.dismiss_palette(workspace, input);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn open_palette(
         &mut self,
         workspace: &mut WorkspaceView,

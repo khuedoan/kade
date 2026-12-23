@@ -10,7 +10,7 @@ mod shortcuts;
 use super::link::Link;
 use super::local_directory::LocalDirectory;
 use crate::connection::{self, Host};
-use crate::hosts::{HostDeck, WindowSpec};
+use crate::hosts::{HostDeck, WindowSpec, activate};
 use crate::window::Desktop;
 use anyhow::{Context as _, Result, ensure};
 use async_channel::{Receiver, Sender};

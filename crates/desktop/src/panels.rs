@@ -26,6 +26,13 @@ pub(crate) struct Dock {
     watching: bool,
 }
 
+impl Dock {
+    pub(crate) fn invalidate(&mut self) {
+        self.snapshot = None;
+        self.selected = None;
+    }
+}
+
 impl Desktop {
     pub(crate) fn panel_width(&self, width: i32, cx: &App) -> i32 {
         if self.sidebar.focus_mode().is_some() {

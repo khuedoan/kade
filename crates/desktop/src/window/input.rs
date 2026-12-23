@@ -110,6 +110,14 @@ impl InputState {
         workspace.cancel_undo();
     }
 
+    /// Forget everything the user holds down when the window shows another host.
+    pub(crate) fn release_all(&mut self, workspace: &mut WorkspaceView) {
+        self.cancel_pending_input(workspace);
+        self.shortcuts.clear();
+        self.keyboard.held_keys = HeldKeys::default();
+        self.pointer.presses.fill(None);
+    }
+
     fn cancel_input_for(&mut self, workspace: &mut WorkspaceView, previous: Option<PaneId>) {
         self.cancel_startup_input();
         workspace.cancel_opening_session();

@@ -2,6 +2,9 @@ use super::buttons::toolbar_button;
 use super::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
 use crate::blocks::preview::{ActiveTransfer, FileDrag};
 use crate::components::chrome::Pressable as _;
+use crate::components::{chrome, preview};
+use crate::layout;
+use crate::theme::Ui;
 use crate::window::{Desktop, with_progress};
 use crate::workspace::UndoNotice;
 use async_channel::Sender;
@@ -186,5 +189,77 @@ impl Feedback {
         }
         self.show("Download canceled", cx);
         true
+    }
+
+    pub(crate) fn render(
+        &self,
+        ui: Ui,
+        width: i32,
+        transfer: Option<&ActiveTransfer>,
+        cx: &Context<Desktop>,
+    ) -> Option<Div> {
+        if let Some(transfer) = transfer {
+            return Some(transfer.notice(ui, width, cx));
+        }
+
+        let width = layout::logical_pixels(width);
+        if let Some(job) = self.downloads.last() {
+            let name = job
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let label = if self.downloads.len() == 1 {
+                "Downloading".to_owned()
+            } else {
+                format!("Downloading · {} active", self.downloads.len())
+            };
+            let cancel = toolbar_button(ui, "cancel-download", "x", "Cancel download · Esc")
+                .on_press(cx.listener(|app, _, _, cx| {
+                    app.feedback.cancel_download(cx);
+                }));
+            return Some(preview::transfer_notice(
+                ui,
+                width,
+                WINDOW_CONTROLS_HEIGHT,
+                name,
+                label,
+                job.percent,
+                cancel,
+            ));
+        }
+
+        let notice = self.active.as_ref()?;
+        let message = gpui::div().child(notice.message.clone());
+        let message = if let Some(file) = &notice.file {
+            file.clone()
+                .attach(
+                    message
+                        .id("saved-download")
+                        .debug_selector(|| "saved-download".into())
+                        .cursor_pointer(),
+                    ui,
+                    cx,
+                )
+                .into_any_element()
+        } else {
+            message
+                .id("desktop-notice")
+                .role(Role::Status)
+                .aria_label(notice.message.clone())
+                .into_any_element()
+        };
+        Some(
+            chrome::dialog(ui, ui.surface)
+                .absolute()
+                .top(px(WINDOW_CONTROLS_HEIGHT + 12.))
+                .right(px(12.))
+                .max_w(px((width - 24.).clamp(0., 360.)))
+                .px_3()
+                .py_2()
+                .text_sm()
+                .child(message),
+        )
     }
 }

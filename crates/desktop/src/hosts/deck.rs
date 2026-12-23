@@ -1,9 +1,93 @@
 use super::{Host, HostDeck, HostView, Hosts, Machines};
 use crate::hosts::HostViewId;
+use crate::window::Desktop;
+use crate::window::input::InputState;
+use crate::workspace::{View, WorkspaceView};
 use gpui::{AppContext as _, Context, Entity, Window};
+use std::mem;
 
 #[derive(Clone, Copy)]
 pub(crate) enum RemoteView {
     Open(HostViewId),
     Denied(HostViewId),
+}
+
+impl Hosts {
+    fn activate(&mut self, next: HostViewId) -> Option<HostViewId> {
+        (self.active != next && self.index(next).is_some())
+            .then(|| mem::replace(&mut self.active, next))
+    }
+}
+
+impl Machines {
+    pub(crate) fn switch_host(
+        &self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        id: HostViewId,
+        w: &Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        if id != HostViewId::current(cx)
+            && let Some(next) = self.host_view(id, cx)
+        {
+            input.cancel_pending_input(workspace);
+            next.update(cx, |app, cx| activate(app, w, cx));
+        }
+    }
+}
+
+pub(crate) fn activate(app: &mut Desktop, w: &Window, cx: &mut Context<Desktop>) {
+    let id = HostViewId::current(cx);
+    let Some(hosts) = app.machines.hosts.upgrade() else {
+        return;
+    };
+
+    let previous = hosts.update(cx, |hosts, cx| {
+        let previous = hosts.activate(id)?;
+        cx.notify();
+        Some(previous)
+    });
+
+    if let Some(previous) = previous {
+        if hosts.read(cx).activity_scroll.is_some() {
+            app.sidebar.open_tabs(&app.settings, &mut app.workspace);
+        }
+
+        app.sidebar.request_tab_reveal();
+        app.panel.focused = false;
+        app.panel.invalidate();
+
+        let hosts = hosts.downgrade();
+        cx.defer(move |cx| {
+            let Some(hosts) = hosts.upgrade() else { return };
+
+            let hosts = hosts.read(cx);
+            if hosts.active != previous
+                && let Some(previous) = hosts.view(previous)
+            {
+                previous.update(cx, |old, cx| {
+                    if old.overlay.sidebar_filter_palette().is_some() {
+                        old.overlay
+                            .dismiss_palette(&mut old.workspace, &mut old.input);
+                    }
+
+                    old.overlay.stop_camera();
+                    old.workspace.report_terminal_focus(None);
+                    old.workspace.hide_terminals(&mut old.input);
+                    old.input.release_all(&mut old.workspace);
+                    old.cancel_pane_drag();
+                    cx.notify();
+                });
+            }
+        });
+    }
+
+    w.activate_window();
+    app.workspace.select_view();
+    if previous.is_some() {
+        app.workspace
+            .send_terminal_focus(&app.settings, &app.machines, cx);
+    }
+    cx.notify();
 }

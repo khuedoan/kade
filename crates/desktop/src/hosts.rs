@@ -9,7 +9,7 @@ pub(crate) mod sessions;
 mod shared;
 mod windows;
 
-pub(crate) use self::deck::RemoteView;
+pub(crate) use self::deck::{RemoteView, activate};
 pub(super) use self::feed::Feed;
 pub(crate) use self::preferences::initial_windows;
 pub(crate) use self::remote::RemoteConnections;
@@ -36,6 +36,10 @@ impl HostViewId {
     }
 
     pub(crate) fn of(view: &Entity<Desktop>) -> Self {
+        Self(view.entity_id())
+    }
+
+    pub(crate) fn weak(view: &WeakEntity<Desktop>) -> Self {
         Self(view.entity_id())
     }
 
@@ -234,6 +238,24 @@ impl Desktop {
         let current = HostViewId::current(cx);
         self.host_views(cx).filter(move |(id, _)| *id != current)
     }
+
+    pub(crate) fn toggle_sidebar_group(
+        &mut self,
+        host: HostViewId,
+        session: Option<SessionId>,
+        cx: &mut Context<Self>,
+    ) {
+        if host == HostViewId::current(cx) {
+            self.workspace.toggle_sidebar_group(session);
+        } else if let Some(view) = self.machines.host_view(host, cx) {
+            view.update(cx, |app, cx| {
+                app.workspace.toggle_sidebar_group(session);
+                cx.notify();
+            });
+        }
+
+        cx.notify();
+    }
 }
 
 impl Machines {
@@ -265,6 +287,42 @@ impl Machines {
                 desktop.workspace.remember_sidebar_width(width);
             });
         }
+    }
+
+    pub(crate) fn reorder_hosts(
+        &self,
+        workspace: &WorkspaceView,
+        source: HostViewId,
+        destination: HostViewId,
+        cx: &mut App,
+    ) {
+        if source == destination {
+            return;
+        }
+
+        self.update(cx, |hosts, cx| {
+            let (Some(from), Some(to)) = (hosts.index(source), hosts.index(destination)) else {
+                return;
+            };
+
+            let destination_key = hosts.views[to].identity.clone();
+            let view = hosts.views.remove(from);
+            let source_key = view.identity.clone();
+            hosts.views.insert(to, view);
+
+            hosts.order.retain(|key| key != &source_key);
+            let index = hosts.order.iter().position(|key| key == &destination_key);
+            let index = index.map_or(hosts.order.len(), |index| index + usize::from(from < to));
+            hosts.order.insert(index, source_key);
+
+            if workspace.view().native_io()
+                && preferences::save_sidebar_order(&hosts.order).is_err()
+            {
+                tracing::warn!("Cannot save sidebar host order");
+            }
+
+            cx.notify();
+        });
     }
 
     pub(crate) fn update(
