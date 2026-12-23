@@ -121,6 +121,24 @@ enum Surface {
     Floating,
 }
 
+impl Surface {
+    const fn border(self) -> f32 {
+        if matches!(self, Self::Plain) {
+            0.
+        } else {
+            chrome::metrics::BORDER
+        }
+    }
+
+    fn title_height(self, top: i32) -> f32 {
+        let mut height = chrome::PANE_HEADER_HEIGHT;
+        if top == 0 && matches!(self, Self::Plain | Self::Outline) {
+            height += chrome::metrics::HEADER_CENTER - self.border() - height / 2.;
+        }
+        height
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Header {
     Visible,

@@ -111,3 +111,16 @@ pub(crate) fn with_progress<V: 'static, P: Send + 'static, T: Send + 'static>(
         update_if_alive(&view, cx, |app, cx| finish(app, result, cx));
     })
 }
+
+impl Desktop {
+    pub(crate) fn on_ready<T: 'static>(
+        cx: &Context<Self>,
+        task: impl Future<Output = T> + 'static,
+        update: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        cx.spawn(async move |view, cx| {
+            let result = task.await;
+            update_if_alive(&view, cx, |app, cx| update(app, result, cx));
+        })
+    }
+}
