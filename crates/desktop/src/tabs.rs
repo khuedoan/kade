@@ -21,3 +21,9 @@ pub(crate) enum TabSelection {
     Attached(usize),
     Hosted(WindowId),
 }
+
+impl WorkspaceView {
+    pub(crate) fn hosted_entry(&self, tab: &TabView) -> Option<&WindowView> {
+        self.catalog().tab(tab.id)
+    }
+}
