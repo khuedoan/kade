@@ -1,6 +1,7 @@
 //! GPUI components for terminal panes and workspace controls.
 
 pub(crate) mod buttons;
+mod choices;
 pub(crate) mod feedback;
 mod indicators;
 pub(crate) mod query_field;
