@@ -106,9 +106,134 @@ pub(crate) struct TabView {
     pub(crate) layout: Layout,
 }
 
+impl TabView {
+    fn new(name: String) -> Self {
+        Self {
+            id: window_id(),
+            session: None,
+            name,
+            automatic_name: true,
+            layout: Layout::new(),
+        }
+    }
+}
+
 pub(crate) struct Tabs {
     tabs: Vec<TabView>,
     active: usize,
+}
+
+impl Tabs {
+    fn new() -> Self {
+        Self {
+            tabs: vec![TabView::new("Main".into())],
+            active: 0,
+        }
+    }
+
+    pub(crate) const fn active(&self) -> usize {
+        self.active
+    }
+
+    pub(crate) fn current(&self) -> &TabView {
+        &self.tabs[self.active]
+    }
+
+    fn select(&mut self, index: usize) {
+        assert!(
+            index < self.len(),
+            "Cannot select tab {index} in a workspace with {} tabs",
+            self.len()
+        );
+
+        self.active = index;
+    }
+
+    pub(crate) const fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub(crate) fn iter(&self) -> Iter<'_, TabView> {
+        self.tabs.iter()
+    }
+
+    pub(crate) fn get(&self, index: usize) -> Option<&TabView> {
+        self.tabs.get(index)
+    }
+
+    fn push(&mut self, tab: TabView) {
+        self.tabs.push(tab);
+    }
+
+    pub(crate) fn position(&self, id: WindowId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    fn default_tab_name(&self) -> String {
+        next_tab_name(self.tabs.iter().map(|tab| tab.name.as_str()))
+    }
+
+    pub(crate) fn containing(&self, pane: PaneId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.layout.contains(pane))
+    }
+
+    fn remove_tab(&mut self, index: usize) -> Option<usize> {
+        assert!(
+            self.tabs.len() > 1,
+            "replace the last tab before removing it"
+        );
+
+        let selected = index == self.active;
+        self.tabs.remove(index);
+        if selected {
+            self.active = index.min(self.tabs.len() - 1);
+        } else if index < self.active {
+            self.active -= 1;
+        }
+
+        selected.then_some(self.active)
+    }
+
+    fn apply_host_order<'a>(
+        &mut self,
+        hosted: impl Iterator<Item = &'a WindowView> + Clone,
+    ) -> bool {
+        let mut slots: Vec<_> = hosted
+            .clone()
+            .filter_map(|tab| self.position(tab.id))
+            .collect();
+        if slots.is_sorted() {
+            return false;
+        }
+
+        let active = self.current().id;
+        slots.sort_unstable();
+        let mut destinations = slots.into_iter();
+
+        for tab in hosted {
+            if let Some(source) = self.position(tab.id) {
+                let destination = destinations.next().expect("one slot per hosted tab");
+                self.tabs.swap(source, destination);
+            }
+        }
+
+        self.active = self.position(active).expect("reorder preserves every tab");
+        true
+    }
+}
+
+impl Index<usize> for Tabs {
+    type Output = TabView;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.tabs[index]
+    }
+}
+
+impl IndexMut<usize> for Tabs {
+    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
+        &mut self.tabs[index]
+    }
 }
 impl TabMark {
     pub(crate) const fn choices(tab: TabMarks) -> [Self; 2] {
