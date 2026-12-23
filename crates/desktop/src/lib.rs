@@ -8,6 +8,7 @@ mod hosts;
 mod platform;
 mod settings;
 mod sidebar;
+mod tabs;
 mod window;
 mod workspace;
 
