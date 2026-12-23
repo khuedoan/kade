@@ -174,3 +174,103 @@ impl Palette {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::query::{Edit, Motion};
+    use kade_protocol::pairing;
+
+    #[test]
+    fn invite_countdown_rounds_up_and_stops_at_expiry() {
+        use std::time::Duration;
+        let now = Instant::now();
+        let mut invite = Invite {
+            text: String::new(),
+            qr: Arc::default(),
+            expires: now + pairing::LIFETIME,
+            copied_until: None,
+        };
+        assert_eq!(invite.status(now), "Expires in 05:00");
+        invite.copied_until = Some(now + Duration::from_secs(2));
+        assert_eq!(
+            invite.status(now + Duration::from_secs(1)),
+            "Copied · Expires in 04:59"
+        );
+        assert_eq!(
+            invite.status(now + Duration::from_secs(2)),
+            "Expires in 04:58"
+        );
+        assert_eq!(
+            invite.status(now + Duration::from_millis(299_950)),
+            "Expires in 00:01"
+        );
+        assert_eq!(invite.status(invite.expires), "Expired");
+        invite.expires = now;
+        let mode = Page::Share {
+            invite: Some(invite),
+            show_qr: true,
+        };
+        assert!(mode.active_invite().is_none());
+    }
+
+    #[test]
+    fn a_connection_locks_the_destination_until_failure_or_an_ssh_question() {
+        let mut palette = Palette {
+            page: Page::Connect(ConnectionEntry::Ssh),
+            ..Default::default()
+        };
+        assert!(palette.connect_request().is_none());
+        palette.insert_query_text("atlas");
+        assert!(palette.connect_request().is_some());
+        palette.host_task = HostTask::Connecting {
+            _task: gpui::Task::ready(()),
+            question: None,
+        };
+        assert!(palette.connecting());
+        assert!(palette.connect_request().is_none());
+
+        let (tx, _rx) = async_channel::bounded(1);
+        palette.host_task = HostTask::Connecting {
+            _task: gpui::Task::ready(()),
+            question: Some((Query::default(), tx)),
+        };
+        assert!(!palette.connecting());
+        assert!(palette.connect_request().is_none());
+        palette.host_task = HostTask::Connecting {
+            _task: gpui::Task::ready(()),
+            question: None,
+        };
+        assert!(palette.connecting());
+        palette.host_task = HostTask::Idle;
+        palette.notice = Some("Host unavailable".into());
+        assert!(palette.connect_request().is_some());
+        assert!(!palette.connecting());
+    }
+
+    #[test]
+    fn connect_shows_destinations_but_hides_invitations_and_answers() {
+        let mut palette = Palette {
+            page: Page::Connect(ConnectionEntry::Ssh),
+            ..Default::default()
+        };
+        palette.insert_query_text("demo@Atlas");
+        assert!(!palette.masks_input());
+        palette.query.select_all();
+        palette.insert_query_text("kadepair1.example");
+        assert!(palette.masks_input());
+        palette.edit_query(Edit::Delete(Motion::Left));
+        assert!(palette.query.is_empty());
+        palette.insert_query_text("atlas");
+        let (tx, _rx) = async_channel::bounded(1);
+        palette.host_task = HostTask::Connecting {
+            _task: gpui::Task::ready(()),
+            question: Some((Query::default(), tx)),
+        };
+        palette.notice = Some("Password".into());
+        assert!(palette.masks_input());
+        assert!(!palette.insert_query_text("invalid\nanswer"));
+        palette.edit_query(Edit::Delete(Motion::Left));
+        assert_eq!(palette.notice.as_deref(), Some("Password"));
+    }
+}

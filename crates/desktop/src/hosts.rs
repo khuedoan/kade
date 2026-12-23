@@ -1,3 +1,4 @@
+pub(crate) mod preferences;
 use gpui::{App, Entity, EntityId, ScrollHandle, WeakEntity, Window, WindowHandle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

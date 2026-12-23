@@ -587,3 +587,120 @@ pub(crate) fn matching_builtins(query: &str) -> impl Iterator<Item = Builtin> {
         })
     })
 }
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::hosts::preferences::test_host;
+    use crate::session::{test_session, test_tab};
+    #[test]
+    fn lean_picker_traces() {
+        let tab = |id: u8| test_tab(&id.to_string());
+
+        for line in include_str!("../../tests/fixtures/picker.tsv").lines() {
+            let [rows, chosen, position] = line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let chosen = chosen.parse::<u8>().unwrap();
+            let position = (position != "-").then(|| position.parse().unwrap());
+
+            for mode in 0..9 {
+                let command = |id| match mode {
+                    0 => Command::OpenTab(tab(id)),
+                    1 => Command::MovePane {
+                        source: crate::test_pane(42),
+                        target: tab(id),
+                    },
+                    2 => Command::FocusPane(PaneTarget::Attached(crate::test_pane(
+                        usize::from(id) + 1,
+                    ))),
+                    3 => Command::OpenSavedHost(test_host(id, "Same host").key),
+                    4 => Command::RemoveSavedHost(test_host(id, "Same host").key),
+                    5 => Command::BrowseSession(test_session(&id.to_string())),
+                    6 => Command::DeleteSession(test_session(&id.to_string())),
+                    7 => Command::EditSession(test_session(&id.to_string())),
+                    _ => Command::BrowseRemoteSession {
+                        host: Arc::new(test_host(id, "Same host")),
+                        session: test_session("same-id"),
+                    },
+                };
+
+                let palette = Palette {
+                    target: Some(command(chosen)),
+                    selected: usize::from(chosen),
+                    ..Default::default()
+                };
+                let items: Vec<_> = rows
+                    .bytes()
+                    .filter(|b| *b != b'-')
+                    .map(|b| (command(b - b'0'), "Same title", ""))
+                    .collect();
+
+                for count in 0..=items.len() {
+                    assert_eq!(
+                        palette.selected_row(&items[..count]),
+                        position.filter(|row| *row < count),
+                        "{line}, {count} rows, mode {mode}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn undo_keeps_the_path_that_the_field_opened_with() {
+        use crate::query::HistoryStep;
+
+        let mut palette = Palette::new(Page::FilePath(FileEntry::Preview));
+        assert!(palette.insert_query_text("/tmp/a"));
+        for text in ["b", "c"] {
+            assert!(palette.edit_query(Edit::Commit { range: None, text }));
+        }
+        assert!(palette.edit_query(Edit::History(HistoryStep::Undo)));
+        assert_eq!(palette.query.as_str(), "/tmp/a");
+    }
+
+    #[test]
+    fn only_text_changes_restart_a_search() {
+        use crate::query::Motion;
+        let mut picker = Palette::new(Page::Sessions(SessionSearch::default()));
+        assert!(picker.insert_query_text("são"));
+        picker.select(1, Some(Command::BrowseSession(test_session("second"))));
+        assert!(!picker.edit_query(Edit::Delete(Motion::Right)));
+
+        picker.query.select_all();
+        assert!(!picker.insert_query_text("são"));
+        assert!(picker.query.selection().is_empty());
+        assert_eq!(picker.selected, 1);
+        assert!(picker.target.is_some());
+
+        assert!(picker.edit_query(Edit::Delete(Motion::Left)));
+        assert_eq!(picker.selected, 0);
+        assert!(picker.target.is_none());
+        assert_eq!(picker.query.as_str(), "sã");
+    }
+
+    #[test]
+    fn words_can_match_different_fields_in_any_order() {
+        let fields = ["Build machine", "Release candidate"];
+
+        for query in ["", "release", "candidate  build", "machine\trel"] {
+            assert!(matches_query(query, fields), "{query}");
+        }
+
+        assert!(!matches_query("release missing", fields));
+    }
+
+    #[test]
+    fn common_terms_find_actions_without_changing_their_names() {
+        for (query, name) in [
+            ("Quick Look", Builtin::PreviewFile),
+            ("peek", Builtin::TabOverview),
+            ("localhost", Builtin::ForwardTcpPortOrSocket),
+            ("open folder", Builtin::GoToDirectory),
+        ] {
+            assert!(
+                matching_builtins(&query.to_lowercase()).any(|item| item == name),
+                "{query}"
+            );
+        }
+    }
+}
