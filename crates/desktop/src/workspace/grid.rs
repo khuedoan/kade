@@ -219,6 +219,10 @@ impl Cell {
         self.layout.surface.border()
     }
 
+    fn width(&self) -> f32 {
+        layout::logical_pixels(self.layout.rect.width().max(1))
+    }
+
     fn height(&self) -> f32 {
         layout::logical_pixels(self.layout.rect.height().max(1))
     }
