@@ -1,0 +1,397 @@
+use super::{Command, DirectoryAction, HostTask, Invite, PaneTarget, Service, SessionTabs};
+use crate::hosts::HostViewId;
+use crate::onboarding::Guide;
+use crate::query::{Change, Edit, EditKind, Privacy, Query};
+use crate::sidebar::filter::Choice;
+use kade_client::PaneId;
+use kade_client::connection::hosts::{HostKey, SavedHost};
+use kade_client::connection::{Destination, PeerId, RemoteSession};
+use kade_client::update::Pending as PendingUpdate;
+use kade_config::commands::Builtin;
+use kade_paths::directories::Directory;
+use kade_protocol::api::client::prompt::PromptAnswer;
+use kade_protocol::api::session::SessionView;
+use kade_protocol::tunnel::Target as ForwardTarget;
+use kade_protocol::{SessionId, WindowId};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+#[derive(Default)]
+pub(crate) struct CommandSearch {
+    pub hosts: Vec<SavedHost>,
+    pub tab_hosts: Vec<TabHost>,
+    pub panes: Vec<WindowPane>,
+    pub sessions: SessionSearch,
+}
+
+#[derive(Default)]
+pub(crate) struct SessionSearch {
+    pub current_host: String,
+    pub other: Vec<WindowSession>,
+    pub remote: Vec<RemoteSession>,
+}
+
+pub(crate) struct FilePicker {
+    pub search: Option<async_channel::Sender<()>>,
+    pub paths: Vec<Arc<str>>,
+}
+
+impl FilePicker {
+    pub(crate) fn items(&self, query: &str) -> PaletteItems<'_> {
+        self.matching(query)
+            .map(|path| {
+                (
+                    Command::PreviewHostFile(Arc::clone(path)),
+                    path.as_ref(),
+                    "",
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn matching(&self, query: &str) -> impl Iterator<Item = &Arc<str>> {
+        self.paths
+            .iter()
+            .filter(move |path| matches_query(query, [path]))
+    }
+}
+
+pub(crate) enum PromptSource {
+    Action(PendingAction),
+    Script(Box<ScriptPrompt>),
+}
+
+pub(crate) struct PromptState {
+    pub source: PromptSource,
+    pub checked: BTreeSet<usize>,
+}
+
+type Anchor = gpui::Point<gpui::Pixels>;
+
+#[derive(Clone, Copy)]
+pub(crate) struct MenuTab {
+    pub(crate) other_host: Option<HostViewId>,
+    pub(crate) id: WindowId,
+}
+
+impl From<WindowId> for MenuTab {
+    fn from(id: WindowId) -> Self {
+        Self {
+            other_host: None,
+            id,
+        }
+    }
+}
+
+pub(crate) enum FindStatus {
+    Idle,
+    LoadingHistory,
+    Searching,
+    Matches(usize),
+    Failed(String),
+}
+
+pub(crate) struct SidebarEntry {
+    pub choice: Choice<HostViewId>,
+    pub label: String,
+    pub icon: &'static str,
+}
+
+impl SidebarEntry {
+    pub(crate) fn items(entries: &[Self]) -> PaletteItems<'_> {
+        entries
+            .iter()
+            .map(|entry| {
+                (
+                    Command::SidebarOption(entry.choice),
+                    entry.label.as_str(),
+                    "",
+                )
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum NameEntry {
+    Session(Option<SessionId>),
+    Pane(PaneId),
+    Tab(WindowId),
+}
+
+pub(crate) enum Confirmation {
+    Forget(HostKey, String),
+    Revoke(PeerId),
+    Restart(PendingUpdate),
+}
+
+impl Confirmation {
+    pub(crate) fn items(&self) -> PaletteItems<'static> {
+        let (cancel, action) = match self {
+            Self::Forget(key, _) => (
+                (Command::Action(Builtin::RemoteHosts), "Cancel", ""),
+                (Command::RemoveSavedHost(key.clone()), forget_scope(key), ""),
+            ),
+            Self::Revoke(id) => (
+                (Command::Devices, "Cancel", ""),
+                (Command::RevokeDevice(id.clone()), "Revoke access", ""),
+            ),
+            Self::Restart(update) => (
+                (Command::AnswerServerUpdate(None), "Later", "Esc"),
+                (
+                    Command::AnswerServerUpdate(Some(update.clone())),
+                    "Restart",
+                    "",
+                ),
+            ),
+        };
+        vec![cancel, action]
+    }
+}
+
+pub(crate) const fn forget_scope(key: &HostKey) -> &'static str {
+    if key.is_shared() {
+        "Forget on all devices"
+    } else {
+        "Forget on this device"
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ConnectionEntry {
+    Address,
+    Invite,
+    Ssh,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum FileEntry {
+    Preview,
+    Download,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum SessionAction {
+    Rename,
+    Remove,
+}
+#[derive(Clone, Copy)]
+pub(crate) enum HostAction {
+    Open,
+    Forget,
+}
+
+pub(crate) enum SidebarMenu {
+    Tools(PaletteItems<'static>),
+    Session {
+        other_host: Option<HostViewId>,
+        id: SessionId,
+    },
+}
+
+pub(crate) use CommandPalettePage as Page;
+
+pub(crate) enum CommandPalettePage {
+    GettingStarted(Guide),
+    Commands(CommandSearch),
+    ActionPrompt(PromptState),
+
+    Panes {
+        other: Vec<WindowPane>,
+    },
+    Tabs {
+        other: Vec<TabHost>,
+        session: Option<SessionId>,
+    },
+
+    Sessions(SessionSearch),
+    ManageSessions(SessionAction),
+    Entry(NameEntry),
+    TabSession(SessionTabs),
+
+    Activity,
+    MovePane(PaneId),
+
+    Worktrees(Vec<String>),
+    Directory {
+        action: DirectoryAction,
+        listing: Option<Directory>,
+    },
+    RecentHostPaths(PaneId),
+    Services {
+        pane: PaneId,
+        entries: Vec<Service>,
+    },
+
+    TabActions {
+        target: MenuTab,
+        anchor: Anchor,
+    },
+    SidebarActions {
+        anchor: Anchor,
+        menu: SidebarMenu,
+    },
+    SidebarOptions {
+        anchor: Anchor,
+        entries: Arc<[SidebarEntry]>,
+    },
+    PaneActions(Option<Anchor>),
+
+    FindText {
+        pane: PaneId,
+        status: FindStatus,
+    },
+    SidebarFilter,
+
+    PortForwards(Option<ForwardTarget>),
+    SessionForwards(SessionId),
+    FilePath(FileEntry),
+    FileLinks(FilePicker),
+
+    Devices(Vec<PeerId>),
+    Share {
+        invite: Option<Invite>,
+        show_qr: bool,
+    },
+    Answer(Confirmation),
+    Connect(ConnectionEntry),
+    Hosts(HostAction, Vec<SavedHost>),
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self::Commands(CommandSearch::default())
+    }
+}
+
+impl Page {
+    pub(crate) fn placeholder(&self) -> &'static str {
+        match self {
+            Self::ActionPrompt(_) => "Enter a value or filter choices…",
+            Self::GettingStarted(guide) => guide.placeholder(),
+            Self::Commands(_) => "Find commands, tabs, panes, or hosts…",
+
+            Self::Panes { .. } => "Find a pane…",
+            Self::Tabs { .. } | Self::MovePane(_) => "Find a tab…",
+
+            Self::Sessions(_)
+            | Self::ManageSessions(SessionAction::Rename)
+            | Self::TabSession(_) => "Find a session…",
+            Self::ManageSessions(SessionAction::Remove) => "Select an empty session to remove…",
+            Self::Entry(NameEntry::Session(_)) => "Session name…",
+
+            Self::Activity => "Find activity…",
+            Self::Entry(NameEntry::Pane(_)) => "Pane label (leave empty to reset)…",
+
+            Self::Worktrees(_) => "Find a Git worktree…",
+            Self::Directory {
+                action: DirectoryAction::Insert(_),
+                ..
+            } => "Find a file or folder on this host…",
+            Self::Directory { .. } => "Filter folders or enter an absolute path…",
+            Self::RecentHostPaths(_) => "Find a recent path on this host…",
+            Self::Services { .. } => "Find a service by port or process…",
+
+            Self::Entry(NameEntry::Tab(_)) => "Tab name…",
+            Self::TabActions { .. } => "Tab actions",
+            Self::SidebarActions { .. } => "Sidebar actions",
+            Self::SidebarOptions { .. } => "Machines and filters",
+            Self::PaneActions(_) => "Pane actions",
+
+            Self::FindText { .. } => "Find terminal text…",
+            Self::SidebarFilter => "Filter machines and tabs…",
+
+            Self::PortForwards(_) => "Host port or socket name…",
+            Self::SessionForwards(_) => "Filter this session’s forwards…",
+            Self::FilePath(_) => "Absolute host file path…",
+            Self::FileLinks(_) => "Find a visible file…",
+
+            Self::Devices(_) => "Find a device by public key…",
+            Self::Answer(_) | Self::Share { .. } => "",
+            Self::Connect(ConnectionEntry::Address) => "Host public key or private address",
+            Self::Connect(ConnectionEntry::Invite) => "kadepair1.eyJpZCI6…",
+            Self::Connect(ConnectionEntry::Ssh) => "alice@example.com",
+            Self::Hosts(HostAction::Open, _) => "Find a machine…",
+            Self::Hosts(HostAction::Forget, _) => "Select a machine to forget…",
+        }
+    }
+}
+
+pub(crate) struct PendingAction {
+    pub name: String,
+    pub pane: Option<PaneId>,
+    pub args: BTreeMap<String, kade_config::Argument>,
+}
+
+pub(crate) struct ScriptPrompt {
+    pub prompt: kade_config::Prompt,
+    pub after_consent: Option<kade_config::Prompt>,
+    pub reply: async_channel::Sender<PromptAnswer>,
+}
+
+impl Drop for ScriptPrompt {
+    fn drop(&mut self) {
+        self.reply.close();
+    }
+}
+
+/// Each row has an action, a label, and a shortcut or detail.
+pub(crate) type PaletteItems<'label> = Vec<(Command, &'label str, &'label str)>;
+
+#[derive(Default)]
+pub(crate) struct Palette {
+    pub page: Page,
+    pub load: Option<gpui::Task<()>>,
+    pub host_task: HostTask,
+    pub query: Query,
+    pub selected: usize,
+    pub target: Option<Command>,
+    pub scroll: gpui::UniformListScrollHandle,
+    pub notice: Option<String>,
+}
+
+pub(crate) struct TabHost {
+    pub view: HostViewId,
+    pub host: String,
+    pub location: String,
+}
+
+pub(crate) struct WindowSession {
+    pub view: HostViewId,
+    pub session: SessionView,
+    pub host: String,
+}
+
+pub(crate) struct WindowPane {
+    pub target: PaneTarget,
+    pub label: String,
+    pub detail: String,
+}
+
+pub(crate) struct CommandPaletteSelector<'a, T> {
+    pub values: &'a [T],
+    pub name: fn(&T) -> &str,
+    pub subtitle: fn(&T) -> &str,
+}
+
+impl<'a, T> CommandPaletteSelector<'a, T> {
+    pub(crate) fn items(self, query: &str, apply: impl Fn(&T) -> Command) -> PaletteItems<'a> {
+        self.values
+            .iter()
+            .filter_map(|value| {
+                let name = (self.name)(value);
+                let subtitle = (self.subtitle)(value);
+                matches_query(query, [name, subtitle]).then(|| (apply(value), name, subtitle))
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn matches_query<const N: usize>(query: &str, fields: [&str; N]) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+
+    let fields = fields.map(str::to_lowercase);
+    query
+        .split_whitespace()
+        .all(|word| fields.iter().any(|field| field.contains(word)))
+}
