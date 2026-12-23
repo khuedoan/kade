@@ -15,6 +15,8 @@ use crate::connection;
 use crate::connection::Host;
 use crate::layout::Layout;
 use crate::resume::{HostViews, TabMarks, ViewPreferences};
+#[cfg(feature = "scene")]
+use crate::scene::Services;
 use crate::session::Event;
 use crate::settings::Settings;
 use gpui::{Context, Entity};
