@@ -1,5 +1,6 @@
 use crate::hosts::HostViewId;
 mod demand;
+mod directory;
 pub(crate) mod drag;
 pub(crate) mod file_panes;
 pub(crate) mod focus_history;
