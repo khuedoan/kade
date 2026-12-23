@@ -1,6 +1,7 @@
 mod command;
 mod machines;
 mod palette;
+pub(crate) mod shortcuts;
 mod tab;
 pub(crate) use self::command::*;
 pub(crate) use self::machines::{HostTask, Invite};
