@@ -1,5 +1,7 @@
 mod edit;
+mod inspect;
 mod theme;
+pub(crate) use self::inspect::inspect;
 
 use crate::actions::PendingAction;
 use crate::blocks::terminal;
