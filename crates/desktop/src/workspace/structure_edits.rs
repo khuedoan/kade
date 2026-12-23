@@ -7,11 +7,14 @@ use crate::window::Desktop;
 use crate::window::input::InputState;
 use crate::window::overlay::Overlay;
 use crate::workspace::WorkspaceView;
+use gpui::Context;
 use kade_client::PaneId;
+use kade_client::session::demand::{Request, ViewTerminal};
 use kade_client::session::structure::{
     Change, Focus, LaunchTarget, PaneClose, ReadyEdit, Rejection, Resolution, StructureRequest,
     Submission,
 };
+use kade_client::terminal::ScreenStatus as Status;
 use kade_client::terminal::viewer::ViewerPlan;
 use kade_client::workspace::AdmittedLaunch;
 use kade_client::workspace::work::Dispatch;
@@ -128,6 +131,149 @@ impl WorkspaceView {
         Ok((edit.submission, changed && id == self.tabs.current().id))
     }
 
+    fn finish_structure(
+        &mut self,
+        settings: &Settings,
+        input: &mut InputState,
+        overlay: &mut Overlay,
+        resolution: Resolution,
+    ) -> StructureEffects {
+        if let Some((pane, request)) = resolution.rejected_split() {
+            let presentation = self.reject_launch(settings, input, overlay, pane, Some(request));
+            return StructureEffects {
+                presentation,
+                notice: resolution.result.map(|_| None),
+                next: resolution.next,
+            };
+        }
+
+        let rejected_close = resolution.rejected_close();
+        let Resolution {
+            window,
+            reconcile,
+            result,
+            next,
+            ..
+        } = resolution;
+        let current = self.tabs.current().id == window;
+        let notice = match result {
+            Ok(Change::Registered { entry, terminal }) => {
+                self.register_host_tab(&entry, terminal);
+                Ok(None)
+            }
+            Ok(Change::Updated) => Ok(None),
+            Ok(Change::Closed(closed)) => Ok(closed.expires_in),
+            Err(error) => {
+                if current && rejected_close {
+                    self.interrupt_close_input(input);
+                }
+                Err(error)
+            }
+        };
+
+        let changed = reconcile
+            && self.restore_layout(settings, input, overlay, window, LayoutFocus::FollowHost);
+        if changed {
+            self.save();
+        }
+        let selection = if current && reconcile {
+            SelectionEffect::FollowCatalog
+        } else {
+            SelectionEffect::Keep
+        };
+
+        StructureEffects {
+            presentation: Presentation {
+                cancel_drag: current && changed,
+                selection,
+            },
+            notice,
+            next,
+        }
+    }
+
+    fn reject_launch(
+        &mut self,
+        settings: &Settings,
+        input: &mut InputState,
+        overlay: &mut Overlay,
+        id: PaneId,
+        attempt: Option<&StructureRequest>,
+    ) -> Presentation {
+        let window = attempt
+            .map(StructureRequest::tab)
+            .or_else(|| self.tabs.containing(id).map(|index| self.tabs[index].id));
+        let removed = self.retire_failed_viewer(settings, input, overlay, id, attempt);
+        let lost_focus = removed.as_ref().is_some_and(|removed| removed.was_focused);
+        let focus = if lost_focus {
+            LayoutFocus::FollowHost
+        } else {
+            LayoutFocus::Preserve
+        };
+        let changed = self.catalog.connected()
+            && window
+                .is_some_and(|window| self.restore_layout(settings, input, overlay, window, focus));
+        if changed || removed.is_some() {
+            self.save();
+        }
+
+        let selection = match removed.and_then(|removed| removed.selected) {
+            Some(tab) => SelectionEffect::RestoreTab(tab),
+            None if lost_focus => SelectionEffect::RestoreTerminal,
+            None => SelectionEffect::Keep,
+        };
+        Presentation {
+            cancel_drag: lost_focus || changed && window == Some(self.tabs.current().id),
+            selection,
+        }
+    }
+
+    fn retire_failed_viewer(
+        &mut self,
+        settings: &Settings,
+        input: &mut InputState,
+        overlay: &mut Overlay,
+        id: PaneId,
+        attempt: Option<&StructureRequest>,
+    ) -> Option<PrunedTerminal> {
+        let pane = self.panes.get(&id)?;
+        if let Some(plan) = attempt.and_then(|request| {
+            let moved = request.split_pane() == Some(id)
+                && self.catalog.live_epoch() == Some(request.epoch())
+                && self.tabs.containing(id).is_some_and(|index| {
+                    let destination = self.tabs[index].id;
+                    destination != request.tab()
+                        && self
+                            .catalog
+                            .containing(&pane.resource)
+                            .is_some_and(|owner| owner.id == destination)
+                });
+            if moved {
+                return self.catalog.viewer_plan(
+                    ViewTerminal {
+                        name: &pane.resource,
+                        process: pane.process,
+                        status: &Status::Disconnected,
+                    },
+                    Request::Resume,
+                );
+            }
+
+            self.catalog
+                .recover_viewer(request, &pane.resource, pane.process)
+        }) {
+            self.interrupt_pane(input, id, Status::Disconnected);
+            self.start_viewer(settings, id, plan);
+            return None;
+        }
+
+        if pane.process.is_some() && self.catalog.process(&pane.resource) == pane.process {
+            return None;
+        }
+
+        self.remove_terminal(input, overlay, id, TerminalRemoval::LaunchFailed)
+    }
+
     fn restore_layout(
         &mut self,
         settings: &Settings,
@@ -161,6 +307,23 @@ impl WorkspaceView {
 }
 
 impl Desktop {
+    fn apply_structure_presentation(&mut self, change: Presentation, cx: &Context<Self>) {
+        if change.cancel_drag {
+            self.cancel_pane_drag();
+        }
+        match change.selection {
+            SelectionEffect::Keep => {}
+            SelectionEffect::FollowCatalog => {
+                self.follow_selection(self.workspace.current_session(), cx);
+            }
+            SelectionEffect::RestoreTab(tab) => self.show_tab(tab, cx),
+            SelectionEffect::RestoreTerminal => {
+                self.workspace
+                    .send_terminal_focus(&self.settings, &self.machines, cx);
+            }
+        }
+    }
+
     pub(crate) fn start_submission(&self, submission: Submission) {
         if let Submission::Send(ready) = submission {
             self.start_edit(ready);
@@ -177,6 +340,16 @@ impl Desktop {
         if let Dispatch::Worker(work) = dispatch {
             self.workspace.start(work);
         }
+    }
+
+    pub(crate) fn submit_pane_close(
+        &mut self,
+        tab: WindowId,
+        items: Vec<PaneClose>,
+    ) -> Result<(), Rejection> {
+        let submission = self.workspace.catalog.close_panes(tab, items)?;
+        self.start_submission(submission);
+        Ok(())
     }
 
     pub(crate) fn publish_selection(&mut self) {
