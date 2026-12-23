@@ -33,6 +33,10 @@ impl HostViewId {
         Self(cx.entity_id())
     }
 
+    pub(crate) fn of(view: &Entity<Desktop>) -> Self {
+        Self(view.entity_id())
+    }
+
     pub(crate) fn key(self) -> u64 {
         self.0.as_u64()
     }
@@ -75,6 +79,29 @@ pub(crate) struct Hosts {
 struct HostView {
     identity: String,
     desktop: Entity<Desktop>,
+}
+
+impl Hosts {
+    fn active_view(&self) -> Entity<Desktop> {
+        self.view(self.active)
+            .expect("active host belongs to this window")
+    }
+
+    fn index(&self, id: HostViewId) -> Option<usize> {
+        self.views
+            .iter()
+            .position(|view| HostViewId::of(&view.desktop) == id)
+    }
+
+    fn view(&self, id: HostViewId) -> Option<Entity<Desktop>> {
+        Some(self.views[self.index(id)?].desktop.clone())
+    }
+}
+
+impl HostDeck {
+    pub(crate) fn active(&self, cx: &App) -> Entity<Desktop> {
+        self.hosts.read(cx).active_view()
+    }
 }
 
 /// The other machines in the same window.

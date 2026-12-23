@@ -5,6 +5,8 @@
 //! Send keyboard and pointer events through GPUI's `Window` as in the application.
 
 mod host;
+#[cfg(all(target_os = "macos", feature = "frame-trace"))]
+pub mod metal;
 mod paints;
 mod state;
 
