@@ -28,6 +28,7 @@ mod query;
 mod resume;
 mod running_pair;
 mod session;
+mod startup;
 #[cfg(feature = "frame-trace")]
 mod ui_trace;
 mod updates;

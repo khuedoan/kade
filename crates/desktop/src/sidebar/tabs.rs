@@ -1,3 +1,4 @@
+mod cache;
 mod controls;
 mod filter;
 mod host;
@@ -5,4 +6,5 @@ mod minimap;
 mod rows;
 mod sections;
 mod tab;
+mod tooltip;
 use gpui::prelude::*;

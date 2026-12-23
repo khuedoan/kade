@@ -8,6 +8,8 @@ mod shortcuts;
 use super::link::Link;
 use super::local_directory::LocalDirectory;
 use crate::connection::{self, Host};
+use crate::hosts::{HostDeck, WindowSpec};
+use crate::window::Desktop;
 use anyhow::{Context as _, Result, ensure};
 use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Application, AsyncApp, Entity, Task, WindowHandle};
@@ -43,4 +45,9 @@ struct OpenFolder {
 struct Placement {
     version: CatalogVersion,
     id: WindowId,
+}
+
+struct LocalView {
+    window: WindowHandle<HostDeck>,
+    desktop: Entity<Desktop>,
 }

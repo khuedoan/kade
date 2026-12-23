@@ -16,3 +16,19 @@ enum Row<'sidebar> {
     },
     Tab(tab::Item<'sidebar>),
 }
+
+#[derive(PartialEq)]
+struct Group<'sidebar> {
+    host: host::Header,
+    can_drop: bool,
+    add_tab: bool,
+    rows: Vec<Row<'sidebar>>,
+}
+
+#[derive(Default, PartialEq)]
+pub(super) struct Rows<'sidebar> {
+    groups: Vec<Group<'sidebar>>,
+    viewport: (i32, i32),
+    count: usize,
+    pub(super) active: Option<usize>,
+}

@@ -1,4 +1,6 @@
+use super::host::Header;
 use super::minimap::PaneMinimap;
+use super::tooltip::TabTooltip;
 use crate::components::chrome::{ActivityIndicator, Pressable as _, metrics};
 use crate::tabs::drag::{TabDrag, TabTarget};
 use gpui::prelude::*;
