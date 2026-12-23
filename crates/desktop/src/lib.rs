@@ -1,7 +1,9 @@
 //! Kade desktop application and client connections.
 
+mod actions;
 mod blocks;
 mod components;
+mod hosts;
 mod platform;
 mod workspace;
 
@@ -11,6 +13,7 @@ mod cycle;
 mod frame_recorder;
 mod layout;
 mod query;
+mod resume;
 mod running_pair;
 mod session;
 #[cfg(feature = "frame-trace")]
