@@ -1,7 +1,14 @@
+use crate::actions::{
+    Command, NameEntry, Page, Palette, PaletteItems, SessionAction, SessionSearch, WindowSession,
+};
+use crate::hosts::{HostViewId, sessions as remote_sessions};
+use crate::window::Desktop;
 use crate::window::input::{InputState, PendingEvent, PendingInput};
 use crate::workspace::{TabView, WorkspaceView};
+use gpui::{Context, Window};
 use kade_protocol::api::session::SessionView;
 use kade_protocol::{SessionId, WindowId};
+use std::collections::HashSet;
 use std::ops::ControlFlow;
 
 #[derive(Clone, Copy)]
@@ -15,6 +22,65 @@ type SessionReply = async_channel::Sender<Result<SessionView, String>>;
 pub(super) struct OpeningSession {
     input: PendingInput,
     reply: Option<SessionReply>,
+}
+
+impl Desktop {
+    pub(crate) fn open_session_picker(&mut self, notice: Option<String>, cx: &Context<Self>) {
+        let palette = Palette {
+            notice,
+            load: remote_sessions::search(self, cx),
+            target: Some(
+                self.workspace
+                    .scoped_session()
+                    .map_or(Command::ShowAllTabs, |(id, _)| Command::BrowseSession(id)),
+            ),
+            page: Page::Sessions(self.session_search(cx)),
+            ..Default::default()
+        };
+        self.overlay
+            .open_palette(&mut self.workspace, &mut self.input, palette);
+    }
+
+    pub(crate) fn session_search(&self, cx: &Context<Self>) -> SessionSearch {
+        let host = self.workspace.host.identity().to_owned();
+        let mut seen: HashSet<_> = self
+            .workspace
+            .catalog
+            .sessions()
+            .unwrap_or_default()
+            .iter()
+            .map(|session| (host.clone(), session.id))
+            .collect();
+
+        let mut search = SessionSearch {
+            current_host: self.workspace.host_display_name(),
+            ..Default::default()
+        };
+
+        self.for_each_labeled_host(cx, |app, view, host, _| {
+            if view == HostViewId::current(cx) {
+                search.current_host = host;
+                return;
+            }
+
+            let Some(live) = app.workspace.catalog.live_sessions() else {
+                return;
+            };
+
+            let identity = app.workspace.host.identity().to_owned();
+            search.other.extend(
+                live.iter()
+                    .filter(|session| seen.insert((identity.clone(), session.id)))
+                    .map(|session| WindowSession {
+                        view,
+                        session: session.clone(),
+                        host: host.clone(),
+                    }),
+            );
+        });
+
+        search
+    }
 }
 
 impl WorkspaceView {
@@ -76,6 +142,11 @@ impl WorkspaceView {
         }
 
         Some(self.host_tab(self.tabs.active())?.id)
+    }
+
+    pub(crate) fn scoped_session(&self) -> Option<(SessionId, &str)> {
+        let id = self.preferences.session_scope?;
+        Some((id, self.catalog.session_name(id)?))
     }
 
     pub(crate) fn cancel_session_save(&mut self) {

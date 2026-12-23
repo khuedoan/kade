@@ -123,4 +123,40 @@ impl Desktop {
             update_if_alive(&view, cx, |app, cx| update(app, result, cx));
         })
     }
+
+    pub(crate) fn focus_id(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let anchor = self.workspace.file_panes().anchor(id);
+        if !self.workspace.layout().contains(anchor)
+            || !self.raise_floating_pane(self.workspace.tabs().active(), anchor)
+        {
+            return;
+        }
+
+        self.focus_visible_id(id, cx);
+    }
+
+    pub(crate) fn focus_visible_id(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        let anchor = self.workspace.file_panes().anchor(id);
+        let previous = self.workspace.layout().focused();
+        if Some(id) != previous {
+            self.input
+                .leave_pane(&mut self.workspace, &mut self.overlay, previous);
+        }
+
+        self.workspace.focus_view_pane(id);
+        if id == anchor {
+            self.workspace.reattach_closed_pane(&self.settings, anchor);
+        } else {
+            self.panel.focused = false;
+        }
+        self.workspace
+            .send_terminal_focus(&self.settings, &self.machines, cx);
+
+        if Some(anchor) != previous {
+            self.publish_selection();
+            self.workspace.save();
+        }
+
+        cx.notify();
+    }
 }

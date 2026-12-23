@@ -5,6 +5,7 @@ pub(crate) mod pairing;
 pub(crate) mod preferences;
 mod remote;
 pub(crate) mod saved;
+pub(crate) mod sessions;
 mod shared;
 mod windows;
 

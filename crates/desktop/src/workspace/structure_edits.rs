@@ -2,6 +2,7 @@
 
 use super::hosted_tabs::LayoutFocus;
 use super::tab_ownership::{PrunedTerminal, TerminalRemoval};
+use crate::components::feedback::ErrorDisplay;
 use crate::settings::Settings;
 use crate::window::Desktop;
 use crate::window::input::InputState;
@@ -307,6 +308,39 @@ impl WorkspaceView {
 }
 
 impl Desktop {
+    pub(crate) fn layout_edited(&mut self, result: Resolution, cx: &mut Context<Self>) {
+        let effects = self.workspace.finish_structure(
+            &self.settings,
+            &mut self.input,
+            &mut self.overlay,
+            result,
+        );
+        match effects.notice {
+            Ok(expires_in) => Self::schedule_undo_expiry(expires_in, cx),
+            Err(error) => self.show_host_error(format!("{error:#}"), ErrorDisplay::Notice, cx),
+        }
+        self.apply_structure_presentation(effects.presentation, cx);
+        if let Some(next) = effects.next {
+            self.start_edit(next);
+        }
+    }
+
+    pub(crate) fn launch_failed(
+        &mut self,
+        id: PaneId,
+        attempt: Option<&StructureRequest>,
+        cx: &Context<Self>,
+    ) {
+        let presentation = self.workspace.reject_launch(
+            &self.settings,
+            &mut self.input,
+            &mut self.overlay,
+            id,
+            attempt,
+        );
+        self.apply_structure_presentation(presentation, cx);
+    }
+
     fn apply_structure_presentation(&mut self, change: Presentation, cx: &Context<Self>) {
         if change.cancel_drag {
             self.cancel_pane_drag();

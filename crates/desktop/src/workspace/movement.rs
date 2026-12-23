@@ -28,6 +28,43 @@ enum PaneEditor {
 }
 
 impl Desktop {
+    pub(crate) fn place_pane(
+        &mut self,
+        pane: PaneId,
+        target: PaneId,
+        placement: PanePlacement,
+        cx: &mut Context<Self>,
+    ) {
+        match self.workspace.pane_editor(pane, target) {
+            None => return,
+            Some(PaneEditor::File(_)) => {
+                if self.workspace.place_file_pane(pane, target, placement) {
+                    self.focus_id(pane, cx);
+                }
+                return;
+            }
+            Some(PaneEditor::Host(id)) => {
+                let (Some(source), Some(destination), Some(placement)) = (
+                    self.workspace.panes[&pane].process,
+                    self.workspace.panes[&target].process,
+                    self.workspace.layout().placement(pane, target, placement),
+                ) else {
+                    return;
+                };
+                let edit = LayoutEdit::Place {
+                    pane: source,
+                    target: destination,
+                    placement,
+                };
+                if !self.edit_layout(id, edit) {
+                    return;
+                }
+            }
+        }
+        self.focus_id(pane, cx);
+        self.workspace.save();
+    }
+
     pub(crate) fn move_pane(&mut self, change: &PaneMove, cx: &Context<Self>) {
         self.overlay
             .dismiss_palette(&mut self.workspace, &mut self.input);
@@ -42,6 +79,34 @@ impl Desktop {
             }
             Err(error) => self.open_tab_picker(Some(error.to_string()), cx),
         }
+    }
+
+    pub(crate) fn reconcile_tab_moves(&mut self, cx: &Context<Self>) -> bool {
+        let previous_focus = self.workspace.layout().focused();
+        let followed = if let Some(moved) = self.workspace.catalog.take_moved_pane() {
+            self.workspace
+                .follow_tab_scope(&mut self.input, moved.destination.session);
+            self.open_shared_tab(moved.destination, Some(moved.process.block), cx);
+            true
+        } else {
+            false
+        };
+
+        let moved = self.workspace.reconcile_pane_owners(&mut self.input);
+        let (removed, active) = self.workspace.prune_unhosted_empty_tabs();
+        if let Some(active) = active {
+            self.activate_tab(active);
+        }
+
+        if !followed {
+            self.workspace.reconcile_layout_focus(
+                &mut self.input,
+                &mut self.overlay,
+                previous_focus,
+            );
+        }
+
+        followed || removed || moved
     }
 }
 

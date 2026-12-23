@@ -40,6 +40,25 @@ struct Notice {
 }
 
 impl Desktop {
+    pub(crate) fn show_host_error(
+        &mut self,
+        message: String,
+        local: ErrorDisplay,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.machines.is_visible_host(cx) {
+            self.feedback.defer_host_error(message);
+            cx.notify();
+            return;
+        }
+
+        match local {
+            ErrorDisplay::Notice => self.feedback.show(message, cx),
+            ErrorDisplay::TabPicker => self.open_tab_picker(Some(message), cx),
+            ErrorDisplay::SessionPicker => self.open_session_picker(Some(message), cx),
+        }
+    }
+
     pub(crate) fn present_queued_feedback(&mut self, cx: &mut Context<Self>) {
         let message = self
             .feedback
