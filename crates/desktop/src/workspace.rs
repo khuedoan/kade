@@ -8,6 +8,7 @@ mod hosted_tabs;
 pub(crate) mod movement;
 mod quick_terminal;
 mod sessions;
+mod shell;
 pub(crate) mod split_resize;
 mod structure_edits;
 mod tab_edits;
@@ -92,8 +93,173 @@ pub(crate) struct WorkspaceView {
 }
 
 impl WorkspaceView {
+    pub(crate) fn new(
+        (host, host_name): (Host, Option<String>),
+        view: View,
+        feed: Option<Entity<Feed>>,
+        cx: &Context<Desktop>,
+        events: async_channel::Sender<Event>,
+    ) -> Self {
+        let view_id = HostViewId::current(cx);
+        let shared = feed
+            .as_ref()
+            .map_or_else(Rc::default, |feed| Rc::clone(&feed.read(cx).views));
+        Self {
+            view_id,
+            host,
+            host_name,
+            catalog: Workspace::default(),
+            tabs: Tabs::new(),
+            tab_edits: TabEdits::default(),
+            panes: BTreeMap::new(),
+            file_panes: FilePanes::default(),
+            undo: None,
+            opening_session: None,
+            pane_ids: kade_client::PaneIds::new(),
+            preferences: ViewPreferences::default(),
+            host_activity: Arc::default(),
+            feed,
+            shared,
+            reported_focus: None,
+            focus_on_input: None,
+            events,
+            view,
+            quick_terminal: None,
+        }
+    }
+
+    pub(crate) const fn view(&self) -> &View {
+        &self.view
+    }
+
+    pub(crate) fn saves_checkpoints(&self) -> bool {
+        self.shared.writer.is_some()
+    }
+
+    pub(crate) fn is_selected_view(&self) -> bool {
+        self.shared.selected.get() == Some(self.view_id)
+    }
+
+    pub(crate) fn select_view(&self) {
+        let selected = Some(self.view_id);
+        if self.shared.selected.replace(selected) != selected {
+            self.save();
+        }
+    }
+
+    pub(crate) fn release_view(&self, next: HostViewId) {
+        if self.is_selected_view() {
+            self.shared.selected.set(Some(next));
+        }
+    }
+
+    pub(crate) fn marks(&self, id: WindowId) -> TabMarks {
+        self.shared.marks.get(id)
+    }
+
+    pub(crate) fn block_muted(&self, block: BlockId) -> bool {
+        self.catalog
+            .owner(block)
+            .is_some_and(|tab| self.marks(tab.id).muted)
+    }
+
+    pub(crate) fn host_display_name(&self) -> String {
+        self.host_name
+            .clone()
+            .unwrap_or_else(|| connection::label(&self.host))
+    }
+
+    pub(crate) fn block(&self, id: PaneId) -> Block<'_> {
+        self.panes.get(&id).map_or_else(
+            || {
+                Block::File(
+                    self.file_panes
+                        .get(id)
+                        .expect("layout refers to an open block"),
+                )
+            },
+            |pane| Block::Terminal(pane, self.pane_label(pane)),
+        )
+    }
+
+    pub(crate) const fn panes(&self) -> &BTreeMap<PaneId, Pane> {
+        &self.panes
+    }
+
+    pub(crate) fn screen(&self, id: PaneId) -> Option<&Emulator> {
+        self.panes.get(&id)?.screen()
+    }
+
+    pub(crate) fn screen_mut(&mut self, id: PaneId) -> Option<&mut Emulator> {
+        self.panes.get_mut(&id)?.screen_mut()
+    }
+
+    pub(crate) fn pane_automatic_label<'a>(&'a self, pane: &'a Pane) -> Option<&'a str> {
+        pane.process
+            .and_then(|process| self.catalog.visible_label(process))
+            .or_else(|| pane.automatic_label())
+    }
+
+    pub(crate) fn pane_label<'a>(&'a self, pane: &'a Pane) -> &'a str {
+        self.pane_automatic_label(pane).unwrap_or(&pane.title)
+    }
+
+    pub(crate) fn pane_icon(&self, pane: &Pane) -> &'static str {
+        let program = pane.process.and_then(|process| {
+            self.host_activity
+                .presentation(&pane.resource, process)
+                .program
+        });
+        chrome::program_icon(program, self.pane_label(pane))
+    }
+
+    /// A hidden pane has no screen, so its program title comes from the host.
+    pub(crate) fn block_label(&self, id: PaneId) -> &str {
+        let block = self.block(id);
+        if let Block::Terminal(pane, _) = block
+            && self.pane_automatic_label(pane).is_none()
+            && let Some(process) = pane.process
+            && let Some(title) = self
+                .host_activity
+                .presentation(&pane.resource, process)
+                .title
+        {
+            return title;
+        }
+        block.label()
+    }
+
     pub(crate) const fn catalog(&self) -> &Workspace {
         &self.catalog
+    }
+
+    pub(crate) const fn tabs(&self) -> &Tabs {
+        &self.tabs
+    }
+
+    pub(crate) fn layout(&self) -> &Layout {
+        &self.tabs.current().layout
+    }
+
+    pub(crate) fn focused_pane(&self) -> Option<PaneId> {
+        let Some(Target::Terminal(id)) = self.pane_target() else {
+            return None;
+        };
+        (self.active_tab_in_scope() && self.panes.contains_key(&id)).then_some(id)
+    }
+
+    fn layout_mut(&mut self) -> &mut Layout {
+        let active = self.tabs.active();
+        &mut self.tabs[active].layout
+    }
+
+    pub(crate) fn toggle_zoom(&mut self) {
+        self.layout_mut().toggle_zoom();
+    }
+
+    pub(crate) fn prefer_split(&mut self, axis: SplitAxis) {
+        self.layout_mut().prefer_split(axis);
+        self.save();
     }
 }
 

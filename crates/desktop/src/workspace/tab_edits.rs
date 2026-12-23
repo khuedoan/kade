@@ -1,3 +1,4 @@
+use super::WorkspaceView;
 use kade_client::Endpoint;
 use kade_client::host::{Event as HostEvent, Host, HostSnapshot};
 use kade_client::session::SessionSnapshot;
@@ -180,5 +181,11 @@ impl TabEdits {
             move_windows(&mut projected, &selected, before).expect("admitted tab move");
         }
         hosted.chain(projected)
+    }
+}
+
+impl WorkspaceView {
+    pub(crate) fn displayed_tabs(&self) -> impl Iterator<Item = &WindowView> + Clone {
+        self.tab_edits.order(self.catalog.tabs())
     }
 }

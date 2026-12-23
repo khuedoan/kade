@@ -29,6 +29,10 @@ use kade_protocol::SessionId;
 pub(crate) struct HostViewId(EntityId);
 
 impl HostViewId {
+    pub(crate) fn current(cx: &Context<Desktop>) -> Self {
+        Self(cx.entity_id())
+    }
+
     pub(crate) fn key(self) -> u64 {
         self.0.as_u64()
     }

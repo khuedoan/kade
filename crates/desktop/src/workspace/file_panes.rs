@@ -2,6 +2,7 @@
 
 use crate::blocks::preview::FileView;
 use crate::layout::{Divider, Layout};
+use crate::workspace::WorkspaceView;
 use kade_client::PaneId;
 use kade_preview::navigation::{Selection, Step};
 use std::collections::BTreeMap;
@@ -34,5 +35,29 @@ impl FilePane {
     pub(crate) fn label(&self) -> &str {
         let path = self.selected().path();
         path.rsplit('/').next().unwrap_or(path)
+    }
+}
+
+impl FilePanes {
+    pub(crate) fn get(&self, id: PaneId) -> Option<&FilePane> {
+        self.branches
+            .values()
+            .find_map(|branch| branch.files.get(&id))
+    }
+
+    fn focused(&self, anchor: PaneId) -> Target {
+        self.branches
+            .get(&anchor)
+            .and_then(|branch| branch.layout.focused())
+            .filter(|&id| id != anchor)
+            .map_or(Target::Terminal(anchor), Target::File)
+    }
+}
+
+impl WorkspaceView {
+    pub(crate) fn pane_target(&self) -> Option<Target> {
+        self.layout()
+            .focused()
+            .map(|anchor| self.file_panes.focused(anchor))
     }
 }
