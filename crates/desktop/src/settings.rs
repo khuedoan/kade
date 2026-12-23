@@ -1,6 +1,7 @@
 mod edit;
 mod inspect;
 mod theme;
+mod watch;
 pub(crate) use self::inspect::inspect;
 
 use crate::actions::PendingAction;
@@ -116,6 +117,7 @@ impl Prepared {
 
 #[derive(Default)]
 struct Loaded {
+    watch: Option<watch::Watch>,
     valid: Prepared,
     error: Option<String>,
 }
@@ -187,6 +189,12 @@ pub(crate) fn open_config(cx: &App) -> Result<()> {
     }
 
     Ok(())
+}
+
+pub(crate) fn reload(cx: &App) {
+    if let Some(watch) = &cx.global::<Loaded>().watch {
+        watch.reload();
+    }
 }
 
 fn read_settings() -> Result<Input, String> {
