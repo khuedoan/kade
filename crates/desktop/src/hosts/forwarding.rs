@@ -1,3 +1,4 @@
+use crate::actions;
 use crate::actions::{Command, ForwardAction, Page, Palette, PaletteItems, Service};
 use crate::components::feedback::Feedback;
 use crate::window::input::InputState;
@@ -208,5 +209,180 @@ impl WorkspaceView {
             cx.notify();
             Ok(forward.tunnel.address().port())
         })
+    }
+
+    pub(crate) fn list_forwards<'a>(
+        &'a self,
+        session: Option<SessionId>,
+        query: &str,
+        cx: &'a App,
+    ) -> PaletteItems<'a> {
+        let Some(feed) = self.feed() else {
+            return Vec::new();
+        };
+        feed.read(cx)
+            .forwards
+            .iter()
+            .filter(|(_, item)| {
+                session.is_none_or(|id| item.session == Some(id))
+                    && actions::matches_query(query, [&item.title, item.state()])
+            })
+            .map(|(target, item)| {
+                (
+                    Command::ForwardPort(ForwardAction::Inspect(target.clone())),
+                    item.title.as_str(),
+                    item.state(),
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn forward_items<'a>(
+        &'a self,
+        target: Option<&Target>,
+        query: &str,
+        cx: &'a App,
+    ) -> PaletteItems<'a> {
+        let Some(feed) = self.feed() else {
+            return Vec::new();
+        };
+        let forwards = &feed.read(cx).forwards;
+        if let Some(target) = target.filter(|target| forwards.contains_key(*target)) {
+            return vec![
+                (
+                    Command::ForwardPort(ForwardAction::Copy(target.clone())),
+                    "Copy local address",
+                    forwards[target].address.as_str(),
+                ),
+                (
+                    Command::ForwardPort(ForwardAction::Stop(target.clone())),
+                    "Stop forwarding",
+                    "",
+                ),
+            ];
+        }
+
+        let mut items = self.list_forwards(None, &query.to_lowercase(), cx);
+        if let Ok(target) = query.parse::<Target>() {
+            if let Some(forward) = forwards.get(&target) {
+                return vec![(
+                    Command::ForwardPort(ForwardAction::Inspect(target)),
+                    forward.title.as_str(),
+                    forward.state(),
+                )];
+            }
+
+            let label = match target {
+                Target::Tcp(_) => "Forward host port",
+                Target::Socket(_) => "Forward host socket",
+            };
+            items.insert(
+                0,
+                (
+                    Command::ForwardPort(ForwardAction::Start(target)),
+                    label,
+                    "Enter",
+                ),
+            );
+        }
+
+        if !query.is_empty() {
+            return items;
+        }
+
+        if let Some(id) = self.current_session()
+            && let Some(name) = self.catalog().session_name(id)
+            && forwards.values().any(|item| item.session == Some(id))
+        {
+            items.push((
+                Command::ForwardPort(ForwardAction::Session(id)),
+                "Show session forwards",
+                name,
+            ));
+        }
+
+        if forwards.values().any(|item| item.abandoned(self.catalog())) {
+            items.push((
+                Command::ForwardPort(ForwardAction::StopAbandoned),
+                "Remove abandoned forwards",
+                "",
+            ));
+        }
+
+        items
+    }
+}
+
+impl Overlay {
+    pub(crate) fn forward_action(
+        &mut self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        action: ForwardAction,
+        cx: &mut Context<Desktop>,
+    ) {
+        let (Some(client), Some(feed)) = (workspace.host().remote_client(), workspace.feed())
+        else {
+            return;
+        };
+
+        let mut palette = Palette {
+            page: Page::PortForwards(None),
+            ..Palette::default()
+        };
+
+        match action {
+            ForwardAction::Open => (),
+            ForwardAction::Session(id) => palette.page = Page::SessionForwards(id),
+            ForwardAction::StopAbandoned => {
+                feed.update(cx, |host, cx| {
+                    host.forwards
+                        .retain(|_, item| !item.abandoned(workspace.catalog()));
+                    cx.notify();
+                });
+            }
+            ForwardAction::Start(target)
+                if feed
+                    .read(cx)
+                    .forwards
+                    .get(&target)
+                    .is_some_and(|forward| forward.tunnel.listening()) =>
+            {
+                palette.page = Page::PortForwards(Some(target));
+            }
+            ForwardAction::Start(target) => match client.forward(&target, 0) {
+                Ok(tunnel) => {
+                    let title = match &target {
+                        Target::Tcp(port) => format!("Host port {port}"),
+                        Target::Socket(name) => format!("Host socket {name}"),
+                    };
+
+                    let forward = workspace.new_forward(tunnel, &title);
+                    feed.update(cx, |host, cx| {
+                        host.forwards.insert(target.clone(), forward);
+                        cx.notify();
+                    });
+                    palette.page = Page::PortForwards(Some(target));
+                }
+                Err(error) => palette.notice = Some(format!("Cannot open a local port. {error}")),
+            },
+            ForwardAction::Inspect(target) => {
+                palette.page = Page::PortForwards(Some(target));
+            }
+            ForwardAction::Copy(target) => {
+                if let Some(forward) = feed.read(cx).forwards.get(&target) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(forward.address.clone()));
+                }
+                return;
+            }
+            ForwardAction::Stop(target) => {
+                feed.update(cx, |host, cx| {
+                    host.forwards.remove(&target);
+                    cx.notify();
+                });
+            }
+        }
+
+        self.open_palette(workspace, input, palette);
     }
 }
