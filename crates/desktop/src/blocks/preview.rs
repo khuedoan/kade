@@ -6,6 +6,7 @@ mod drag;
 #[cfg(target_os = "macos")]
 mod finder;
 mod pdf;
+mod picker;
 mod targets;
 mod upload;
 mod view;
