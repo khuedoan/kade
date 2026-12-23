@@ -4,6 +4,7 @@ mod actions;
 mod activity;
 mod blocks;
 mod components;
+mod diagnostics;
 mod hosts;
 mod platform;
 mod settings;
