@@ -39,6 +39,10 @@ pub(crate) struct Feed {
 impl EventEmitter<Change> for Feed {}
 
 impl Feed {
+    pub(crate) fn server<'a>(&self, cx: &'a App) -> Option<&'a ServerEngine> {
+        cx.global::<HostClients>().hub.server(self.host.identity())
+    }
+
     pub(crate) fn replacement_for(&self, previous: &Host) -> Option<Host> {
         (previous.access_denied()
             && !self.host.access_denied()
