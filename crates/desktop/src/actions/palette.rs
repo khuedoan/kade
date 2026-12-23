@@ -395,3 +395,195 @@ pub(crate) fn matches_query<const N: usize>(query: &str, fields: [&str; N]) -> b
         .split_whitespace()
         .all(|word| fields.iter().any(|field| field.contains(word)))
 }
+
+impl Palette {
+    pub(crate) fn new(mode: Page) -> Self {
+        Self {
+            page: mode,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) const fn pane_menu(&self) -> bool {
+        matches!(self.page, Page::PaneActions(Some(_)))
+    }
+
+    pub(crate) const fn has_query(&self) -> bool {
+        !matches!(self.page, Page::Answer(_) | Page::Share { .. })
+    }
+
+    pub(crate) const fn anchor(&self) -> Option<Anchor> {
+        match &self.page {
+            Page::TabActions { anchor, .. }
+            | Page::SidebarOptions { anchor, .. }
+            | Page::SidebarActions { anchor, .. } => Some(*anchor),
+            Page::PaneActions(anchor) if !self.query.is_composing() => *anchor,
+            _ => None,
+        }
+    }
+
+    /// A closed target has no replacement, even if its old row is still present.
+    pub(crate) fn selected_row(&self, items: &[(Command, &str, &str)]) -> Option<usize> {
+        match &self.target {
+            Some(target) => items.iter().position(|(cmd, ..)| cmd == target),
+            None => Some(self.selected.min(items.len().checked_sub(1)?)),
+        }
+    }
+
+    pub(crate) fn select(&mut self, index: usize, target: Option<Command>) {
+        if matches!(self.page, Page::Activity) && self.target != target {
+            self.notice = None;
+        }
+
+        self.selected = index;
+        self.target = target;
+        self.scroll_to_selection();
+    }
+
+    pub(super) fn scroll_to_selection(&self) {
+        self.scroll
+            .scroll_to_item(self.selected, gpui::ScrollStrategy::Nearest);
+    }
+
+    pub(crate) fn script_prompt(&self) -> Option<&ScriptPrompt> {
+        match &self.page {
+            Page::ActionPrompt(PromptState {
+                source: PromptSource::Script(script),
+                ..
+            }) => Some(script),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn pending_action(&self) -> Option<&PendingAction> {
+        match &self.page {
+            Page::ActionPrompt(PromptState {
+                source: PromptSource::Action(action),
+                ..
+            }) => Some(action),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn insert_query_text(&mut self, text: &str) -> bool {
+        let changed = self.edit_query(Edit::Commit { range: None, text });
+        if changed {
+            self.query.end_typing();
+        }
+        changed
+    }
+
+    pub(crate) const fn privacy(&self) -> Privacy {
+        if self.connection_input() || self.answering() {
+            Privacy::Private
+        } else {
+            Privacy::Normal
+        }
+    }
+
+    pub(crate) fn edit_query(&mut self, edit: Edit<'_>) -> bool {
+        use kade_protocol::api::client::prompt;
+        use kade_protocol::api::client::prompt::MAX_INPUT_BYTES;
+
+        if matches!(edit, Edit::Delete(_)) && !self.answering() && self.masks_input() {
+            self.query.select_all();
+        }
+        let (mut range, text, kind) = match self.query.edit(edit) {
+            None => return false,
+            Some(Change::Restored) => {
+                self.query_changed();
+                return true;
+            }
+            Some(Change::Replace { range, text, kind }) => (range, text, kind),
+        };
+
+        let line;
+        let text = if kind == EditKind::Paste && !self.answering() {
+            if self.connection_input() {
+                text.trim()
+            } else {
+                line = text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>();
+                if line.is_empty() {
+                    return false;
+                }
+                &line
+            }
+        } else {
+            text.as_ref()
+        };
+
+        let new_len = self.query.as_str().len() - range.len() + text.len();
+        if self.script_prompt().is_some()
+            && (!prompt::valid_input(text) || new_len > MAX_INPUT_BYTES)
+        {
+            self.notice = Some(format!(
+                "Use a single line of at most {MAX_INPUT_BYTES} bytes."
+            ));
+            return false;
+        }
+
+        if self.answering() {
+            return !text.chars().any(char::is_control)
+                && new_len < 8192
+                && self.query.replace(range, text, kind, Privacy::Private);
+        }
+        if self.connection_input()
+            && (!text.is_ascii()
+                || text.bytes().any(|byte| byte.is_ascii_control())
+                || new_len > Destination::MAX_BYTES)
+        {
+            let changed = !self.query.is_empty();
+            self.query = Query::default();
+            self.query_changed();
+            self.notice = Some("Use a single line of text.".into());
+            return changed;
+        }
+
+        if text.chars().any(char::is_control) {
+            return false;
+        }
+        let secret = self.masks_input();
+        if secret && text.is_empty() {
+            range = 0..self.query.as_str().len();
+        }
+        let editing_secret = secret && range.len() != self.query.as_str().len();
+        let changed = self.query.replace(range, text, kind, self.privacy());
+        if editing_secret && !self.masks_input() {
+            self.query = Query::default();
+        }
+        if changed {
+            self.query_changed();
+        }
+        changed
+    }
+
+    fn query_changed(&mut self) {
+        match &mut self.page {
+            Page::PaneActions(anchor) => *anchor = None,
+            Page::ActionPrompt(_) | Page::Connect(_) => self.notice = None,
+            _ => {}
+        }
+
+        self.select(0, None);
+    }
+}
+
+pub(crate) fn matching_builtins(query: &str) -> impl Iterator<Item = Builtin> {
+    Builtin::ALL.iter().copied().filter(move |&action| {
+        if action == Builtin::OpenCommandPalette {
+            return false;
+        }
+
+        let name = action.label().to_lowercase();
+        query.split_whitespace().all(|word| {
+            name.contains(word)
+                || (word.len() >= 2 && action.keywords().iter().any(|term| term.contains(word)))
+        })
+    })
+}

@@ -41,6 +41,18 @@ impl Invite {
     }
 }
 
+impl Page {
+    pub(crate) fn active_invite(&self) -> Option<&Invite> {
+        match self {
+            Self::Share {
+                invite: Some(invite),
+                ..
+            } if Instant::now() < invite.expires => Some(invite),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) enum HostTask {
     #[default]
@@ -53,4 +65,112 @@ pub(crate) enum HostTask {
         _task: gpui::Task<()>,
         question: Option<(Query, async_channel::Sender<String>)>,
     },
+}
+
+impl Palette {
+    pub(crate) const fn connection_input(&self) -> bool {
+        matches!(self.page, Page::Connect(_))
+    }
+
+    pub(crate) const fn machine_form(&self) -> bool {
+        self.connection_input() || self.sharing()
+    }
+
+    pub(crate) const fn sharing(&self) -> bool {
+        matches!(self.page, Page::Share { .. })
+    }
+
+    pub(crate) const fn creating_invite(&self) -> bool {
+        matches!(self.page, Page::Share { invite: None, .. }) && self.load.is_some()
+    }
+
+    pub(crate) const fn scanning(&self) -> bool {
+        matches!(self.host_task, HostTask::Scanning { .. })
+    }
+
+    pub(crate) const fn connecting(&self) -> bool {
+        matches!(self.host_task, HostTask::Connecting { question: None, .. })
+    }
+
+    pub(crate) const fn answering(&self) -> bool {
+        matches!(
+            self.host_task,
+            HostTask::Connecting {
+                question: Some(_),
+                ..
+            }
+        )
+    }
+
+    pub(crate) const fn can_switch(&self) -> bool {
+        !matches!(self.host_task, HostTask::Connecting { .. })
+    }
+
+    pub(crate) const fn busy(&self) -> bool {
+        !matches!(self.host_task, HostTask::Idle)
+    }
+
+    pub(crate) fn connect_request(&self) -> Option<ConnectHost> {
+        if self.busy() {
+            return None;
+        }
+        self.destination()
+    }
+
+    pub(crate) fn destination(&self) -> Option<ConnectHost> {
+        let text = self.query.as_str().trim();
+        match self.page {
+            Page::Connect(ConnectionEntry::Invite | ConnectionEntry::Address) => {
+                text.parse().ok().map(ConnectHost::Address)
+            }
+            Page::Connect(ConnectionEntry::Ssh) if ssh::destination(text).is_ok() => {
+                Some(ConnectHost::Ssh {
+                    input: text.to_owned(),
+                    label: None,
+                    diagnostics: ssh::Diagnostics::Inherit,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn connection_error(&self) -> Option<&'static str> {
+        if self.query.is_empty() || self.destination().is_some() {
+            return None;
+        }
+        match self.page {
+            Page::Connect(ConnectionEntry::Address) => {
+                Some("Check the host public key or private address.")
+            }
+            Page::Connect(ConnectionEntry::Invite) => {
+                Some("Check the host public key or pairing invitation.")
+            }
+            Page::Connect(ConnectionEntry::Ssh) => Some("Check the SSH destination."),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn masks_input(&self) -> bool {
+        self.answering()
+            || (self.connection_input()
+                && (Destination::sensitive(self.query.as_str())
+                    || Destination::sensitive(self.query.display())))
+    }
+
+    pub(crate) const fn scan_frame(&self) -> Option<&Arc<gpui::RenderImage>> {
+        match &self.host_task {
+            HostTask::Scanning { frame, .. } => frame.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn answer_ssh(&mut self) {
+        if let HostTask::Connecting { question, .. } = &mut self.host_task
+            && let Some((destination, response)) = question.take()
+        {
+            let reply = mem::replace(&mut self.query, destination);
+            drop(response.try_send(reply.as_str().to_owned()));
+            self.notice = None;
+        }
+    }
 }
