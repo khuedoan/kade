@@ -47,4 +47,9 @@ impl WorkspaceView {
     pub(crate) fn tab_session(&self, tab: &TabView) -> Option<SessionId> {
         self.catalog.window_session(tab.id, tab.session)
     }
+
+    pub(crate) fn cancel_session_save(&mut self) {
+        self.catalog.cancel_session_save();
+        self.opening_session = None;
+    }
 }

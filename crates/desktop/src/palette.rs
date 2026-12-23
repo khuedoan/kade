@@ -32,10 +32,39 @@ enum LabelMatch {
 }
 
 impl Overlay {
+    pub(crate) fn open_find(
+        &mut self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        pane: PaneId,
+    ) {
+        self.open_palette(
+            workspace,
+            input,
+            Palette::new(Page::FindText {
+                pane,
+                status: FindStatus::Idle,
+            }),
+        );
+    }
+
     pub(crate) fn find_palette(&self) -> Option<&Palette> {
         self.palette
             .as_ref()
             .filter(|palette| matches!(palette.page, Page::FindText { .. }))
+    }
+
+    pub(crate) fn open_palette(
+        &mut self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        next: Palette,
+    ) {
+        input.cancel_startup_input();
+        workspace.cancel_session_save();
+        input.keyboard.closing = None;
+        self.dismiss_palette(workspace, input);
+        self.palette = Some(next);
     }
 
     pub(crate) const fn accept_palette(&mut self) -> Option<Palette> {
