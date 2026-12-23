@@ -1,1 +1,19 @@
+pub(crate) mod close;
+pub(crate) mod drag;
+mod labels;
+pub(crate) mod list;
 pub(crate) mod overview;
+
+use crate::actions::{MenuTab, Page, Palette, TabMark};
+use crate::hosts::WindowSpec;
+use crate::workspace::{TabView, WorkspaceView};
+use gpui::{Context, Pixels, Point};
+use kade_client::PaneId;
+use kade_protocol::api::window::WindowView;
+use kade_protocol::{SessionId, WindowId};
+
+#[derive(Clone, Copy)]
+pub(crate) enum TabSelection {
+    Attached(usize),
+    Hosted(WindowId),
+}
