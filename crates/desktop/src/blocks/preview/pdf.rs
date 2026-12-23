@@ -211,3 +211,79 @@ fn run_pdf(input: &Path, page: Option<u32>, limit: u64) -> Result<Vec<u8>> {
 
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PageChange, Pdf};
+    use kade_preview::navigation::Step;
+    use std::sync::Arc;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_a_bundled_desktop_uses_the_adjacent_pdf_helper() {
+        use std::path::{Path, PathBuf};
+
+        assert_eq!(
+            super::bundled_helper(Path::new("/My Apps/Atlas.app/Contents/MacOS/Kade")),
+            Some(PathBuf::from("/My Apps/Atlas.app/Contents/Helpers/KadePDF"))
+        );
+
+        for path in [
+            "/target/release/kade-desktop",
+            "/Applications/Kade.app/Contents/MacOS/other",
+            "/tmp/Contents/MacOS/Kade",
+            "Atlas.app/Contents/MacOS/Kade",
+        ] {
+            assert!(super::bundled_helper(Path::new(path)).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn page_controls_stop_at_both_ends_and_skip_the_current_page() -> anyhow::Result<()> {
+        let mut pdf = Pdf {
+            path: Arc::new(tempfile::NamedTempFile::new()?.into_temp_path()),
+            page: 1,
+            count: 3,
+        };
+
+        for (change, target) in [
+            (PageChange::By(Step::Previous), None),
+            (PageChange::First, None),
+            (PageChange::By(Step::Next), Some(2)),
+            (PageChange::Last, Some(3)),
+            (PageChange::By(Step::Next), None),
+            (PageChange::Last, None),
+            (PageChange::By(Step::Previous), Some(2)),
+            (PageChange::First, Some(1)),
+        ] {
+            let before = pdf.page();
+            assert_eq!(pdf.destination(change), target, "{change:?} at {before}");
+            assert_eq!(pdf.turn(change), target.is_some(), "{change:?} at {before}");
+            assert_eq!(
+                pdf.page(),
+                target.unwrap_or(before),
+                "{change:?} at {before}"
+            );
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_page_count_after_untrusted_metadata() {
+        assert_eq!(
+            super::page_count(b"Title: x\nPages: 300\nPages:  2\r\nSize: 3").unwrap(),
+            2
+        );
+
+        for invalid in [
+            "",
+            "Pages: 0",
+            "Pages: -1",
+            "Pages: 2147483648",
+            "Pages: unknown",
+        ] {
+            assert!(super::page_count(invalid.as_bytes()).is_err(), "{invalid}");
+        }
+    }
+}
