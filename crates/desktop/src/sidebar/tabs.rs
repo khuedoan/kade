@@ -5,6 +5,7 @@ mod host;
 mod minimap;
 mod rows;
 mod sections;
+mod session;
 mod tab;
 mod tooltip;
 use gpui::prelude::*;
