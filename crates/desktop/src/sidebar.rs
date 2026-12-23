@@ -4,6 +4,7 @@
 pub(crate) mod activity;
 pub(crate) mod filter;
 pub(crate) mod menu;
+pub(crate) mod panes;
 pub(crate) mod resize;
 mod tabs;
 

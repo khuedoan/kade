@@ -3,6 +3,7 @@ use crate::components::chrome::metrics;
 use crate::hosts::HostViewId;
 use crate::theme::Ui;
 use crate::window::{Desktop, update_if_alive};
+use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
 use gpui::{
     Anchor, Bounds, ClickEvent, Div, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point,
@@ -330,5 +331,105 @@ impl TabTarget {
             }
             cx.notify();
         }))
+    }
+}
+
+impl Desktop {
+    pub(crate) fn session_drop_target(
+        &self,
+        header: Stateful<Div>,
+        owner: &WeakEntity<Self>,
+        session: Option<SessionId>,
+    ) -> Stateful<Div> {
+        let view = owner.clone();
+        let destination = owner.clone();
+        let ui = self.settings.ui();
+
+        header
+            .can_drop(move |value, _, cx| {
+                value.downcast_ref::<TabTarget>().is_some_and(|tab| {
+                    tab.host == view
+                        && view.upgrade().is_some_and(|app| {
+                            app.read(cx)
+                                .workspace
+                                .session_drop(tab.id, session)
+                                .is_some()
+                        })
+                })
+            })
+            .drag_over::<TabTarget>(move |style, _, _, _| {
+                style.bg(rgb(ui.selection)).rounded_full()
+            })
+            .on_drop(move |tab: &TabTarget, _, cx| {
+                if tab.host == destination {
+                    update_if_alive(&destination, cx, |app, cx| {
+                        if let Some(tabs) = app.workspace.session_drop(tab.id, session) {
+                            app.workspace
+                                .assign_session(&mut app.feedback, tabs, session);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+    }
+
+    pub(crate) fn open_pane_drop_picker(
+        &mut self,
+        event: &DragMoveEvent<DraggedPane>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.overlay.palette.is_none()
+            && self.workspace.has_tab_drop_targets()
+            && event.bounds.contains(&event.event.position)
+            && event.drag(cx).host == HostViewId::current(cx)
+        {
+            self.open_tab_picker(None, cx);
+            cx.notify();
+        }
+    }
+}
+
+impl WorkspaceView {
+    pub(crate) fn draggable_pane(
+        &self,
+        ui: Ui,
+        row: Stateful<Div>,
+        id: PaneId,
+        name: SharedString,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        let source = cx.weak_entity();
+        row.on_drag(
+            DraggedPane {
+                ui,
+                id,
+                name,
+                host: HostViewId::current(cx),
+                tab: self.tabs().current().id,
+                destination: Rc::default(),
+            },
+            move |pane, offset, w, cx| {
+                update_if_alive(&source, cx, |app, _| app.input.pointer.pending_link = None);
+                cx.new(|_| PanePreview {
+                    pane: pane.clone(),
+                    window: w.window_handle().window_id(),
+                    source: source.clone(),
+                    offset,
+                })
+            },
+        )
+    }
+
+    fn session_drop(&self, tab: WindowId, destination: Option<SessionId>) -> Option<Vec<WindowId>> {
+        if destination.is_some_and(|id| self.catalog().session_name(id).is_none()) {
+            return None;
+        }
+
+        if self.catalog().live_window(tab)?.session == destination {
+            return None;
+        }
+
+        self.session_selection(&SessionTabs::Marked(vec![tab]))
     }
 }
