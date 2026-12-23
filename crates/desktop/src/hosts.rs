@@ -5,6 +5,7 @@ pub(crate) mod pairing;
 pub(crate) mod preferences;
 mod remote;
 pub(crate) mod saved;
+mod shared;
 mod windows;
 
 pub(crate) use self::deck::RemoteView;

@@ -1,3 +1,4 @@
+mod devices;
 mod scanner;
 
 use super::{Machines, RemoteConnections, saved};
