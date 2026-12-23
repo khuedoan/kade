@@ -1,3 +1,4 @@
+use super::Activate;
 use anyhow::{Context as _, Result, ensure};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -34,3 +35,11 @@ fn parse(settings: &Workspace) -> Result<Bindings> {
 pub(crate) fn check_hotkeys(settings: &Workspace) -> Result<()> {
     parse(settings).map(drop)
 }
+
+#[derive(Default)]
+struct Hotkeys {
+    manager: Option<GlobalHotKeyManager>,
+    bindings: Bindings,
+}
+
+impl Global for Hotkeys {}

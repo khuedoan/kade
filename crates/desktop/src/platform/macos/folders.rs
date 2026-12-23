@@ -1,0 +1,46 @@
+//! Dispatch native open requests after the first window is ready.
+
+#![expect(
+    clippy::future_not_send,
+    reason = "The Services provider and GPUI windows stay on the main thread"
+)]
+mod shortcuts;
+use super::link::Link;
+use super::local_directory::LocalDirectory;
+use crate::connection::{self, Host};
+use anyhow::{Context as _, Result, ensure};
+use async_channel::{Receiver, Sender};
+use gpui::{App, AppContext as _, Application, AsyncApp, Entity, Task, WindowHandle};
+use kade_protocol::api::catalog::CatalogVersion;
+use kade_protocol::{BootId, SessionId, WindowId};
+use std::time::Duration;
+
+const PENDING_REQUESTS: usize = 16;
+const SHOW_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) struct OpenEvents {
+    sender: Sender<OpenRequest>,
+    inbox: Receiver<OpenRequest>,
+}
+
+enum OpenRequest {
+    Folder(OpenFolder),
+    Link(Link),
+    Shortcut(shortcuts::Shortcut),
+}
+
+#[derive(Clone, Copy)]
+enum Destination {
+    Tab,
+    Session,
+}
+
+struct OpenFolder {
+    destination: Destination,
+    directory: LocalDirectory,
+}
+
+struct Placement {
+    version: CatalogVersion,
+    id: WindowId,
+}

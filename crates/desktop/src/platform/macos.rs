@@ -1,8 +1,15 @@
+pub(crate) mod badge;
+pub(crate) mod folders;
+pub(crate) mod handoff;
 mod hotkeys;
+mod link;
 mod local_directory;
+mod scripting;
 
 pub(crate) use self::hotkeys::check_hotkeys;
+pub(crate) use self::link::SessionLink;
 use gpui::{ActivationPolicy, App, Global, KeyBinding, Menu, MenuItem, Window, WindowHandle};
+use kade_config::commands::Builtin;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
@@ -62,6 +69,39 @@ pub(crate) fn configure_metal(window: &Window) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(no_json)]
+pub(crate) struct MenuCommand(pub(crate) Builtin);
+
+gpui::actions!(
+    macos,
+    [
+        #[derive(Eq)]
+        Quit,
+        #[derive(Eq)]
+        Hide,
+        #[derive(Eq)]
+        HideOthers,
+        #[derive(Eq)]
+        ShowAll,
+        #[derive(Eq)]
+        Minimize,
+        #[derive(Eq)]
+        Zoom,
+        #[derive(Eq)]
+        FullScreen,
+        #[derive(Eq)]
+        CloseWindow
+    ]
+);
+
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(no_json)]
+struct Activate(Option<Builtin>);
+
+struct MenuBar(Retained<NSStatusItem>);
+
+impl Global for MenuBar {}
 const WINDOW_SHORTCUTS: [(&str, &str); 5] = [
     ("cmd+q", "Quit Kade"),
     ("cmd+alt+h", "Hide Others"),
