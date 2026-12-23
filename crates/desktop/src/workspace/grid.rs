@@ -167,6 +167,28 @@ impl Surface {
         height
     }
 
+    fn best_fit_axis(
+        self,
+        layout: &Layout,
+        workspace: PaneBounds,
+        sidebar: Option<SidebarPosition>,
+    ) -> SplitAxis {
+        let Some(tile) = layout
+            .display_tiles(workspace.width(), workspace.height())
+            .into_iter()
+            .find(|tile| Some(tile.id) == layout.focused())
+        else {
+            return layout.next_split_axis();
+        };
+
+        let rect = self.rect(tile.bounds(), workspace, sidebar);
+        if rect.width() >= rect.height() {
+            SplitAxis::Horizontal
+        } else {
+            SplitAxis::Vertical
+        }
+    }
+
     fn rect(
         self,
         tile: PaneBounds,
@@ -481,6 +503,29 @@ impl Sidebar {
 }
 
 impl WorkspaceView {
+    pub(crate) fn best_fit_axis(
+        &self,
+        settings: &Settings,
+        sidebar: &Sidebar,
+        width: i32,
+        height: i32,
+    ) -> SplitAxis {
+        let layout = self.display_layout();
+        let surface = if layout.focused_is_floating() {
+            Surface::Floating
+        } else if settings.pane_style.compact {
+            Surface::Plain
+        } else {
+            Surface::Card
+        };
+
+        surface.best_fit_axis(
+            &layout,
+            PaneBounds::new(width, height),
+            sidebar.pane_sidebar_edge(settings),
+        )
+    }
+
     pub(crate) fn drag_layers(&self, input: &InputState, workspace: PaneBounds) -> Vec<Layer> {
         let layout = self.display_layout();
         preview_layers(&layout, workspace, input.drag.pane.as_ref())

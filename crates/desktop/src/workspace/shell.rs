@@ -12,10 +12,44 @@ use kade_client::PaneId;
 use kade_client::hub::checkpoint::{Checkpoint, TabState};
 use kade_client::terminal::ScreenStatus as Status;
 use kade_client::terminal::viewer::ViewerPlan;
+use kade_protocol::api::window::SplitDirection;
 use kade_protocol::{ProcessRef, terminal};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::Instant;
+
+impl Desktop {
+    pub(crate) fn add_terminal(
+        &mut self,
+        direction: impl Into<SplitDirection>,
+        floating: Option<(i32, i32)>,
+    ) {
+        match self.workspace.split_terminal(
+            &self.settings,
+            &mut self.input,
+            &mut self.overlay,
+            direction.into(),
+            floating,
+        ) {
+            Ok(Some(submission)) => self.start_submission(submission),
+            Ok(None) => (),
+            Err(error) => self.feedback.defer(error.to_string()),
+        }
+    }
+
+    pub(crate) fn split_pane(&mut self, direction: SplitDirection, w: &Window, cx: &App) {
+        let direction = if matches!(direction, SplitDirection::BestFit) {
+            let (width, height) = self.dims(w, cx);
+            self.workspace
+                .best_fit_axis(&self.settings, &self.sidebar, width, height)
+                .into()
+        } else {
+            direction
+        };
+
+        self.add_terminal(direction, None);
+    }
+}
 
 impl WorkspaceView {
     pub(crate) fn can_split(&self) -> bool {

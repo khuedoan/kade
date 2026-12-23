@@ -12,6 +12,7 @@ use kade_client::session::structure::{
     Change, Focus, LaunchTarget, PaneClose, ReadyEdit, Rejection, Resolution, StructureRequest,
     Submission,
 };
+use kade_client::terminal::viewer::ViewerPlan;
 use kade_client::workspace::AdmittedLaunch;
 use kade_client::workspace::work::Dispatch;
 use kade_protocol::WindowId;
@@ -53,6 +54,41 @@ impl WorkspaceView {
     pub(crate) fn split_target(&self) -> Option<WindowId> {
         let id = self.tabs.current().id;
         self.catalog.accepts_split(id).then_some(id)
+    }
+
+    pub(super) fn split_terminal(
+        &mut self,
+        settings: &Settings,
+        input: &mut InputState,
+        overlay: &mut Overlay,
+        direction: SplitDirection,
+        floating: Option<(i32, i32)>,
+    ) -> Result<Option<Submission>, Rejection> {
+        let (Some(window), Some(anchor)) = (self.split_target(), self.layout().focused()) else {
+            return Ok(None);
+        };
+        let bounds =
+            floating.map(|(width, height)| self.layout().next_floating_bounds(width, height));
+        let launch = LaunchTarget::Split {
+            anchor,
+            direction,
+            bounds,
+        };
+        let (id, AdmittedLaunch { worker, submission }) = self.admit_launch(window, launch)?;
+
+        let placement = direction
+            .placement()
+            .unwrap_or_else(|| SplitPlacement::After(self.layout().next_split_axis()));
+        let name = format!("shell-{}", uuid::Uuid::new_v4().simple());
+        let title = format!("Shell {}", self.layout().pane_ids().len() + 1);
+        self.start_pane(settings, id, name, title, ViewerPlan::Managed(worker));
+        input.leave_pane(self, overlay, Some(anchor));
+
+        let policy = self.split_policy(settings);
+        self.layout_mut().insert_pane(id, placement, policy);
+        self.layout_mut().place_split(anchor, bounds);
+        self.save();
+        Ok(Some(submission))
     }
 
     fn selection(&self) -> Focus {
