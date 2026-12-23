@@ -394,6 +394,46 @@ impl Desktop {
             layout::whole_units(metrics.line_height.mul_add(5., insets.height).ceil()),
         )
     }
+
+    fn set_divider(&mut self, drag: SplitDrag, offset: i32) -> bool {
+        if offset == drag.divider.offset {
+            return true;
+        }
+
+        let (divider, hosted) = match self
+            .workspace
+            .resize_target(&mut self.feedback, drag.divider)
+        {
+            None => return false,
+            Some(ResizeTarget::File) => {
+                self.workspace
+                    .file_panes
+                    .resize_branch(drag.divider, offset);
+                return true;
+            }
+            Some(ResizeTarget::Terminal { divider, hosted }) => (divider, hosted),
+        };
+
+        let HostedDivider { tab, first, second } = hosted;
+        let edit = SplitResize::Divider {
+            first,
+            second,
+            ratio: SplitRatio::at(offset, divider.span()),
+        };
+        if !self.edit_layout(tab, LayoutEdit::Split(edit)) {
+            return false;
+        }
+        self.workspace.save();
+        true
+    }
+
+    pub(super) fn commit_split(&mut self, drag: SplitDrag, offset: i32, cx: &mut Context<Self>) {
+        if !self.set_divider(drag, offset) || offset != drag.offset {
+            self.fit_drag_terminals();
+        }
+
+        cx.notify();
+    }
 }
 
 impl WorkspaceView {

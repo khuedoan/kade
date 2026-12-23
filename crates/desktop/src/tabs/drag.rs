@@ -48,3 +48,21 @@ struct PaneDropPreview {
     bounds: Bounds<Pixels>,
     name: SharedString,
 }
+
+impl Desktop {
+    pub(crate) fn drop_on_pane(
+        &mut self,
+        drag: &DraggedPane,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if drag.host == HostViewId::current(cx)
+            && drag.tab == self.workspace.tabs().current().id
+            && let Some(target) = self.pane_drop_at(drag.id, w, cx)
+        {
+            self.rearrange_panes(w, |app| {
+                app.place_pane(drag.id, target.pane, target.placement, cx);
+            });
+        }
+    }
+}

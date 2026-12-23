@@ -1,5 +1,6 @@
 use super::grid::ScrollDrag;
 use super::split_resize::{self, SplitDrag};
+use crate::components::WORKSPACE_SIDEBAR_WIDTH;
 use crate::components::navigation::PaneBounds;
 use crate::layout::{self, Tile};
 use crate::sidebar::resize::SidebarDrag;
@@ -10,6 +11,8 @@ use gpui::{
     DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ResizeEdge, Window, canvas, div, px,
 };
+use kade_client::PaneId;
+use std::mem;
 
 pub(crate) enum PaneDrag {
     Scroll(ScrollDrag),
@@ -143,6 +146,178 @@ impl FloatingDrag {
         }
 
         tile
+    }
+}
+
+impl Desktop {
+    pub(super) fn cancel_shared_drag(&mut self) {
+        let shared = match self.input.drag.pane {
+            Some(PaneDrag::Floating(_)) => true,
+            Some(PaneDrag::Split(drag)) => self
+                .workspace
+                .file_panes
+                .terminal_divider(drag.preview())
+                .is_some(),
+            Some(PaneDrag::Scroll(_) | PaneDrag::Sidebar(_)) | None => false,
+        };
+
+        if shared {
+            self.cancel_pane_drag();
+        }
+    }
+
+    pub(crate) fn pane_drag_controls(&self, body: Div, cx: &Context<Self>) -> Div {
+        let mouse_move = cx.listener(|app, event: &MouseMoveEvent, w, cx| {
+            let Some(drag) = &mut app.input.drag.pane else {
+                return;
+            };
+
+            cx.stop_propagation();
+            if event
+                .pressed_button
+                .is_none_or(|button| !drag.accepts(button))
+            {
+                app.cancel_pane_drag();
+                cx.notify();
+                return;
+            }
+
+            match drag {
+                PaneDrag::Scroll(scroll) => {
+                    app.input.drag.pane =
+                        scroll.move_to(app, event.position.y).map(PaneDrag::Scroll);
+                }
+                PaneDrag::Sidebar(sidebar) => {
+                    if !sidebar.drag_to(event.position, Self::window_width(w)) {
+                        return;
+                    }
+
+                    app.grid.pane_viewport.size = app.dims(w, cx);
+                    app.fit_drag_terminals();
+                }
+                PaneDrag::Split(split) => {
+                    if !split.drag_to(event.position, event.modifiers) {
+                        return;
+                    }
+
+                    app.fit_drag_terminals();
+                }
+                PaneDrag::Floating(float) => {
+                    let next = float.tile_at(
+                        event.position,
+                        Tile::floating_area(app.grid.pane_viewport.size),
+                    );
+                    let previous = mem::replace(&mut float.preview, next);
+                    if next == previous {
+                        return;
+                    }
+
+                    if (next.width, next.height) != (previous.width, previous.height) {
+                        app.fit_drag_terminals();
+                    }
+                }
+            }
+
+            cx.notify();
+        });
+
+        let mouse_up = cx.listener(Self::finish_pane_drag);
+
+        let body = body.child(
+            canvas(
+                |_, _, _| (),
+                move |_, (), w, _| {
+                    w.on_mouse_event(move |event, phase, w, cx| {
+                        if phase == DispatchPhase::Capture {
+                            mouse_move(event, w, cx);
+                        }
+                    });
+
+                    w.on_mouse_event(move |event, phase, w, cx| {
+                        if phase == DispatchPhase::Capture {
+                            mouse_up(event, w, cx);
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
+
+        self.input.drag_cursor(body)
+    }
+
+    fn finish_pane_drag(&mut self, event: &MouseUpEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self
+            .input
+            .drag
+            .pane
+            .take_if(|drag| drag.accepts(event.button))
+        else {
+            return;
+        };
+
+        cx.stop_propagation();
+        match drag {
+            PaneDrag::Scroll(scroll) => {
+                scroll.move_to(self, event.position.y);
+            }
+            PaneDrag::Sidebar(sidebar) => {
+                let configured = self.settings.config.workspace.sidebar_width;
+                let reset = configured.unwrap_or(WORKSPACE_SIDEBAR_WIDTH);
+                let width = sidebar.release(event, Self::window_width(w), reset);
+                if let Some(width) = width {
+                    return self.set_sidebar_width(width, cx);
+                }
+            }
+            PaneDrag::Split(split) => {
+                let offset = split.release(event);
+                return self.commit_split(split, offset, cx);
+            }
+            PaneDrag::Floating(mut float) => {
+                let size = self.grid.pane_viewport.size;
+                let tile = float.tile_at(event.position, Tile::floating_area(size));
+                if tile != float.tile
+                    && self
+                        .workspace
+                        .layout()
+                        .floating_tile(tile.id, size.0, size.1)
+                        == Some(float.tile)
+                {
+                    self.commit_floating_drag(float.tile, tile);
+                }
+
+                if (float.preview.width, float.preview.height) != (tile.width, tile.height) {
+                    self.fit_drag_terminals();
+                }
+            }
+        }
+
+        cx.notify();
+    }
+
+    pub(crate) fn start_floating_drag(
+        &mut self,
+        id: PaneId,
+        edge: Option<ResizeEdge>,
+        event: &MouseDownEvent,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (width, height) = self.dims(w, cx);
+        if self.workspace.can_edit_floating()
+            && let Some(tile) = self.workspace.layout().floating_tile(id, width, height)
+        {
+            self.focus_id(id, cx);
+            self.input.drag.pane = Some(PaneDrag::Floating(FloatingDrag {
+                tile,
+                preview: tile,
+                start: event.position,
+                gesture: edge.map_or(Gesture::Move, Gesture::Edge),
+                button: event.button,
+            }));
+            cx.stop_propagation();
+        }
     }
 }
 
