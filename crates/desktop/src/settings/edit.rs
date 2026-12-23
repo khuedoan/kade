@@ -1,9 +1,55 @@
+use super::theme::{NamedTheme, Palette, ThemeName};
+use super::{Source, parse_source};
+use crate::actions::Command;
+use crate::actions::shortcuts::Shortcuts;
+#[cfg(target_os = "macos")]
+use crate::platform::macos::window_shortcut_owner;
 use anyhow::{Context as _, Result, ensure};
+use kade_config::commands::Builtin;
+use kade_config::key::option::OptionKeyBehavior;
 use kade_config::theme::{
     Appearance, CursorEffect, CursorEffectMotion, MAX_FONT_SIZE, MIN_FONT_SIZE, TerminalColors,
     Theme, ThemeMode,
 };
+use kade_config::{CloseConfirmation, Terminal};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+
+pub(super) const FILE: &str = "desktop-settings.json";
+const LIMIT: u64 = 128 * 1024;
+
+#[derive(Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Edits {
+    pub(super) mode: Option<ThemeMode>,
+    dark: BTreeMap<ColorSlot, Rgb>,
+    light: BTreeMap<ColorSlot, Rgb>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    themes: BTreeMap<ThemeName, Palette>,
+    pub(super) font_family: Option<String>,
+    pub(super) font_size: Option<u8>,
+    pub(super) ligatures: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor_effect: Option<CursorEffect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor_effect_motion: Option<CursorEffectMotion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) close_confirmation: Option<CloseConfirmation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) option_key: Option<OptionKeyBehavior>,
+    pub(super) shortcuts: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CursorEdit {
+    Effect(CursorEffect),
+    Motion(CursorEffectMotion),
+    Reset,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(try_from = "String", into = "String")]
 pub(super) enum ColorSlot {
@@ -133,4 +179,141 @@ impl From<Rgb> for String {
 
 pub(super) fn hex(rgb: u32) -> String {
     format!("#{rgb:06X}")
+}
+
+impl Edits {
+    pub(super) fn read(dir: &Path) -> Result<Self> {
+        let path = dir.join(FILE);
+        let Some(bytes) = kade_paths::read_private(&path, LIMIT)
+            .with_context(|| format!("Cannot read {FILE}"))?
+        else {
+            return Ok(Self::default());
+        };
+
+        serde_json::from_slice(&bytes).with_context(|| format!("Invalid {FILE}"))
+    }
+
+    pub(super) const fn colors(&self, appearance: Appearance) -> &BTreeMap<ColorSlot, Rgb> {
+        match appearance {
+            Appearance::Dark => &self.dark,
+            Appearance::Light => &self.light,
+        }
+    }
+
+    pub(super) const fn colors_mut(
+        &mut self,
+        appearance: Appearance,
+    ) -> &mut BTreeMap<ColorSlot, Rgb> {
+        match appearance {
+            Appearance::Dark => &mut self.dark,
+            Appearance::Light => &mut self.light,
+        }
+    }
+
+    pub(super) const fn themes(&self) -> &BTreeMap<ThemeName, Palette> {
+        &self.themes
+    }
+
+    pub(super) fn check_theme(&self, theme: &NamedTheme) -> Result<()> {
+        ensure!(
+            self.themes
+                .get(&theme.name)
+                .is_none_or(|saved| saved == &theme.palette),
+            "A different theme named {:?} is saved. Rename the file and import it again.",
+            theme.name.as_str()
+        );
+        Ok(())
+    }
+
+    pub(super) fn apply_theme(&mut self, appearance: Appearance, theme: &NamedTheme) -> Result<()> {
+        self.check_theme(theme)?;
+        self.themes
+            .entry(theme.name.clone())
+            .or_insert_with(|| theme.palette.clone());
+        self.colors_mut(appearance)
+            .extend(theme.palette.iter().map(|(&slot, &color)| (slot, color)));
+        Ok(())
+    }
+
+    pub(super) const fn set_cursor(&mut self, change: CursorEdit) {
+        match change {
+            CursorEdit::Effect(effect) => self.cursor_effect = Some(effect),
+            CursorEdit::Motion(motion) => self.cursor_effect_motion = Some(motion),
+            CursorEdit::Reset => {
+                self.cursor_effect = None;
+                self.cursor_effect_motion = None;
+            }
+        }
+    }
+
+    pub(super) const fn has_cursor_override(&self) -> bool {
+        self.cursor_effect.is_some() || self.cursor_effect_motion.is_some()
+    }
+
+    pub(super) fn apply_appearance(&self, theme: &mut Theme, terminal: &mut Terminal) {
+        if let Some(mode) = self.mode {
+            theme.set_mode(mode);
+        }
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            for (&slot, &color) in self.colors(appearance) {
+                slot.set(&mut theme.scheme_mut(appearance).terminal, color);
+            }
+        }
+        if let Some(family) = &self.font_family {
+            terminal.font_family = Some(family.clone());
+        }
+        if let Some(size) = self.font_size {
+            terminal.font_size = Some(i32::from(size));
+        }
+        if let Some(ligatures) = self.ligatures {
+            terminal.ligatures = Some(ligatures);
+        }
+        if let Some(effect) = self.cursor_effect {
+            terminal.cursor_effect = effect;
+        }
+        if let Some(motion) = self.cursor_effect_motion {
+            terminal.cursor_effect_motion = motion;
+        }
+    }
+
+    pub(super) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.themes.values().all(|palette| !palette.is_empty()),
+            "Saved terminal themes must contain at least one color."
+        );
+        ensure!(
+            self.font_family
+                .as_deref()
+                .is_none_or(Terminal::valid_font_family),
+            "Enter a valid terminal font family."
+        );
+        ensure!(
+            self.font_size
+                .is_none_or(|size| (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size)),
+            "Font size must be between {MIN_FONT_SIZE} and {MAX_FONT_SIZE} points."
+        );
+        Ok(())
+    }
+
+    pub(super) fn apply_shortcuts(&self, shortcuts: Shortcuts) -> Result<Shortcuts> {
+        let mappings = self.shortcuts.iter().map(|(name, key)| {
+            let action =
+                Builtin::parse(name).with_context(|| format!("Unknown action {name:?}"))?;
+            ensure!(
+                key.len() <= 64 && !key.contains('>') && !key.chars().any(char::is_control),
+                "Record a single shortcut for {}.",
+                action.label()
+            );
+            #[cfg(target_os = "macos")]
+            if let Some(owner) = window_shortcut_owner(key) {
+                anyhow::bail!("{key} is already assigned to {owner}");
+            }
+            Ok((action, key.clone()))
+        });
+        Ok(
+            shortcuts.with_global_shortcuts(mappings.collect::<Result<_>>()?, |action| {
+                Command::from(action)
+            })?,
+        )
+    }
 }

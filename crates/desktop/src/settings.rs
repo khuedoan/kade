@@ -11,6 +11,7 @@ use anyhow::Result;
 use gpui::{App, Context, FontFallbacks, FontFeatures, Global, Window};
 use kade_config::{ActionContext, Config, Effect};
 
+use self::edit::Edits;
 use super::actions::shortcuts::Shortcuts;
 use crate::actions::Command;
 
@@ -42,6 +43,36 @@ fn parse_source(source: &Source) -> Result<(Config, Shortcuts)> {
     #[cfg(target_os = "macos")]
     platform::macos::check_hotkeys(&config.workspace)?;
     Ok((config, shortcuts))
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Input {
+    lua: Source,
+    edits: Edits,
+}
+
+impl Input {
+    fn read(dir: &Path) -> Result<Self> {
+        Ok(Self {
+            lua: Source::read(dir)?,
+            edits: Edits::read(dir)?,
+        })
+    }
+
+    fn parse(&self) -> Result<(Config, Shortcuts)> {
+        let (mut config, shortcuts) = parse_source(&self.lua)?;
+        self.edits.validate()?;
+        self.edits
+            .apply_appearance(&mut config.theme, &mut config.terminal);
+        if let Some(behavior) = self.edits.option_key {
+            config.terminal.option_key = behavior;
+        }
+        if let Some(mode) = self.edits.close_confirmation {
+            config.workspace.close_confirmation = mode;
+        }
+        let shortcuts = self.edits.apply_shortcuts(shortcuts)?;
+        Ok((config, shortcuts))
+    }
 }
 
 pub(crate) fn parse_lua(source: &str) -> Result<(Config, Shortcuts)> {
