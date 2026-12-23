@@ -1,9 +1,35 @@
+use crate::hosts::HostViewId;
+pub(crate) mod drag;
 pub(crate) mod grid;
+pub(crate) mod movement;
+pub(crate) mod split_resize;
 mod tab_edits;
+
 pub(crate) use self::tab_edits::TabEdit;
 use self::tab_edits::TabEdits;
 use crate::actions::TabMark;
+use crate::activity::HostActivity;
+use crate::blocks::terminal::Emulator;
+use crate::components::chrome;
+use crate::connection;
+use crate::connection::Host;
+use crate::layout::Layout;
 use crate::resume::{HostViews, TabMarks, ViewPreferences};
+use crate::session::Event;
+use crate::settings::Settings;
+use gpui::{Context, Entity};
+use kade_client::PaneId;
+use kade_client::api::window_id;
+use kade_client::workspace::Workspace;
+use kade_protocol::api::window::{MAX_HOSTED_WINDOWS, SplitAxis, WindowView};
+use kade_protocol::names::next_tab_name;
+use kade_protocol::terminal::Input;
+use kade_protocol::{BlockId, SessionId, WindowId};
+use std::collections::BTreeMap;
+use std::ops::{Index, IndexMut};
+use std::rc::Rc;
+use std::slice::Iter;
+use std::sync::Arc;
 impl TabMark {
     pub(crate) const fn choices(tab: TabMarks) -> [Self; 2] {
         [

@@ -1,3 +1,20 @@
+mod scrollbar;
+
+pub(crate) use self::scrollbar::ScrollDrag;
+use super::drag::PaneDrag;
+use crate::blocks::terminal;
+use crate::components::chrome;
+use crate::components::chrome::metrics::{BUTTON, WINDOW_CONTROLS_HEIGHT};
+use crate::components::navigation::{PaneBounds, with_workspace_gutters};
+use crate::layout::{self, Layer, Layout, Tile};
+use crate::settings::Settings;
+use crate::window::titlebar;
+use gpui::prelude::*;
+use gpui::{App, Div, Edges, Window, div, px, rgb};
+use kade_client::PaneId;
+use kade_config::SidebarPosition;
+use kade_protocol::api::window::SplitAxis;
+use kade_protocol::terminal::{Geometry, GridSize};
 use kade_terminal::ViewportCursor;
 use std::time::Duration;
 const CURSOR_BLINK_MS: u64 = 500;
