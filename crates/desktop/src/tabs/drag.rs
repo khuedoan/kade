@@ -100,3 +100,13 @@ impl Desktop {
         }
     }
 }
+
+impl TabTarget {
+    pub(crate) fn open_window(&self, app: &mut Desktop, cx: &mut Context<Desktop>) {
+        if HostViewId::weak(&self.host) == HostViewId::current(cx) {
+            app.open_tab_window_by_id(self.id, cx);
+        } else if let Some(host) = app.machines.host_view(HostViewId::weak(&self.host), cx) {
+            host.update(cx, |app, cx| app.open_tab_window_by_id(self.id, cx));
+        }
+    }
+}

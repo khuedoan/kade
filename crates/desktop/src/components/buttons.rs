@@ -4,6 +4,8 @@ mod tool;
 use crate::components::chrome;
 use crate::components::chrome::{Pressable as _, metrics};
 use crate::theme::Ui;
+use crate::window::Desktop;
+use crate::window::input::InputState;
 use gpui::prelude::*;
 use gpui::{
     AnyView, App, Div, ElementId, OperatingSystem, Role, SharedString, Stateful, Svg, Window, div,
@@ -84,6 +86,105 @@ pub(crate) fn pane_button(
         .debug_selector(|| id.to_owned())
         .hover(|style| style.opacity(1.))
         .tooltip(tooltip(label, ui))
+}
+
+impl Desktop {
+    pub(crate) fn tool_button(&self, ui: Ui, tool: Tool, cx: &Context<Self>) -> Stateful<Div> {
+        let details = self.tool_details(tool, cx);
+        let action = details.action;
+
+        chrome::toolbar_button(ui, details.id, details.icon, details.label)
+            .debug_selector(move || details.id.to_owned())
+            .map(
+                self.input
+                    .tool_hint(ui, details.label, action, cx.platform_info().os),
+            )
+            .when(tool == Tool::Activity, |button| {
+                self.activity_button(button, ui, cx)
+            })
+            .on_press(cx.listener(move |app, _, w, cx| app.run(&action.into(), w, cx)))
+    }
+
+    pub(crate) fn activity_button(
+        &self,
+        button: Stateful<Div>,
+        ui: Ui,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        if self.machines.activity_sidebar_open(cx) {
+            return button.bg(rgb(ui.selection));
+        }
+
+        button
+            .relative()
+            .when_some(self.bell_indicator(ui, cx), |button, indicator| {
+                button.child(
+                    div()
+                        .absolute()
+                        .top(px(metrics::STEP))
+                        .right(px(metrics::STEP))
+                        .child(indicator.dot()),
+                )
+            })
+    }
+
+    pub(crate) fn pane_action_button(
+        &self,
+        ui: Ui,
+        tool: Tool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let details = self.tool_details(tool, cx);
+        let action = details.action;
+
+        if self.can_run(&action.into(), window) {
+            return chrome::icon_button(ui, details.id, details.icon, details.label)
+                .debug_selector(move || details.id.to_owned())
+                .hover(|style| style.opacity(1.))
+                .map(
+                    self.input
+                        .tool_hint(ui, details.label, action, cx.platform_info().os),
+                )
+                .on_press(cx.listener(move |app, _, w, cx| app.run(&action.into(), w, cx)));
+        }
+
+        div()
+            .id(details.id)
+            .debug_selector(|| details.id.to_owned())
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(icon(details.icon, metrics::ICON, ui.muted).opacity(0.65))
+    }
+}
+
+impl InputState {
+    pub(crate) fn tool_hint(
+        &self,
+        ui: Ui,
+        label: &'static str,
+        action: Builtin,
+        os: OperatingSystem,
+    ) -> impl FnOnce(Stateful<Div>) -> Stateful<Div> {
+        let keys = self.shortcuts.hint(action.invocation());
+        move |button| {
+            if keys.is_empty() {
+                return button.tooltip(tooltip(label.into(), ui));
+            }
+            let hint = shortcut_label(keys, os);
+            let keys = if action.keys().contains(&keys) {
+                keys.replace(' ', "+")
+            } else {
+                keys.to_owned()
+            };
+            button
+                .aria_keyshortcuts(keys)
+                .aria_description(hint.clone())
+                .tooltip(tooltip(format!("{label} · {hint}").into(), ui))
+        }
+    }
 }
 
 pub(crate) fn icon(path: &'static str, size: f32, color: u32) -> Svg {

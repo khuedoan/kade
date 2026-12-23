@@ -33,7 +33,72 @@ pub(crate) struct LinkPress {
     target: TerminalLink,
 }
 
+pub(super) fn mouse_releases(mut root: Div, cx: &Context<Desktop>) -> Div {
+    for (index, (button, terminal_button)) in BUTTONS.into_iter().enumerate() {
+        let release = || {
+            cx.listener(move |app, event: &MouseUpEvent, w, cx| {
+                if button == MouseButton::Left
+                    && let Some(press) = app.input.pointer.pending_link.take()
+                {
+                    app.release_link(press, event.position, cx);
+                }
+
+                if button == MouseButton::Left
+                    && let Some((tab, preview)) = app.input.drag.window.take()
+                    && preview.upgrade().is_some()
+                    && cx.has_active_drag()
+                    && !Bounds::new(Point::default(), w.viewport_size()).contains(&event.position)
+                {
+                    tab.open_window(app, cx);
+                }
+
+                if let Some(press) = app.input.pointer.presses[index].take()
+                    && let Some(terminal) = app.workspace.screen(press.pane)
+                {
+                    let input = terminal.mouse_at(
+                        MouseAction::Release(terminal_button),
+                        event.position,
+                        press.bounds,
+                        event.modifiers,
+                    );
+                    app.workspace.send_pane_input(press.pane, input);
+                }
+            })
+        };
+
+        root = root
+            .on_mouse_up(button, release())
+            .on_mouse_up_out(button, release());
+    }
+
+    root
+}
+
 impl Desktop {
+    fn release_link(&mut self, press: LinkPress, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.overlay.palette.is_some()
+            || self.workspace.focused_pane() != Some(press.pane)
+            || drag::moved_past_click(press.position, position)
+        {
+            return;
+        }
+
+        if let Some(bounds) = self
+            .workspace
+            .panes()
+            .get(&press.pane)
+            .and_then(|pane| pane.terminal_bounds.get())
+            && bounds.contains(&position)
+            && let Some(terminal) = self.workspace.screen_mut(press.pane)
+            && terminal.accepts_pointer()
+        {
+            let (col, row) = terminal.cell_at(position, bounds);
+            if terminal.link_at(col, row).as_ref() == Some(&press.target) {
+                self.open_terminal_link(press.target, cx);
+            }
+        }
+    }
+
     fn open_terminal_link(&mut self, link: TerminalLink, cx: &mut Context<Self>) {
         if !self.workspace.view().native_io() {
             return;
