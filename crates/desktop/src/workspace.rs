@@ -7,6 +7,7 @@ pub(crate) mod grid;
 mod host_binding;
 mod hosted_tabs;
 pub(crate) mod movement;
+mod preferences;
 mod quick_terminal;
 mod sessions;
 mod shell;
