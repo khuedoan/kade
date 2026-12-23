@@ -1,5 +1,7 @@
 use anyhow::Result;
 
+#[cfg(any(target_os = "linux", test))]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -20,4 +22,11 @@ pub(crate) enum Status {
 pub(crate) trait Registration {
     fn status(&self) -> Result<Status>;
     fn set(&self, preference: Preference) -> Result<Status>;
+}
+
+pub(crate) fn desktop() -> Result<Box<dyn Registration>> {
+    #[cfg(target_os = "macos")]
+    return Ok(Box::new(macos::desktop()?));
+    #[cfg(target_os = "linux")]
+    return Ok(Box::new(linux::desktop()?));
 }
