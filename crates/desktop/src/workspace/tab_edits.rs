@@ -1,4 +1,6 @@
 use super::WorkspaceView;
+use crate::components::feedback::Feedback;
+use crate::session::Event;
 use kade_client::Endpoint;
 use kade_client::host::{Event as HostEvent, Host, HostSnapshot};
 use kade_client::session::SessionSnapshot;
@@ -187,5 +189,167 @@ impl TabEdits {
 impl WorkspaceView {
     pub(crate) fn displayed_tabs(&self) -> impl Iterator<Item = &WindowView> + Clone {
         self.tab_edits.order(self.catalog.tabs())
+    }
+
+    pub(crate) fn tab_title<'a>(
+        &'a self,
+        id: WindowId,
+        confirmed: &'a str,
+        automatic: bool,
+    ) -> (&'a str, bool) {
+        for edit in self.tab_edits.pending.iter().rev() {
+            if let TabEdit::Rename { tab, name, .. } = edit.as_ref()
+                && *tab == id
+            {
+                return (name.as_deref().unwrap_or(confirmed), name.is_none());
+            }
+        }
+        (confirmed, automatic)
+    }
+
+    pub(crate) fn edit_tab(&mut self, feedback: &mut Feedback, edit: TabEdit) {
+        if self.tab_edits.pending.len() >= MAX_HOSTED_WINDOWS {
+            feedback.defer_host_error(Rejection::Full.to_string());
+            return;
+        }
+        let idle = matches!(self.tab_edits.phase, Phase::Ready);
+        if !idle && let Err(error) = edit.request(&self.catalog) {
+            feedback.defer_host_error(error.to_string());
+            return;
+        }
+        self.tab_edits.pending.push_back(Arc::new(edit));
+        if idle {
+            self.reconcile_tab_edits(feedback);
+        }
+        self.restore_host_tab_order();
+    }
+
+    pub(super) fn observe_tab_edits(&mut self, feedback: &mut Feedback, changed: bool) {
+        let blocked =
+            self.tab_edits
+                .pending
+                .iter()
+                .enumerate()
+                .find_map(|(index, edit)| match edit.request(&self.catalog) {
+                    Err(_) => Some(index),
+                    Ok(Some(_)) if index == 0 && changed => Some(index),
+                    _ => None,
+                });
+        if let Some(index) = blocked {
+            feedback.defer_host_error(Rejection::TabChanged.to_string());
+            self.tab_edits.pending.truncate(index);
+        }
+        self.reconcile_tab_edits(feedback);
+    }
+
+    fn reconcile_tab_edits(&mut self, feedback: &mut Feedback) {
+        if let Err(error) = self.advance_tab_edits() {
+            feedback.defer_host_error(error.to_string());
+            self.tab_edits = TabEdits::default();
+        }
+    }
+
+    fn advance_tab_edits(&mut self) -> Result<(), Rejection> {
+        let edits = &mut self.tab_edits;
+        if matches!(edits.phase, Phase::AwaitReply(_)) {
+            return Ok(());
+        }
+        while let Some(edit) = edits.pending.front() {
+            let current = *self.catalog.live_version().ok_or(Rejection::Disconnected)?;
+            let request = match edits.phase {
+                Phase::Checking(_) => return Ok(()),
+                Phase::AwaitRevision(at) if !current.observes(&at) => return Ok(()),
+                Phase::AwaitRevision(_) => None,
+                _ => edit.request(&self.catalog)?,
+            };
+            let Some(request) = request else {
+                let applied = edits.pending.pop_front().expect("confirmed edit");
+                if matches!(edits.phase, Phase::Sending(_)) {
+                    edits.phase = Phase::AwaitReply(applied);
+                    return Ok(());
+                }
+                edits.phase = Phase::Ready;
+                continue;
+            };
+            if let Phase::AwaitCatalog(sent) = edits.phase
+                && current != sent
+            {
+                edits.phase = Phase::Checking(current);
+                if self.view.native_io() {
+                    let host = self.host.clone();
+                    let edit = Arc::clone(edit);
+                    Event::spawn(self.events.clone(), move || {
+                        Event::TabRevision(edit, tab_revision(&host))
+                    });
+                }
+            }
+            if !matches!(edits.phase, Phase::Ready) {
+                return Ok(());
+            }
+
+            #[cfg(feature = "scene")]
+            if let super::View::Scene(services) = &mut self.view {
+                services.edit = Some(request);
+                edits.phase = Phase::Simulated;
+                return Ok(());
+            }
+            let work = self.catalog.catalog_work(&self.host, request)?;
+            let edit = Arc::clone(edit);
+            edits.phase = Phase::Sending(current);
+            Event::spawn(self.events.clone(), move || {
+                Event::TabEdit(edit, work.run())
+            });
+            return Ok(());
+        }
+        edits.phase = Phase::Ready;
+        Ok(())
+    }
+
+    pub(crate) fn finish_tab_edit(
+        &mut self,
+        feedback: &mut Feedback,
+        edit: &Arc<TabEdit>,
+        result: kade_client::Result<()>,
+    ) {
+        let next = match &self.tab_edits.phase {
+            Phase::AwaitReply(applied) if Arc::ptr_eq(applied, edit) => Phase::Ready,
+            Phase::Sending(sent) if self.tab_edits.is_head(edit) => Phase::AwaitCatalog(*sent),
+            _ => return,
+        };
+        match result {
+            Ok(()) => {
+                self.tab_edits.phase = next;
+                self.reconcile_tab_edits(feedback);
+            }
+            Err(error) => {
+                self.tab_edits = TabEdits::default();
+                feedback.defer_host_error(error.to_string());
+            }
+        }
+        self.restore_host_tab_order();
+    }
+
+    pub(crate) fn finish_tab_revision(
+        &mut self,
+        feedback: &mut Feedback,
+        edit: &Arc<TabEdit>,
+        version: Option<CatalogVersion>,
+    ) {
+        let Phase::Checking(observed) = self.tab_edits.phase else {
+            return;
+        };
+        if !self.tab_edits.is_head(edit) {
+            return;
+        }
+        if let Some(version) = version.filter(|version| version.observes(&observed)) {
+            self.tab_edits.phase = Phase::AwaitRevision(version);
+            self.reconcile_tab_edits(feedback);
+        } else {
+            self.tab_edits = TabEdits::default();
+            feedback.defer_host_error(
+                "Could not confirm the tab change. Check the tab order and names.",
+            );
+        }
+        self.restore_host_tab_order();
     }
 }
