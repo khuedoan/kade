@@ -14,6 +14,7 @@ pub(crate) use self::windows::WindowSpec;
 use super::workspace::focus_history::FocusHistory;
 use crate::actions::Confirmation;
 use crate::connection::Host;
+use crate::sidebar::Sidebar;
 use crate::sidebar::filter::{Choice, Filters};
 use crate::window::update_if_alive;
 use crate::workspace::{View, WorkspaceView};

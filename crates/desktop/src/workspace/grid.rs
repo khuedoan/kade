@@ -17,6 +17,7 @@ use crate::components::chrome::metrics::{BUTTON, WINDOW_CONTROLS_HEIGHT};
 use crate::components::navigation::{PaneBounds, with_workspace_gutters};
 use crate::layout::{self, Layer, Layout, Tile};
 use crate::settings::Settings;
+use crate::sidebar::Sidebar;
 use crate::window::titlebar;
 use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
