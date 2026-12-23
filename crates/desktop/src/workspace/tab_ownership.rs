@@ -153,6 +153,71 @@ impl WorkspaceView {
 
         (removed, selected.then(|| self.tabs.active()))
     }
+
+    pub(crate) fn prune_terminal(
+        &mut self,
+        input: &mut InputState,
+        overlay: &mut Overlay,
+        id: PaneId,
+    ) -> Option<PrunedTerminal> {
+        self.remove_terminal(input, overlay, id, TerminalRemoval::Exited)
+    }
+
+    pub(super) fn remove_terminal(
+        &mut self,
+        input: &mut InputState,
+        overlay: &mut Overlay,
+        id: PaneId,
+        reason: TerminalRemoval,
+    ) -> Option<PrunedTerminal> {
+        let pane = self.panes.remove(&id)?;
+        let was_focused = self.layout().focused() == Some(id);
+        if matches!(reason, TerminalRemoval::Exited)
+            && let Some(process) = pane.process
+        {
+            self.catalog.exited(process);
+        }
+
+        let closing = input
+            .keyboard
+            .closing
+            .take_if(|pending| pending.origin == Some(id));
+        self.file_panes.remove_anchor(id);
+        input.cancel_pane_input(self, id);
+        if was_focused {
+            input.leave_pane(self, overlay, Some(id));
+        }
+
+        let mut selected = None;
+        if let Some(index) = self.tabs.containing(id) {
+            let layout = &mut self.tabs[index].layout;
+            layout.retain(|pane| pane != id);
+            if layout.is_empty()
+                && (matches!(reason, TerminalRemoval::Exited)
+                    || self.catalog.tab(self.tabs[index].id).is_none())
+            {
+                self.catalog.forget_tab(self.tabs[index].id);
+                if self.tabs.len() == 1 {
+                    self.tabs[index].session = None;
+                } else if let Some(active) = self.tabs.remove_tab(index) {
+                    selected = Some(if self.active_tab_in_scope() {
+                        active
+                    } else {
+                        self.tabs
+                            .iter()
+                            .position(|tab| self.tab_in_scope(tab))
+                            .unwrap_or(active)
+                    });
+                }
+            }
+        }
+
+        Some(PrunedTerminal {
+            was_focused,
+            selected,
+            closing,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
