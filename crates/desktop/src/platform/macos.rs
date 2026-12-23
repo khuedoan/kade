@@ -1,6 +1,67 @@
 mod hotkeys;
+mod local_directory;
 
 pub(crate) use self::hotkeys::check_hotkeys;
+use gpui::{ActivationPolicy, App, Global, KeyBinding, Menu, MenuItem, Window, WindowHandle};
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationDelegate as _, NSHapticFeedbackManager, NSHapticFeedbackPattern,
+    NSHapticFeedbackPerformanceTime, NSImage, NSMenuItem, NSSquareStatusItemLength, NSStatusBar,
+    NSStatusItem, NSView, NSWorkspace,
+};
+use objc2_foundation::{NSCopying as _, ns_string};
+use objc2_quartz_core::CAMetalLayer;
+use raw_window_handle::RawWindowHandle;
+#[cfg(feature = "frame-trace")]
+use std::env;
+
+pub(crate) fn alignment_feedback() {
+    use objc2_app_kit::NSHapticFeedbackPerformer as _;
+
+    if cfg!(test) {
+        return;
+    }
+
+    NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
+        NSHapticFeedbackPattern::Alignment,
+        NSHapticFeedbackPerformanceTime::Now,
+    );
+}
+
+pub(crate) fn native_view(window: &Window) -> Option<Retained<NSView>> {
+    use raw_window_handle::HasWindowHandle;
+
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return None;
+    };
+
+    #[expect(unsafe_code, reason = "AppKit exposes the view as a raw pointer")]
+    // SAFETY: GPUI holds the main-thread view alive while we retain it.
+    unsafe {
+        Retained::retain(appkit.ns_view.cast::<NSView>().as_ptr())
+    }
+}
+
+pub(crate) fn configure_metal(window: &Window) {
+    let Some(view) = native_view(window) else {
+        return;
+    };
+    if let Some(layer) = view.layer()
+        && let Some(metal) = layer.downcast_ref::<CAMetalLayer>()
+    {
+        // A third drawable can add a frame of latency under continuous output.
+        let count = 2;
+        #[cfg(feature = "frame-trace")]
+        let count = match env::var_os("KADE_METAL_DRAWABLES").as_deref() {
+            Some(value) if value == "3" => 3,
+            _ => count,
+        };
+        metal.setMaximumDrawableCount(count);
+    }
+}
+
 const WINDOW_SHORTCUTS: [(&str, &str); 5] = [
     ("cmd+q", "Quit Kade"),
     ("cmd+alt+h", "Hide Others"),
