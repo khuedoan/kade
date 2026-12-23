@@ -36,6 +36,14 @@ pub(crate) struct Grid {
     pub(super) layout_frame: Option<LayoutFrame>,
     pub(crate) pane_clock: PaneClock,
 }
+
+impl Grid {
+    /// Draw a preview again when its animation or the pane layout needs it.
+    pub(crate) fn schedule_preview(&mut self, frame: &Frame, cx: &Context<Desktop>) {
+        self.pane_clock
+            .preview(frame, self.layout_frame.as_ref(), cx);
+    }
+}
 const CURSOR_BLINK_MS: u64 = 500;
 
 #[derive(Default)]
@@ -110,6 +118,19 @@ impl Frame {
         if let Some(delay) = delay {
             self.wake_at(self.now_ms.saturating_add(Self::millis(delay)));
         }
+    }
+
+    pub(crate) fn terminal(
+        &mut self,
+        terminal: &mut terminal::Emulator,
+    ) -> anyhow::Result<terminal::Frame> {
+        if let Ok(Some(deadline)) = terminal.tick_kitty_animations(self.now_ms) {
+            self.wake_at(deadline);
+        }
+
+        let screen = terminal.frame();
+        self.wake_after(terminal.render_delay());
+        screen
     }
 }
 
