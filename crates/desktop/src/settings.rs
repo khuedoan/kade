@@ -1,3 +1,5 @@
+mod edit;
+mod theme;
 use crate::{components, layout, platform};
 use kade_config::commands::Invocation;
 use kade_config::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, TerminalColors, Theme};
