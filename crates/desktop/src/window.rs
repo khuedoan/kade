@@ -1,8 +1,30 @@
+pub(crate) mod input;
 mod placement;
 pub(crate) use self::placement::Placement;
 pub(crate) mod titlebar;
+
+use crate::activity::ActivityPanel;
+use crate::connection::Host;
+use crate::hosts::WindowSpec;
+#[cfg(target_os = "macos")]
+use crate::platform::macos;
+use crate::resume::ViewPreferences;
+#[cfg(feature = "scene")]
+use crate::scene;
+use crate::settings::Settings;
+use crate::workspace::grid::Grid;
+use crate::workspace::{View, WorkspaceView};
+use crate::{hosts, settings};
+#[cfg(target_os = "linux")]
+use gpui::WindowDecorations;
 use gpui::prelude::*;
 use gpui::{App, AppContext, FocusHandle, Task, WeakEntity, Window, WindowHandle, WindowOptions};
+#[cfg(target_os = "macos")]
+use gpui::{TitlebarOptions, point, px};
+use kade_client::PaneId;
+use kade_client::hub::checkpoint::Checkpoint;
+use kade_client::terminal::ScreenStatus as Status;
+use std::time::Duration;
 pub(crate) const APP_ID: &str = "dev.kade";
 const SIDEBAR_BUTTON_INSET: f32 = 42.;
 pub(crate) fn reply_once<T>(channel: &async_channel::Sender<T>, value: T) {

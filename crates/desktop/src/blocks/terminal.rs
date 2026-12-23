@@ -1,4 +1,5 @@
 pub(crate) mod copy_mode;
+pub(crate) mod pane;
 
 use crate::components::navigation;
 use crate::platform::keyboard::key_modifiers;

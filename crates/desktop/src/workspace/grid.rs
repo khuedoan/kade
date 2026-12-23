@@ -18,6 +18,7 @@ use crate::components::navigation::{PaneBounds, with_workspace_gutters};
 use crate::layout::{self, Layer, Layout, Tile};
 use crate::settings::Settings;
 use crate::window::titlebar;
+use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
 use gpui::{App, Div, Edges, Window, div, px, rgb};
 use kade_client::PaneId;

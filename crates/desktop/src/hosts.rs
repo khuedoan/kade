@@ -1,13 +1,18 @@
+mod feed;
+mod forwarding;
 pub(crate) mod preferences;
 mod remote;
 pub(crate) mod saved;
 mod windows;
 
+pub(super) use self::feed::Feed;
 pub(crate) use self::windows::WindowSpec;
+use super::workspace::focus_history::FocusHistory;
 use crate::actions::Confirmation;
 use crate::connection::Host;
 use crate::sidebar::filter::{Choice, Filters};
 use crate::window::update_if_alive;
+use crate::workspace::{View, WorkspaceView};
 use gpui::prelude::*;
 use gpui::{App, Entity, EntityId, ScrollHandle, WeakEntity, Window, WindowHandle};
 use kade_client::connection::Access;

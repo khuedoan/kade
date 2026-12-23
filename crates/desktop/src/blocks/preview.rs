@@ -2,6 +2,10 @@ mod animation;
 mod content;
 mod pdf;
 mod targets;
+mod view;
+
+pub(crate) use self::view::FileView;
+pub(crate) use crate::workspace::file_panes::{FilePane, Target};
 use async_channel::Sender;
 fn percent(done: u64, total: u64) -> u8 {
     if done >= total {

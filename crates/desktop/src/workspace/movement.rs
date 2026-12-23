@@ -1,3 +1,4 @@
+use super::MAX_LOCAL_TABS;
 use kade_client::workspace::MoveTarget;
 use kade_protocol::WindowId;
 use kade_protocol::api::block::TerminalBinding;
