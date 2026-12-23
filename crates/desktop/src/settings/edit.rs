@@ -193,6 +193,26 @@ impl Edits {
         serde_json::from_slice(&bytes).with_context(|| format!("Invalid {FILE}"))
     }
 
+    pub(super) fn save(&self, dir: &Path, expected: &Self) -> Result<Draft> {
+        fs::create_dir_all(dir).context("Cannot open the configuration directory")?;
+        let _lock = kade_paths::lock(&dir.join(".desktop-settings.lock"))
+            .context("Cannot lock desktop settings. Try again.")?;
+        let input = super::Input::read(dir)?;
+        ensure!(
+            input.edits == *expected,
+            "Saved settings changed. Select Reload saved or Discard draft to get the latest settings."
+        );
+        let draft = Draft::try_new(&input.lua, self.clone())?;
+        if self != expected {
+            let mut data = serde_json::to_vec_pretty(self)?;
+            data.push(b'\n');
+            ensure!(data.len() as u64 <= LIMIT, "Desktop settings are too large");
+            kade_paths::replace_private(&dir.join(FILE), |file| file.write_all(&data))
+                .context("Cannot save desktop settings")?;
+        }
+        Ok(draft)
+    }
+
     pub(super) const fn colors(&self, appearance: Appearance) -> &BTreeMap<ColorSlot, Rgb> {
         match appearance {
             Appearance::Dark => &self.dark,
@@ -315,5 +335,89 @@ impl Edits {
                 Command::from(action)
             })?,
         )
+    }
+}
+
+pub(super) struct Draft {
+    pub(super) saved: Edits,
+    pub(super) edits: Edits,
+    base_theme: Theme,
+    base_terminal: Terminal,
+    base_close_confirmation: CloseConfirmation,
+    base_shortcuts: Shortcuts,
+    pub(super) shortcuts: Shortcuts,
+}
+
+impl Draft {
+    pub(super) fn try_new(lua: &Source, edits: Edits) -> Result<Self> {
+        let (config, base_shortcuts) = parse_source(lua)?;
+        edits.validate()?;
+        let shortcuts = edits.apply_shortcuts(base_shortcuts.clone())?;
+
+        Ok(Self {
+            saved: edits.clone(),
+            edits,
+            base_theme: config.theme,
+            base_terminal: config.terminal,
+            base_close_confirmation: config.workspace.close_confirmation,
+            base_shortcuts,
+            shortcuts,
+        })
+    }
+
+    pub(super) fn close_confirmation(&self) -> CloseConfirmation {
+        self.edits
+            .close_confirmation
+            .unwrap_or(self.base_close_confirmation)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn option_key(&self) -> OptionKeyBehavior {
+        self.edits
+            .option_key
+            .unwrap_or(self.base_terminal.option_key)
+    }
+
+    pub(super) fn appearance(&self) -> (Theme, Terminal) {
+        let mut theme = self.base_theme.clone();
+        let mut terminal = self.base_terminal.clone();
+        self.edits.apply_appearance(&mut theme, &mut terminal);
+        (theme, terminal)
+    }
+
+    pub(super) fn set_color(&mut self, appearance: Appearance, slot: ColorSlot, rgb: Rgb) {
+        let inherited = slot.get(&self.base_theme.scheme(appearance).terminal);
+        let colors = self.edits.colors_mut(appearance);
+        if rgb.0 == inherited && !self.saved.colors(appearance).contains_key(&slot) {
+            colors.remove(&slot);
+        } else {
+            colors.insert(slot, rgb);
+        }
+    }
+
+    pub(super) fn set_font_family(&mut self, family: &str) -> Result<()> {
+        ensure!(
+            family.is_empty() || Terminal::valid_font_family(family),
+            "Enter a valid terminal font family."
+        );
+        let inherited = self.saved.font_family.is_none()
+            && self.base_terminal.font_family.as_deref() == Some(family);
+        self.edits.font_family = (!family.is_empty() && !inherited).then(|| family.to_owned());
+        Ok(())
+    }
+
+    pub(super) fn assign(&mut self, action: Builtin, key: Option<String>) -> Result<()> {
+        let mut edits = self.edits.clone();
+        let id = action.invocation();
+        if let Some(key) = key {
+            edits.shortcuts.insert(id.into(), key);
+        } else {
+            edits.shortcuts.remove(id);
+        }
+
+        let shortcuts = edits.apply_shortcuts(self.base_shortcuts.clone())?;
+        self.shortcuts = shortcuts;
+        self.edits = edits;
+        Ok(())
     }
 }
