@@ -43,6 +43,14 @@ impl Grid {
         self.pane_clock
             .preview(frame, self.layout_frame.as_ref(), cx);
     }
+
+    fn control_overlap(&self, workspace: PaneBounds, rect: PaneBounds) -> (f32, f32) {
+        let (left, right) = self.pane_viewport.controls;
+        (
+            left - layout::logical_pixels(rect.left),
+            right - layout::logical_pixels(workspace.right - rect.right),
+        )
+    }
 }
 const CURSOR_BLINK_MS: u64 = 500;
 
@@ -158,6 +166,34 @@ impl Surface {
         }
         height
     }
+
+    fn rect(
+        self,
+        tile: PaneBounds,
+        workspace: PaneBounds,
+        sidebar: Option<SidebarPosition>,
+    ) -> PaneBounds {
+        match self {
+            Self::Floating => tile,
+            Self::Card => {
+                let mut rect = with_workspace_gutters(tile, workspace);
+                match sidebar {
+                    Some(SidebarPosition::Left) if tile.left == 0 => rect.left = 0,
+                    Some(SidebarPosition::Right) if tile.right == workspace.right => {
+                        rect.right = workspace.right;
+                    }
+                    _ => {}
+                }
+
+                rect
+            }
+            Self::Plain | Self::Outline => PaneBounds {
+                right: tile.right - i32::from(tile.right < workspace.right),
+                bottom: tile.bottom - i32::from(tile.bottom < workspace.bottom),
+                ..tile
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,6 +210,18 @@ pub(crate) struct PaneViewport {
     controls: (f32, f32),
 }
 
+fn preview_layers(
+    layout: &Layout,
+    area: PaneBounds,
+    drag: Option<&PaneDrag>,
+) -> Option<Vec<Layer>> {
+    match drag {
+        Some(PaneDrag::Floating(drag)) => Some(layout.layers(area, Some(drag.preview), None)),
+        Some(PaneDrag::Split(drag)) => Some(layout.layers(area, None, Some(drag.preview()))),
+        Some(PaneDrag::Scroll(_) | PaneDrag::Sidebar(_)) | None => None,
+    }
+}
+
 struct PaneGrid {
     layers: Vec<Layer>,
     focus: Option<PaneId>,
@@ -188,6 +236,81 @@ struct GridStyle {
     several: bool,
 }
 
+impl GridStyle {
+    fn new(app: &Desktop, layers: &[Layer]) -> Self {
+        let single_surface = app.grid.pane_viewport.single_surface;
+        let several = layers.len() > 1 || layers.first().is_some_and(|layer| layer.tiles.len() > 1);
+        let settings = &app.settings.config.workspace;
+        let header = if !single_surface && app.sidebar.show_pane_headers(&app.settings) {
+            Header::Visible
+        } else if settings.reveal_header_on_hover {
+            Header::OnHover
+        } else {
+            Header::Hidden
+        };
+
+        let cards = !single_surface && !app.settings.pane_style.compact;
+        let focus_edge = several && settings.pane_focus_highlight.unwrap_or(cards);
+        let docked = if cards {
+            Surface::Card
+        } else if focus_edge {
+            Surface::Outline
+        } else {
+            Surface::Plain
+        };
+
+        Self {
+            docked,
+            header,
+            selected: Focus::Selected {
+                highlight: focus_edge,
+            },
+            unfocused: if several && app.settings.pane_style.dim_unfocused {
+                Focus::Dimmed
+            } else {
+                Focus::Normal
+            },
+            several,
+        }
+    }
+
+    fn measure(
+        &self,
+        app: &Desktop,
+        workspace: PaneBounds,
+        tile: Tile,
+        floating: bool,
+    ) -> MeasuredTile {
+        let (surface, header) = if floating {
+            (Surface::Floating, Header::Visible)
+        } else {
+            (self.docked, self.header)
+        };
+        let bounds = tile.bounds();
+        let rect = surface.rect(
+            bounds,
+            workspace,
+            app.sidebar.pane_sidebar_edge(&app.settings),
+        );
+        let under_controls = layout::logical_pixels(rect.top) < WINDOW_CONTROLS_HEIGHT
+            && (!app.grid.pane_viewport.single_surface || app.sidebar.focus_mode().is_some());
+        let controls = if under_controls {
+            app.grid.control_overlap(workspace, rect)
+        } else {
+            (0., 0.)
+        };
+        let title_layout = header::TitleLayout::new(app, tile, rect, surface, header, controls);
+        MeasuredTile {
+            rect,
+            surface,
+            header,
+            title_layout,
+            controls,
+            under_controls,
+        }
+    }
+}
+
 struct MeasuredTile {
     rect: PaneBounds,
     surface: Surface,
@@ -195,6 +318,18 @@ struct MeasuredTile {
     title_layout: header::TitleLayout,
     controls: (f32, f32),
     under_controls: bool,
+}
+
+impl MeasuredTile {
+    fn viewport(&self, app: &Desktop, tile: Tile) -> content::Viewport {
+        content::Viewport::new(
+            app,
+            tile,
+            self.rect,
+            self.surface,
+            self.title_layout.reserved_height(self.header),
+        )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,6 +349,15 @@ struct Cell {
     titlebar: bool,
 }
 
+fn joined_edges(rect: PaneBounds, floating: Option<PaneBounds>) -> Edges<bool> {
+    floating.map_or_default(|group| Edges {
+        left: rect.left > group.left,
+        top: rect.top > group.top,
+        right: rect.right < group.right,
+        bottom: rect.bottom < group.bottom,
+    })
+}
+
 impl Cell {
     const fn border(&self) -> f32 {
         self.layout.surface.border()
@@ -225,5 +369,63 @@ impl Cell {
 
     fn height(&self) -> f32 {
         layout::logical_pixels(self.layout.rect.height().max(1))
+    }
+}
+
+impl Desktop {
+    pub(crate) fn cancel_pane_drag(&mut self) {
+        self.grid.layout_frame = None;
+        self.cancel_sidebar_resize();
+
+        if matches!(
+            self.input.drag.pane.take(),
+            Some(PaneDrag::Split(_) | PaneDrag::Floating(_))
+        ) {
+            self.fit_drag_terminals();
+        }
+    }
+
+    pub(crate) fn fit_drag_terminals(&mut self) {
+        let (width, height) = self.grid.pane_viewport.size;
+        let workspace = PaneBounds::new(width, height);
+        self.fit_layers(
+            workspace,
+            &self.workspace.drag_layers(&self.input, workspace),
+        );
+    }
+
+    fn fit_layers(&mut self, workspace: PaneBounds, layers: &[Layer]) {
+        let style = GridStyle::new(self, layers);
+        for layer in layers {
+            for &tile in &layer.tiles {
+                let viewport = style
+                    .measure(self, workspace, tile, layer.floating.is_some())
+                    .viewport(self, tile);
+                if let Some(pane) = self.workspace.panes.get_mut(&tile.id) {
+                    pane.fit_terminal(tile, &self.settings.terminal_metrics, &viewport);
+                }
+            }
+        }
+    }
+}
+
+impl Sidebar {
+    fn pane_sidebar_edge(&self, settings: &Settings) -> Option<SidebarPosition> {
+        self.tabs_open()
+            .then_some(settings.config.workspace.sidebar_position)
+    }
+
+    pub(crate) fn show_pane_headers(&self, settings: &Settings) -> bool {
+        settings
+            .pane_style
+            .headers(&settings.config.workspace, self.tabs_open())
+    }
+}
+
+impl WorkspaceView {
+    pub(crate) fn drag_layers(&self, input: &InputState, workspace: PaneBounds) -> Vec<Layer> {
+        let layout = self.display_layout();
+        preview_layers(&layout, workspace, input.drag.pane.as_ref())
+            .unwrap_or_else(|| transition::settled_layers(&layout, workspace))
     }
 }

@@ -118,6 +118,20 @@ impl Desktop {
         width.min(limit(window_width))
     }
 
+    pub(crate) fn cancel_sidebar_resize(&mut self) {
+        if let Some(PaneDrag::Sidebar(drag)) = self
+            .input
+            .drag
+            .pane
+            .take_if(|drag| matches!(drag, PaneDrag::Sidebar(_)))
+            && self.grid.pane_viewport.size != drag.grid
+            && !self.workspace.layout().is_empty()
+        {
+            self.grid.pane_viewport.size = drag.grid;
+            self.fit_drag_terminals();
+        }
+    }
+
     pub(crate) fn set_sidebar_width(&mut self, width: i32, cx: &mut Context<Self>) {
         let configured = self.settings.config.workspace.sidebar_width;
         self.machines.update(cx, |hosts, cx| {

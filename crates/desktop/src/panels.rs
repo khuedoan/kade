@@ -25,3 +25,25 @@ pub(crate) struct Dock {
 
     watching: bool,
 }
+
+impl Desktop {
+    pub(crate) fn panel_width(&self, width: i32, cx: &App) -> i32 {
+        if self.sidebar.focus_mode().is_some() {
+            return 0;
+        }
+
+        let available = width - self.docked_sidebar_width(width, cx);
+        let desired = self
+            .machines
+            .host_state(cx)
+            .and_then(|hosts| hosts.open_panel.as_deref())
+            .and_then(|name| self.settings.config.panel_width(name))
+            .unwrap_or(0);
+
+        if available < 480 {
+            0
+        } else {
+            desired.min(available - 280)
+        }
+    }
+}
