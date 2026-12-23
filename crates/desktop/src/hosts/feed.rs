@@ -1,8 +1,10 @@
 //! Share one set of host subscriptions for the lifetime of its windows.
+use crate::hosts::HostViewId;
 
 use super::{Desktop, Host};
 use crate::diagnostics::network::{History, Route};
 use crate::hosts::forwarding::Forwards;
+use crate::platform;
 use crate::resume::{HostViews, ViewPreferences};
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task, WeakEntity};
@@ -13,6 +15,7 @@ use kade_client::{Connection, Error};
 use kade_protocol::BootId;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 struct HostClients {
     hub: Hub,
@@ -66,6 +69,57 @@ pub(crate) struct Joined {
     pub(crate) feed: Entity<Feed>,
     pub(crate) first: bool,
     pub(crate) saved: Option<Checkpoint<ViewPreferences>>,
+}
+
+pub(crate) fn join_host(host: &mut Host, cx: &mut Context<Desktop>) -> Joined {
+    HostClients::install(cx);
+    let key = host.identity().to_owned();
+    let member = cx.weak_entity();
+    let views = cx
+        .global_mut::<HostClients>()
+        .views
+        .entry(key.clone())
+        .or_default();
+    views.retain(|view| view.upgrade().is_some());
+    let owner = views.first().and_then(WeakEntity::upgrade);
+    views.push(member.clone());
+
+    let (feed, saved) = if let Some(view) = &owner {
+        let workspace = &view.read(cx).workspace;
+        let feed = workspace.feed().expect("a native view has a host feed");
+        (feed.clone(), workspace.checkpoint())
+    } else {
+        let (views, saved) = HostViews::open(host, HostViewId::current(cx));
+        (cx.new(|cx| Feed::new(host.clone(), views, cx)), saved)
+    };
+    feed.update(cx, |shared, cx| shared.reauthorize(host.clone(), cx));
+    *host = feed.read(cx).host.clone();
+
+    cx.on_release(move |app, cx| {
+        let clients = cx.global_mut::<HostClients>();
+        let Some(views) = clients.views.get_mut(&key) else {
+            return;
+        };
+
+        views.retain(|view| *view != member && view.upgrade().is_some());
+        if views.is_empty() {
+            clients.views.remove(&key);
+            clients.hub.disconnect(&key);
+        } else if let Some(next) = views[0].upgrade() {
+            app.workspace.release_view(HostViewId::of(&next));
+            if app.client_control.owns_host_events() {
+                app.transfer_host_events(next, cx);
+            }
+        }
+        platform::refresh_badge(cx);
+    })
+    .detach();
+
+    Joined {
+        feed,
+        first: owner.is_none(),
+        saved,
+    }
 }
 
 pub(crate) struct Feed {
@@ -193,5 +247,18 @@ impl Feed {
             .disconnect(self.host.identity());
         *self = Self::new(host, Rc::clone(&self.views), cx);
         cx.emit(Change::Disconnected);
+    }
+}
+
+impl Desktop {
+    fn receive_activity(&mut self, activity: Arc<HostActivity>, cx: &mut Context<Self>) {
+        platform::refresh_badge(cx);
+        if Arc::ptr_eq(self.workspace.host_activity(), &activity) {
+            return;
+        }
+        if self.workspace.host_activity().feed() == ActivityFeed::Live {
+            self.show_host_program_notice(&activity, cx);
+        }
+        self.workspace.record_host_activity(activity);
     }
 }

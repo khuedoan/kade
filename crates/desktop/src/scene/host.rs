@@ -2,10 +2,13 @@
 
 use super::{Driver, GridSize};
 use crate::session::{Event, PaneEvent, SceneViewer, Viewer, scene_process};
+use anyhow::{Result, anyhow};
 use async_channel::Sender;
 use gpui::{App, ClipboardItem};
 use kade_client::workspace::CatalogEdit;
 use kade_client::{PaneBinding, PaneId};
+use kade_protocol::api::activity::PaneActivity;
+use kade_protocol::terminal::ProgramStatus;
 pub use kade_protocol::terminal::{Event as TerminalEvent, Input};
 use std::cell::RefCell;
 
@@ -19,6 +22,23 @@ pub enum HostEvent {
     Reconnecting,
 }
 
+impl HostEvent {
+    fn into_event(self, viewer: Viewer) -> Event {
+        let event = match self {
+            Self::Ready => TerminalEvent::Resumed,
+            Self::Terminal(event) => event,
+            Self::Reconnecting => return Event::Pane(viewer, PaneEvent::Reconnecting),
+        };
+        Event::Pane(
+            viewer,
+            PaneEvent::Terminal {
+                generation: 1,
+                event,
+            },
+        )
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Services {
     clipboard: RefCell<Option<String>>,
@@ -28,6 +48,10 @@ pub(crate) struct Services {
 }
 
 impl Services {
+    pub(crate) const fn connects_immediately(&self) -> bool {
+        !self.delay_catalog
+    }
+
     pub(crate) fn read_clipboard(&self) -> Option<ClipboardItem> {
         self.clipboard
             .borrow()
@@ -45,4 +69,123 @@ pub struct HostStream {
     pane: PaneId,
     viewer: Viewer,
     events: Sender<Event>,
+}
+
+impl HostStream {
+    /// Wait for channel capacity on a producer task without blocking the foreground.
+    ///
+    /// # Errors
+    /// Returns an error when the desktop receiver has gone away.
+    pub async fn send(&self, event: HostEvent) -> Result<()> {
+        self.events
+            .send(event.into_event(self.viewer.clone()))
+            .await
+            .map_err(|_| anyhow!("desktop closed for pane {:?}", self.pane))
+    }
+}
+
+impl Driver {
+    /// Publish a complete host report independently of terminal output.
+    ///
+    /// # Errors
+    /// Fails if a pane or the host is gone.
+    pub fn activity(&self, programs: &[(PaneId, &ProgramStatus)], cx: &mut App) -> Result<()> {
+        self.desktop.update(cx, |app, cx| {
+            let catalog = app
+                .workspace
+                .catalog()
+                .live()
+                .ok_or_else(|| anyhow!("offline scene"))?;
+            let mut rows = Vec::new();
+            for &(pane, status) in programs {
+                let name = &app
+                    .workspace
+                    .panes()
+                    .get(&pane)
+                    .ok_or_else(|| anyhow!("unknown pane"))?
+                    .resource;
+                let session = catalog.sessions.first();
+                rows.push(PaneActivity {
+                    session_id: session.map(|s| s.id),
+                    session: session.map(|s| s.name.clone()),
+                    address: scene_process(name),
+                    pane: name.clone(),
+                    title: name.clone(),
+                    tab: None,
+                    program: status.heading().map(str::to_owned),
+                    program_name: status.program_name(),
+                    activity: status.activity(),
+                    summary: status.activity_detail(),
+                });
+            }
+            let activity =
+                app.workspace
+                    .host_activity()
+                    .report(catalog, rows, cx.background_executor().now());
+            app.workspace.record_host_activity(activity);
+            cx.notify();
+            Ok(())
+        })
+    }
+
+    /// Create a sender that can move to the same background executor as a host reader.
+    ///
+    /// # Errors
+    /// Returns an error if the pane has already closed.
+    pub fn source(&self, pane: PaneId, cx: &App) -> Result<HostStream> {
+        let app = self.desktop.read(cx);
+        let viewer = app
+            .workspace
+            .panes()
+            .get(&pane)
+            .and_then(|pane| pane.tx.as_ref())
+            .ok_or_else(|| anyhow!("no viewer for pane {pane:?}"))?
+            .viewer();
+
+        Ok(HostStream {
+            pane,
+            viewer,
+            events: app.workspace.scene_event_sender(),
+        })
+    }
+
+    /// Submit a decoded reply through the production queue and batch scheduler.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown pane or a full or closed event channel.
+    pub fn enqueue(&self, pane: PaneId, event: HostEvent, cx: &App) -> Result<()> {
+        let source = self.source(pane, cx)?;
+        source
+            .events
+            .try_send(event.into_event(source.viewer))
+            .map_err(|error| anyhow!("pane {pane:?}: {error}"))
+    }
+
+    /// Consume the PTY size sent to the managed launch worker, if admitted.
+    pub fn take_launch_size(&self, pane: PaneId, cx: &App) -> Option<GridSize> {
+        self.desktop
+            .read(cx)
+            .workspace
+            .panes()
+            .get(&pane)?
+            .scene_viewer
+            .as_ref()?
+            .take_launch_size()
+    }
+
+    /// Consume the viewer's queued input, including the latest coalesced resize.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown pane or a window outside the scene.
+    pub fn drain(&self, pane: PaneId, cx: &App) -> Result<Vec<Input>> {
+        use anyhow::Context as _;
+
+        let app = self.desktop.read(cx);
+        app.workspace
+            .panes()
+            .get(&pane)
+            .and_then(|pane| pane.tx.as_ref().and(pane.scene_viewer.as_ref()))
+            .map(SceneViewer::drain)
+            .context("no input stream for this pane")
+    }
 }

@@ -10,7 +10,7 @@ mod shared;
 mod windows;
 
 pub(crate) use self::deck::{RemoteView, activate};
-pub(super) use self::feed::Feed;
+pub(super) use self::feed::{Feed, join_host};
 pub(crate) use self::preferences::initial_windows;
 pub(crate) use self::remote::RemoteConnections;
 pub(crate) use self::windows::WindowSpec;
@@ -347,6 +347,28 @@ impl Machines {
 
             cx.notify();
         });
+    }
+
+    pub(crate) fn host_in_foreground(
+        &self,
+        workspace: &WorkspaceView,
+        cx: &Context<Desktop>,
+    ) -> bool {
+        let Some(window) = cx.active_window() else {
+            return false;
+        };
+        if Some(window) == self.host_window(cx).map(Into::into) {
+            return self.is_visible_host(cx);
+        }
+        let Some(feed) = workspace.feed() else {
+            return false;
+        };
+        window
+            .downcast::<HostDeck>()
+            .and_then(|other| other.read(cx).ok())
+            .is_some_and(|deck| {
+                deck.hosts.read(cx).active_view().read(cx).workspace.feed() == Some(feed)
+            })
     }
 
     pub(crate) fn update(
