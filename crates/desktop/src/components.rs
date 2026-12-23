@@ -2,6 +2,7 @@
 
 pub(crate) mod buttons;
 pub(crate) mod feedback;
+mod indicators;
 pub(crate) mod query_field;
 
 /// Shared header, toolbar, sidebar and pane controls.
