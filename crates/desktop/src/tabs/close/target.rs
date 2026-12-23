@@ -1,5 +1,7 @@
 use crate::settings::Settings;
+use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
+use anyhow::{Result, bail, ensure};
 use kade_client::PaneId;
 use kade_client::session::structure::{PaneClose, Rejection};
 use kade_client::workspace::close::TabClose;
@@ -198,4 +200,87 @@ impl SessionContents {
 
 fn contains(view: &WorkspaceView, window: &WindowView, process: ProcessRef) -> bool {
     window.layout.blocks.contains(&process.block) && view.catalog().process_name(process).is_some()
+}
+
+impl Desktop {
+    pub(super) fn apply_close(&mut self, close: CloseRequest) -> Result<()> {
+        ensure!(close.same_run(&self.workspace), CHANGED);
+
+        match close.target {
+            Target::Tabs { active, tabs } => {
+                let indices: Vec<_> = tabs
+                    .iter()
+                    .filter_map(|tab| self.workspace.tabs().position(tab.id()))
+                    .collect();
+                let catalog = self.workspace.catalog();
+                let request = match catalog.close_tabs(active, tabs, close.name) {
+                    Err(Rejection::TabChanged) => bail!(CHANGED),
+                    result => result?,
+                };
+                let work = catalog.close_work(self.workspace.host(), request)?;
+
+                self.workspace
+                    .hold_tab_close_input(&mut self.input, &indices);
+                self.workspace.start(work);
+            }
+            Target::Panes {
+                tab,
+                session,
+                panes,
+            } => {
+                ensure!(
+                    self.workspace.catalog().tab(tab).is_some_and(|window| {
+                        window.session == session
+                            && panes
+                                .iter()
+                                .all(|pane| contains(&self.workspace, window, pane.process))
+                    }),
+                    CHANGED
+                );
+                let mut layout = self.workspace.layout().clone();
+                let hold_input = self.workspace.tabs().current().id == tab
+                    && layout.focused().is_some_and(|id| {
+                        let process = self.workspace.panes()[&id].process;
+                        panes.iter().any(|pane| Some(pane.process) == process)
+                    });
+                if hold_input {
+                    layout.retain(|id| {
+                        let process = self.workspace.panes()[&id].process;
+                        !panes.iter().any(|pane| Some(pane.process) == process)
+                    });
+                }
+
+                self.submit_pane_close(tab, panes)?;
+                if hold_input && layout.is_empty() {
+                    let active = self.workspace.tabs().active();
+                    self.workspace
+                        .hold_tab_close_input(&mut self.input, &[active]);
+                } else if hold_input {
+                    self.workspace
+                        .hold_close_input(&mut self.input, layout.focused());
+                }
+            }
+            Target::Session {
+                id,
+                focus,
+                contents,
+            } => {
+                let catalog = self.workspace.catalog();
+                ensure!(
+                    SessionContents::read(&self.workspace, id).as_ref() == Some(&contents)
+                        && contents.windows.iter().all(|&id| {
+                            catalog.tab(id).zip(catalog.visible_tab(id)).is_some_and(
+                                |(tab, projected)| tab.layout.blocks == projected.layout.blocks,
+                            )
+                        }),
+                    CHANGED
+                );
+                let request = catalog.close_session(id, focus)?;
+                let work = catalog.close_work(self.workspace.host(), request)?;
+                self.workspace.start(work);
+            }
+        }
+
+        Ok(())
+    }
 }

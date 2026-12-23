@@ -20,6 +20,12 @@ pub(crate) enum PendingInput {
     Overflowed,
 }
 
+impl Default for PendingInput {
+    fn default() -> Self {
+        Self::Recording(Vec::new())
+    }
+}
+
 impl PendingInput {
     pub(crate) fn push(&mut self, event: impl FnOnce() -> PendingEvent) -> Result<(), ()> {
         let Self::Recording(events) = self else {
