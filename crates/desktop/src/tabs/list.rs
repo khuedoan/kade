@@ -115,4 +115,21 @@ impl WorkspaceView {
             session,
         })
     }
+
+    pub(crate) fn tab_action_label(&self, settings: &Settings, target: WindowId) -> Option<&str> {
+        Some(match self.tab_selection(target)? {
+            TabSelection::Attached(index) => self.tab_label(settings, &self.tabs()[index]),
+            TabSelection::Hosted(id) => self.hosted_tab_label(settings, self.catalog().tab(id)?),
+        })
+    }
+
+    pub(crate) fn tab_selection(&self, target: WindowId) -> Option<TabSelection> {
+        if let Some(index) = self.tabs().position(target) {
+            return Some(TabSelection::Attached(index));
+        }
+        (self.catalog().connected()
+            && self.can_open_tab(target)
+            && self.catalog().tab(target).is_some())
+        .then_some(TabSelection::Hosted(target))
+    }
 }
