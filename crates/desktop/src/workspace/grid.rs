@@ -1,5 +1,6 @@
 mod clock;
 mod content;
+mod decoration;
 mod drop;
 mod find;
 mod header;
@@ -419,6 +420,14 @@ fn joined_edges(rect: PaneBounds, floating: Option<PaneBounds>) -> Edges<bool> {
 impl Cell {
     const fn selected(&self) -> bool {
         self.focus.is_selected()
+    }
+
+    fn inner_radius(&self) -> f32 {
+        if matches!(self.layout.surface, Surface::Floating | Surface::Card) {
+            chrome::metrics::pane_radius(self.border())
+        } else {
+            0.
+        }
     }
 
     const fn border(&self) -> f32 {

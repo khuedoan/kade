@@ -1,8 +1,20 @@
 use super::header::{LABEL_WIDTH, LABEL_WITH_ICON};
 use super::{Cell, Focus, Header, Surface};
+use crate::actions::{Command, Page, Palette};
+use crate::blocks::terminal::pane::Pane;
 use crate::components::buttons::Tool;
+use crate::components::chrome::metrics;
+use crate::components::{buttons, chrome};
+use crate::layout::Layout;
 use crate::theme::{self, Ui};
+use crate::window::{Desktop, titlebar};
+use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
+use gpui::{
+    Div, MouseButton, MouseDownEvent, Pixels, Point, Role, SharedString, Stateful, Window, div, px,
+};
+use kade_client::workspace::directory_detail;
+use kade_config::commands::Builtin;
 
 #[derive(Clone, Copy)]
 pub(super) struct Actions {
@@ -13,4 +25,228 @@ pub(super) struct Actions {
 struct ActionSlots {
     leading: [Option<Tool>; 4],
     close: Option<Tool>,
+}
+
+impl Actions {
+    pub(super) fn new(layout: &Layout) -> Self {
+        let splits = layout.has_splits();
+        let layer = if layout.focused_is_floating() {
+            Some(Tool::Dock)
+        } else {
+            splits.then_some(Tool::Float)
+        };
+        let zoom = if layout.zoomed() {
+            Some(Tool::Restore)
+        } else {
+            splits.then_some(Tool::Zoom)
+        };
+
+        Self { layer, zoom }
+    }
+
+    fn slots(self, width: f32, focus: Focus) -> ActionSlots {
+        let selected = focus.is_selected();
+
+        let split = selected && width >= 220.;
+        let close = selected && self.layer.is_some() && width >= 168.;
+
+        ActionSlots {
+            leading: [
+                split.then_some(Tool::SplitRight),
+                split.then_some(Tool::SplitDown),
+                self.layer.filter(|_| selected && width >= 288.),
+                self.zoom.filter(|_| selected && width >= 144.),
+            ],
+            close: close.then_some(Tool::ClosePane),
+        }
+    }
+}
+
+impl Cell {
+    fn title_label(
+        &self,
+        workspace: &WorkspaceView,
+        pane: &Pane,
+        ui: Ui,
+        name: &SharedString,
+    ) -> Div {
+        let width = self.layout.title_layout.width;
+        if width < LABEL_WIDTH {
+            return div().h_full().min_w_0().flex_1();
+        }
+
+        let icon = (width >= LABEL_WITH_ICON).then(|| {
+            let color = if self.selected() { ui.title } else { ui.muted };
+            div()
+                .flex_shrink_0()
+                .child(buttons::icon(
+                    workspace.pane_icon(pane),
+                    metrics::ICON,
+                    color,
+                ))
+                .into_any_element()
+        });
+
+        let detail = directory_detail(name, workspace.pane_directory(pane));
+        chrome::pane_title(ui, name.clone(), detail, icon)
+    }
+
+    pub(super) fn title(
+        &self,
+        app: &Desktop,
+        canvas: u32,
+        inline_find: Option<Div>,
+        window: &Window,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        let id = self.id;
+        let pane = &app.workspace.panes[&id];
+        let color = pane.screen().and_then(|screen| screen.header_color());
+        let base = app.settings.ui();
+
+        let floating = self.layout.surface == Surface::Floating;
+        let float_header =
+            floating || (app.workspace.layout().zoomed() && app.workspace.layout().is_floating(id));
+        let titlebar = self.titlebar;
+        let background = color.or_else(|| (floating && canvas != base.canvas).then_some(canvas));
+        let ui = background.map_or(base, |bg| theme::program_header(base, bg));
+
+        let width = self.layout.title_layout.width;
+
+        let name: SharedString =
+            if app.workspace.host.is_remote() || app.other_hosts(cx).next().is_some() {
+                format!(
+                    "{} · {}",
+                    app.workspace.host_display_name(),
+                    app.workspace.pane_label(pane)
+                )
+                .into()
+            } else {
+                app.workspace.pane_label(pane).to_owned().into()
+            };
+        let select = move |app: &mut Desktop,
+                           event: &MouseDownEvent,
+                           w: &mut Window,
+                           cx: &mut Context<Desktop>| {
+            if app.workspace.focused_display_pane() != Some(id) {
+                app.focus_id(id, cx);
+            }
+
+            if float_header && event.click_count == 2 {
+                app.run(&Command::from(Builtin::ZoomOrRestorePane), w, cx);
+            }
+            cx.stop_propagation();
+        };
+
+        let show_label = width >= LABEL_WIDTH;
+        let title = self
+            .title_label(&app.workspace, pane, ui, &name)
+            .when(!titlebar && !floating, Styled::flex_grow_1)
+            .when(titlebar && self.drag_handle && width >= 144., |title| {
+                title.pr(px(chrome::PANE_HEADER_HEIGHT / 2.))
+            })
+            .id(("pane-title", id.get()))
+            .when(self.drag_handle, |title| {
+                let title = title
+                    .cursor_move()
+                    .role(Role::Group)
+                    .aria_label(format!("Drag pane {name}"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(select));
+                app.workspace.draggable_pane(ui, title, id, name, cx)
+            });
+
+        let indicator = pane
+            .indicator(
+                ui,
+                &app.settings.config.workspace,
+                app.workspace.marks(app.workspace.tabs.current().id).muted,
+            )
+            .filter(|_| width >= metrics::PANE_BUTTON + metrics::ACTIVITY_DOT);
+        self.header(ui, title, indicator, color)
+            .when(!show_label, Styled::gap_0)
+            .when(titlebar || float_header, |header| {
+                header.when(floating, Styled::cursor_move).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, event: &MouseDownEvent, w, cx| {
+                        if float_header && event.click_count == 2 {
+                            select(app, event, w, cx);
+                        } else if floating {
+                            app.start_floating_drag(id, None, event, w, cx);
+                        } else if titlebar {
+                            titlebar::titlebar_press(event, w, cx);
+                        }
+                    }),
+                )
+            })
+            .children(inline_find)
+            .child(self.actions(app, ui, width, window, cx))
+    }
+
+    fn actions(
+        &self,
+        app: &Desktop,
+        ui: Ui,
+        width: f32,
+        window: &Window,
+        cx: &Context<Desktop>,
+    ) -> Div {
+        use crate::components::chrome::Pressable as _;
+
+        let id = self.id;
+
+        let controls = Ui {
+            title: ui.muted,
+            ..ui
+        };
+        let slots = self.title_actions.slots(width, self.focus);
+
+        let compact = |button: Stateful<Div>| {
+            button
+                .size(px(metrics::PANE_BUTTON))
+                .flex_shrink_0()
+                .opacity(0.7)
+        };
+        let button = |tool| {
+            app.pane_action_button(controls, tool, window, cx)
+                .map(compact)
+        };
+
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .children(slots.leading.into_iter().flatten().map(button))
+            .child(
+                buttons::pane_button(controls, "pane-menu", "ellipsis", "Pane actions")
+                    .debug_selector(|| format!("pane-menu-{id}"))
+                    .map(compact)
+                    .on_press(
+                        cx.listener(move |app, position: &Option<Point<Pixels>>, _, cx| {
+                            app.overlay
+                                .dismiss_palette(&mut app.workspace, &mut app.input);
+                            if app.workspace.focused_display_pane() != Some(id) {
+                                app.focus_id(id, cx);
+                            }
+
+                            app.overlay.open_palette(
+                                &mut app.workspace,
+                                &mut app.input,
+                                Palette {
+                                    page: Page::PaneActions(*position),
+                                    ..Palette::default()
+                                },
+                            );
+                            cx.notify();
+                        }),
+                    ),
+            )
+            .children(slots.close.map(button))
+            .when(
+                !self.selected() && self.layout.header == Header::Visible,
+                |row| {
+                    row.opacity(0.)
+                        .group_hover("pane", |style| style.opacity(1.))
+                },
+            )
+    }
 }
