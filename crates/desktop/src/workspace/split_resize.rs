@@ -50,3 +50,18 @@ pub(crate) struct SplitDrag {
     haptic_feedback: bool,
     moved: bool,
 }
+
+impl SplitDrag {
+    pub(super) const fn preview(self) -> Divider {
+        let mut divider = self.divider;
+        divider.offset = self.offset;
+        divider
+    }
+}
+
+pub(super) fn cursor(style: Div, axis: SplitAxis) -> Div {
+    match axis {
+        SplitAxis::Horizontal => style.cursor_col_resize(),
+        SplitAxis::Vertical => style.cursor_row_resize(),
+    }
+}

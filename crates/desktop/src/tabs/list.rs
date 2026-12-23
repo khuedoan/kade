@@ -1,8 +1,14 @@
 //! Tabs available from a window.
 
 use super::TabSelection;
+use crate::actions::{
+    Command, MenuTab, Page, Palette, PaletteItems, SessionTabs, TabAction, TabHost, TabMark,
+};
 use crate::settings::Settings;
+use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
+use crate::{actions, connection};
+use gpui::{App, Context, Window};
 use kade_protocol::api::window::WindowView;
 use kade_protocol::{SessionId, WindowId};
 
@@ -17,6 +23,37 @@ pub(crate) struct ListedTab<'tab> {
     pub(crate) index: Option<usize>,
     pub(crate) hosted: Option<&'tab WindowView>,
     pub(crate) session: Option<SessionId>,
+}
+
+impl Desktop {
+    pub(crate) fn open_tab_picker(&mut self, notice: Option<String>, cx: &Context<Self>) {
+        let session = self.workspace.preferences().session_scope;
+        let target = self
+            .workspace
+            .active_tab_in_scope()
+            .then(|| Command::OpenTab(self.workspace.tabs().current().id));
+        let palette = Palette {
+            notice,
+            page: Page::Tabs {
+                other: self.other_tab_hosts(cx),
+                session,
+            },
+            target,
+            ..Default::default()
+        };
+        self.overlay
+            .open_palette(&mut self.workspace, &mut self.input, palette);
+    }
+
+    pub(crate) fn other_tab_hosts(&self, cx: &Context<Self>) -> Vec<TabHost> {
+        self.other_hosts(cx)
+            .map(|(view, app)| TabHost {
+                view,
+                host: app.workspace.host_display_name(),
+                location: connection::location(app.workspace.host()),
+            })
+            .collect()
+    }
 }
 
 impl WorkspaceView {
