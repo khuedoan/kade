@@ -150,3 +150,6 @@ fn palette_index(index: &str) -> Result<u8, ParseIntError> {
     }
     index.parse()
 }
+
+#[cfg(test)]
+mod tests;
