@@ -1,10 +1,12 @@
 use super::drag::PaneDrag;
+use crate::components::feedback::Feedback;
 use crate::components::navigation::PaneBounds;
 use crate::layout::{self, Divider, Layout};
 #[cfg(target_os = "macos")]
 use crate::platform::macos;
 use crate::window;
 use crate::window::Desktop;
+use crate::workspace::WorkspaceView;
 use gpui::accesskit::ActionData;
 use gpui::prelude::*;
 use gpui::{
@@ -12,6 +14,7 @@ use gpui::{
     Pixels, Point, Role, Size, Stateful, Window, div, px, size,
 };
 use kade_client::PaneId;
+use kade_client::session::structure::Rejection;
 use kade_config::commands::{Direction, SplitStep};
 use kade_protocol::{ProcessRef, WindowId};
 
@@ -285,5 +288,133 @@ pub(super) fn cursor(style: Div, axis: SplitAxis) -> Div {
     match axis {
         SplitAxis::Horizontal => style.cursor_col_resize(),
         SplitAxis::Vertical => style.cursor_row_resize(),
+    }
+}
+
+fn split_drags(
+    dividers: Vec<Divider>,
+    minimum: impl Fn(PaneId) -> Size<i32>,
+) -> impl DoubleEndedIterator<Item = SplitDrag> {
+    let mut branches = Vec::new();
+    let mut outer = None;
+    let mut nested = Vec::with_capacity(dividers.len().saturating_sub(1));
+
+    for (index, divider) in dividers.into_iter().enumerate().rev() {
+        let mut branch = |id| {
+            branches
+                .pop_if(|(first, _)| *first == id)
+                .map_or_else(|| minimum(id), |(_, extent)| extent)
+        };
+        let first = branch(divider.first);
+        let second = branch(divider.second);
+
+        let along = |extent: Size<i32>| match divider.axis {
+            SplitAxis::Horizontal => extent.width,
+            SplitAxis::Vertical => extent.height,
+        };
+        let leading = along(first);
+        let trailing = along(second);
+
+        let drag = if leading.saturating_add(trailing) > divider.span() {
+            SplitDrag::new(
+                divider,
+                Point::default(),
+                along(minimum(divider.first)),
+                along(minimum(divider.second)),
+            )
+        } else {
+            SplitDrag::new(divider, Point::default(), leading, trailing)
+        };
+
+        if index == 0 {
+            outer = Some(drag);
+            break;
+        }
+
+        let span = divider.minimum_split_span(leading, trailing);
+        let extent = match divider.axis {
+            SplitAxis::Horizontal => size(span, first.height.max(second.height)),
+            SplitAxis::Vertical => size(first.width.max(second.width), span),
+        };
+        branches.push((divider.first, extent));
+        nested.push(drag);
+    }
+
+    outer.into_iter().chain(nested.into_iter().rev())
+}
+
+fn keyboard_split(
+    layout: &Layout,
+    workspace: PaneBounds,
+    adjustment: Adjustment,
+    minimum: impl Fn(PaneId) -> Size<i32>,
+) -> Option<(SplitDrag, i32)> {
+    let focus = layout.focused()?;
+    let (tile, dividers) = layout
+        .layers(workspace, None, None)
+        .into_iter()
+        .find_map(|layer| {
+            let tile = layer.tiles.into_iter().find(|tile| tile.id == focus)?;
+            Some((tile.bounds(), layer.dividers))
+        })?;
+    split_drags(dividers, minimum).rev().find_map(|drag| {
+        let offset = match adjustment {
+            Adjustment::Step(step) => {
+                if ![drag.divider.first, drag.divider.second].contains(&focus) {
+                    return None;
+                }
+                drag.step_offset(focus, step)
+            }
+            Adjustment::Edge(edge, ratio) => drag.edge_offset(tile, edge, ratio)?,
+        };
+        Some((drag, offset))
+    })
+}
+
+impl Desktop {
+    fn minimum_pane_size(&self, id: PaneId) -> Size<i32> {
+        let Some(pane) = self.workspace.panes.get(&id) else {
+            use crate::components::chrome::{self, metrics};
+            return size(
+                layout::whole_units(metrics::BUTTON * 5.),
+                layout::whole_units(chrome::PANE_HEADER_HEIGHT * 3.),
+            );
+        };
+        let insets = pane.terminal_insets;
+        let metrics = &self.settings.terminal_metrics;
+
+        size(
+            layout::whole_units(
+                metrics
+                    .cell_width
+                    .mul_add(20., insets.width)
+                    .max(pane.minimum_title_width)
+                    .ceil(),
+            ),
+            layout::whole_units(metrics.line_height.mul_add(5., insets.height).ceil()),
+        )
+    }
+}
+
+impl WorkspaceView {
+    fn resize_target(&self, feedback: &mut Feedback, source: Divider) -> Option<ResizeTarget> {
+        let Some(divider) = self.file_panes.terminal_divider(source) else {
+            return Some(ResizeTarget::File);
+        };
+
+        let tab = self.active_editor()?;
+        let first = self.panes.get(&divider.first)?.process?;
+        let second = self.panes.get(&divider.second)?.process?;
+        if !self.catalog.can_resize(tab.id, &first, &second) {
+            feedback.defer(Rejection::Full.to_string());
+            return None;
+        }
+
+        let hosted = HostedDivider {
+            tab: tab.id,
+            first,
+            second,
+        };
+        Some(ResizeTarget::Terminal { divider, hosted })
     }
 }
