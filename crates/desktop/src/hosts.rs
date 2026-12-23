@@ -16,7 +16,7 @@ use crate::actions::Confirmation;
 use crate::connection::Host;
 use crate::sidebar::Sidebar;
 use crate::sidebar::filter::{Choice, Filters};
-use crate::window::update_if_alive;
+use crate::window::{Desktop, update_if_alive};
 use crate::workspace::{View, WorkspaceView};
 use gpui::prelude::*;
 use gpui::{App, Entity, EntityId, ScrollHandle, WeakEntity, Window, WindowHandle};
@@ -36,4 +36,44 @@ impl HostViewId {
     pub(crate) fn fixture(value: u64) -> Self {
         Self(EntityId::from(value))
     }
+}
+
+/// A Kade window with a shared host list and an active desktop.
+#[cfg_attr(
+    not(feature = "scene"),
+    expect(
+        unreachable_pub,
+        reason = "Only isolated scenes expose the typed GPUI root"
+    )
+)]
+pub struct HostDeck {
+    hosts: Entity<Hosts>,
+    title: String,
+}
+
+pub(crate) struct Hosts {
+    views: Vec<HostView>,
+    order: Vec<String>,
+
+    sidebar_filter: String,
+    filters: Filters<HostViewId>,
+    pub(crate) sidebar_width: super::sidebar::resize::SidebarWidth,
+    pub(crate) tab_scroll: ScrollHandle,
+    pub(crate) activity_scroll: Option<ScrollHandle>,
+
+    active: HostViewId,
+    window: WindowHandle<HostDeck>,
+    pub(crate) focus_history: FocusHistory,
+    pub(crate) open_panel: Option<String>,
+}
+
+struct HostView {
+    identity: String,
+    desktop: Entity<Desktop>,
+}
+
+/// The other machines in the same window.
+pub(crate) struct Machines {
+    pub(crate) hosts: WeakEntity<Hosts>,
+    pub(crate) access: Access,
 }

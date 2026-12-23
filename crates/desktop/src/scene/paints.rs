@@ -1,5 +1,6 @@
 //! Count real paints separately from GPUI replays in one in-memory workspace.
 
+use super::Workspace;
 use kade_client::PaneId;
 use std::cell::RefCell;
 use std::collections::BTreeMap;

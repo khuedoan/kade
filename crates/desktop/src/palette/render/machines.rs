@@ -1,4 +1,4 @@
-use super::{Command, Page, Palette, buttons};
+use super::{Command, Desktop, Page, Palette, buttons};
 use crate::components::chrome::Pressable as _;
 use crate::theme::Ui;
 use gpui::prelude::*;

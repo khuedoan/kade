@@ -1,4 +1,4 @@
-use super::{Cell, Frame, PaneClock, PaneDrag, Surface};
+use super::{Cell, Desktop, Frame, PaneClock, PaneDrag, Surface};
 use gpui::prelude::*;
 use gpui::{Div, MouseButton, MouseDownEvent, Pixels, Stateful, div, px, rgb};
 use kade_client::PaneId;

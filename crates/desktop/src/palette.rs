@@ -9,6 +9,9 @@ use crate::actions::{
 };
 use crate::blocks::Block;
 use crate::hosts::saved::{self, SavedPage};
+use crate::window::Desktop;
+use crate::window::input::InputState;
+use crate::window::overlay::Overlay;
 use crate::workspace::{TabView, WorkspaceView};
 use gpui::{App, Context, Window};
 use kade_client::PaneId;

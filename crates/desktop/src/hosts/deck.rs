@@ -1,4 +1,4 @@
-use super::Host;
+use super::{Host, HostDeck, HostView, Hosts, Machines};
 use crate::hosts::HostViewId;
 use gpui::{AppContext as _, Context, Entity, Window};
 

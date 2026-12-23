@@ -1,5 +1,6 @@
 use crate::hosts::HostViewId;
 use crate::theme::Ui;
+use crate::window::{Desktop, update_if_alive};
 use gpui::prelude::*;
 use gpui::{
     Anchor, Bounds, ClickEvent, Div, DragMoveEvent, MouseButton, MouseDownEvent, Pixels, Point,
@@ -12,6 +13,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub(crate) struct DragLabel(pub(crate) SharedString, pub(crate) Ui);
+
+#[derive(Clone)]
+pub(crate) struct TabTarget {
+    pub(crate) host: WeakEntity<Desktop>,
+    pub(crate) id: WindowId,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TabDrag {
@@ -28,6 +35,13 @@ pub(crate) struct DraggedPane {
     pub(crate) host: HostViewId,
     pub(crate) tab: WindowId,
     destination: Rc<RefCell<Option<PaneDropPreview>>>,
+}
+
+struct PanePreview {
+    pane: DraggedPane,
+    source: WeakEntity<Desktop>,
+    window: NativeWindowId,
+    offset: Point<Pixels>,
 }
 
 struct PaneDropPreview {

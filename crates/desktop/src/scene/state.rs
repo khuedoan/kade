@@ -1,6 +1,6 @@
 //! Observe the desktop model separately from the last terminal frame submitted to GPUI.
 
-use super::GridSize;
+use super::{Driver, GridSize};
 use crate::components::navigation::PaneBounds;
 use gpui::{App, Bounds, Pixels, Window};
 use kade_client::PaneId;

@@ -1,5 +1,5 @@
 use crate::blocks::preview::{ActiveTransfer, Upload};
-use crate::window::input::PendingInput;
+use crate::window::input::{InputState, PendingInput};
 use gpui::prelude::*;
 use kade_client::PaneId;
 use kade_terminal::{Paste, PasteConfirmation};

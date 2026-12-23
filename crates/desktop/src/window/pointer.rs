@@ -1,3 +1,4 @@
+use super::Desktop;
 use gpui::{
     Bounds, Context, Div, InteractiveElement as _, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Window,

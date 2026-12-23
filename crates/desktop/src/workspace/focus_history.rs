@@ -1,4 +1,4 @@
-use crate::hosts::HostViewId;
+use crate::hosts::{HostDeck, HostViewId, Machines};
 use kade_client::PaneId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

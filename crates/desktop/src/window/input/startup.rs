@@ -1,4 +1,4 @@
-use super::{PendingEvent, PendingInput};
+use super::{InputState, PendingEvent, PendingInput};
 use kade_client::PaneId;
 use kade_client::terminal::viewer::Viewer;
 use kade_protocol::{BootId, ProcessRef, SessionId, WindowId};

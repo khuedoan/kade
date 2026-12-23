@@ -1,4 +1,4 @@
 mod scanner;
 
-use super::{RemoteConnections, saved};
-use crate::window;
+use super::{Machines, RemoteConnections, saved};
+use crate::window::{self, Desktop};

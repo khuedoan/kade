@@ -1,4 +1,5 @@
 use super::settings;
+use super::window::Desktop;
 use crate::actions::{Command, PaneTarget};
 use gpui::prelude::*;
 use gpui::{App, ScrollHandle, Window};

@@ -4,9 +4,12 @@ mod labels;
 pub(crate) mod list;
 pub(crate) mod overview;
 
+use super::window::Desktop;
 use crate::actions::{MenuTab, Page, Palette, TabMark};
 use crate::components::feedback::ErrorDisplay;
 use crate::hosts::WindowSpec;
+use crate::window::input::InputState;
+use crate::window::overlay::Overlay;
 use crate::workspace::{TabView, WorkspaceView};
 use gpui::{Context, Pixels, Point};
 use kade_client::PaneId;

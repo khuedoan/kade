@@ -1,6 +1,6 @@
 //! Deliver terminal events on either side of the desktop's bounded event queue.
 
-use super::GridSize;
+use super::{Driver, GridSize};
 use crate::session::{Event, PaneEvent, SceneViewer, Viewer, scene_process};
 use async_channel::Sender;
 use kade_client::workspace::CatalogEdit;

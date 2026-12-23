@@ -1,3 +1,5 @@
+use crate::window::Desktop;
+
 pub(super) struct Unavailable;
 
 #[derive(Clone, Copy)]

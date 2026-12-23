@@ -1,3 +1,5 @@
+use super::window::Desktop;
+use crate::hosts::HostDeck;
 use crate::settings::Settings;
 use crate::workspace::WorkspaceView;
 use gpui::{App, Context, Entity, SharedString, SystemNotification};

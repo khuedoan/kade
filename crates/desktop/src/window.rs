@@ -1,8 +1,12 @@
+mod events;
 pub(crate) mod input;
+pub(crate) mod overlay;
 mod placement;
 pub(crate) use self::placement::Placement;
 pub(crate) mod pointer;
+pub(crate) mod render;
 pub(crate) mod titlebar;
+pub(crate) mod toolbar;
 
 use super::sidebar::Sidebar;
 use crate::actions::control::Control;
@@ -10,7 +14,8 @@ use crate::activity::ActivityPanel;
 use crate::blocks::preview::Previews;
 use crate::components::feedback::Feedback;
 use crate::connection::Host;
-use crate::hosts::{RemoteConnections, WindowSpec};
+use crate::diagnostics::Diagnostics;
+use crate::hosts::{HostDeck, Hosts, Machines, RemoteConnections, WindowSpec};
 use crate::notifications::ProgramNotices;
 use crate::panels::Dock;
 #[cfg(target_os = "macos")]
@@ -19,6 +24,8 @@ use crate::resume::ViewPreferences;
 #[cfg(feature = "scene")]
 use crate::scene;
 use crate::settings::Settings;
+use crate::window::input::InputState;
+use crate::window::overlay::Overlay;
 use crate::workspace::grid::Grid;
 use crate::workspace::{View, WorkspaceView};
 use crate::{hosts, settings};
@@ -34,6 +41,33 @@ use kade_client::terminal::ScreenStatus as Status;
 use std::time::Duration;
 pub(crate) const APP_ID: &str = "dev.kade";
 const SIDEBAR_BUTTON_INSET: f32 = 42.;
+pub(crate) const CONNECT_NOTICE_DELAY: Duration = Duration::from_secs(1);
+
+pub(crate) struct Desktop {
+    pub(crate) workspace: WorkspaceView,
+    pub(crate) machines: Machines,
+
+    pub(crate) client_control: Control,
+
+    pub(crate) activity: ActivityPanel,
+    pub(crate) program_notices: ProgramNotices,
+
+    pub(crate) focus: FocusHandle,
+
+    pub(crate) input: InputState,
+
+    pub(crate) previews: Previews,
+    pub(crate) feedback: Feedback,
+    pub(crate) diagnostics: Diagnostics,
+
+    pub(crate) settings: Settings,
+
+    pub(crate) sidebar: Sidebar,
+    pub(crate) panel: Dock,
+    pub(crate) overlay: Overlay,
+
+    pub(crate) grid: Grid,
+}
 pub(crate) fn reply_once<T>(channel: &async_channel::Sender<T>, value: T) {
     assert!(
         !matches!(

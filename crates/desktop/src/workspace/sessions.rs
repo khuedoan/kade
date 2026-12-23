@@ -1,4 +1,4 @@
-use crate::window::input::{PendingEvent, PendingInput};
+use crate::window::input::{InputState, PendingEvent, PendingInput};
 use kade_protocol::api::session::SessionView;
 use kade_protocol::{SessionId, WindowId};
 

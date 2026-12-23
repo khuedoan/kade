@@ -8,6 +8,7 @@ use crate::components::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
 use crate::components::{buttons, chrome, navigation, query_field};
 use crate::settings::Settings;
 use crate::sidebar::menu;
+use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
 use gpui::{Div, MouseButton, Pixels, Role, Window, div, point, px, rgb, rgba};

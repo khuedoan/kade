@@ -1,3 +1,4 @@
+use super::Report;
 use super::network::Failure;
 use gpui::prelude::*;
 use gpui::{Context, Div, Role, Task, div, rgb};

@@ -3,7 +3,7 @@ mod directory;
 
 pub(super) use directory::Directory;
 
-use super::{RemoteConnections, RemoteView};
+use super::{Machines, RemoteConnections, RemoteView};
 use crate::actions::{
     Command, CommandSearch, Confirmation, HostAction, Page, Palette, PaletteItems, forget_scope,
 };

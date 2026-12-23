@@ -1,3 +1,4 @@
+use super::Desktop;
 use super::render::PickerRows;
 use crate::components::query_field::{self, FieldOwner, FieldRef};
 

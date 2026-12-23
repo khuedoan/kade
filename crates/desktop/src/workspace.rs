@@ -27,13 +27,14 @@ use crate::blocks::terminal::pane::Pane;
 use crate::components::chrome;
 use crate::connection;
 use crate::connection::Host;
-use crate::hosts::Feed;
+use crate::hosts::{Feed, Machines};
 use crate::layout::Layout;
 use crate::resume::{HostViews, TabMarks, ViewPreferences};
 #[cfg(feature = "scene")]
 use crate::scene::Services;
 use crate::session::Event;
 use crate::settings::Settings;
+use crate::window::Desktop;
 use crate::workspace::sessions::OpeningSession;
 use crate::workspace::undo::PendingUndo;
 use gpui::{Context, Entity};

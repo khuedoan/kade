@@ -1,6 +1,6 @@
 use super::minimap::PaneMinimap;
 use crate::components::chrome::{ActivityIndicator, Pressable as _, metrics};
-use crate::tabs::drag::TabDrag;
+use crate::tabs::drag::{TabDrag, TabTarget};
 use gpui::prelude::*;
 use kade_protocol::WindowId;
 use std::borrow::Cow;
