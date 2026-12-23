@@ -1,3 +1,12 @@
+mod appearance;
+mod cursor;
+mod field;
+mod font;
+mod general;
+mod preview;
+mod render;
+mod shortcuts;
+mod theme;
 mod widgets;
 
 use super::edit::{ColorSlot, Draft, Edits};
@@ -15,6 +24,13 @@ use kade_config::commands::Builtin;
 use kade_config::theme::{Appearance, Theme};
 use std::array;
 use std::path::PathBuf;
+
+enum SettingsWindow {
+    Opening,
+    Open(WindowHandle<SettingsView>),
+}
+
+impl Global for SettingsWindow {}
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
@@ -66,6 +82,264 @@ impl Field {
 enum Notice {
     Error(String),
     Status(&'static str),
+}
+
+struct SettingsView {
+    directory: PathBuf,
+    general: general::General,
+    draft: Option<Draft>,
+    notice: Option<Notice>,
+    section: Section,
+    appearance: Appearance,
+    color: ColorSlot,
+    fields: [Query; 3],
+    field_focus: [FocusHandle; 3],
+    recorder_focus: FocusHandle,
+    recording: Option<Builtin>,
+    record_by: shortcuts::RecordBy,
+    scroll: ScrollHandle,
+    preview: preview::Preview,
+    theme_flow: theme::Flow,
+}
+
+impl SettingsView {
+    fn new(
+        directory: PathBuf,
+        login: Result<Box<dyn login::Registration>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self {
+            directory,
+            general: general::General::new(login),
+            draft: None,
+            notice: None,
+            section: Section::default(),
+            appearance: if system_light(window) {
+                Appearance::Light
+            } else {
+                Appearance::Dark
+            },
+            color: ColorSlot::Background,
+            fields: array::from_fn(|_| Query::default()),
+            field_focus: array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            recorder_focus: cx.focus_handle(),
+            recording: None,
+            record_by: shortcuts::RecordBy::KeyName,
+            scroll: ScrollHandle::new(),
+            preview: preview::Preview::default(),
+            theme_flow: theme::Flow::Idle,
+        };
+        view.load(window);
+        view.field_focus[Field::Search.index()].focus(window, cx);
+
+        let entity = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            entity.update(cx, Self::can_close).unwrap_or(true)
+        });
+        for (index, focus) in view.field_focus.iter().enumerate() {
+            cx.on_blur(focus, window, move |view, _, cx| {
+                view.fields[index].blur();
+                cx.notify();
+            })
+            .detach();
+        }
+        cx.on_blur(&view.recorder_focus, window, |view, _, cx| {
+            if view.recording.take().is_some() {
+                view.notice = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.observe_window_activation(window, |view, window, cx| {
+            if window.is_window_active() {
+                view.general.refresh();
+            } else {
+                for field in &mut view.fields {
+                    field.blur();
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
+        if cx.try_global::<Loaded>().is_some() {
+            cx.observe_global_in::<Loaded>(window, |view, window, cx| {
+                if !view.dirty() && view.recording.is_none() && !view.theme_flow.active() {
+                    view.load(window);
+                }
+                cx.notify();
+            })
+            .detach();
+        }
+        view
+    }
+
+    fn load(&mut self, window: &Window) {
+        let result =
+            Input::read(&self.directory).and_then(|input| Draft::try_new(&input.lua, input.edits));
+        match result {
+            Ok(draft) => {
+                let first_load = self.draft.is_none();
+                self.draft = Some(draft);
+                if first_load {
+                    self.use_active_scheme(window);
+                } else {
+                    self.sync_color();
+                }
+                self.sync_family();
+                if matches!(self.notice, Some(Notice::Error(_))) {
+                    self.notice = None;
+                }
+            }
+            Err(error) => self.notice = Some(Notice::Error(format!("{error:#}"))),
+        }
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(draft) = &self.draft else { return };
+        let result = self.validate_fields().and_then(|()| {
+            if let Some(theme) = self.theme_flow.preview() {
+                let mut edits = draft.edits.clone();
+                edits.apply_theme(self.appearance, theme)?;
+                edits.save(&self.directory, &draft.saved)
+            } else {
+                draft.edits.save(&self.directory, &draft.saved)
+            }
+        });
+        match result {
+            Ok(draft) => {
+                self.theme_flow = theme::Flow::Idle;
+                self.draft = Some(draft);
+                self.sync_color();
+                self.sync_family();
+                self.notice = Some(Notice::Status("Settings saved."));
+                if cx.try_global::<Loaded>().is_some() {
+                    reload(cx);
+                }
+            }
+            Err(error) => {
+                let message = format!("{error:#}");
+                if let theme::Flow::Preview { error, .. } = &mut self.theme_flow {
+                    *error = Some(message);
+                } else {
+                    self.notice = Some(Notice::Error(message));
+                }
+            }
+        }
+
+        cx.notify();
+    }
+
+    fn dirty(&self) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|draft| draft.edits != draft.saved || self.validate_fields().is_err())
+    }
+
+    fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.dirty() {
+            self.notice = Some(Notice::Status(
+                "Save or discard your draft before you close this window.",
+            ));
+            cx.notify();
+            return false;
+        }
+
+        true
+    }
+
+    fn appearance(&self) -> (Theme, Terminal) {
+        self.draft
+            .as_ref()
+            .map_or_else(Default::default, Draft::appearance)
+    }
+
+    const fn query(&self, field: Field) -> &Query {
+        &self.fields[field.index()]
+    }
+
+    fn change(&mut self, edit: impl FnOnce(&mut Edits), cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.draft {
+            edit(&mut draft.edits);
+            self.notice = None;
+            cx.notify();
+        }
+    }
+
+    fn select_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        self.fields[Field::Search.index()] = Query::default();
+        self.scroll.set_offset(gpui::Point::default());
+        self.recording = None;
+        cx.notify();
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self
+            .field_focus
+            .iter()
+            .position(|focus| focus.is_focused(window))
+            && self.fields[index].is_composing()
+            && event.keystroke.key != "tab"
+        {
+            if event.keystroke.key == "escape" {
+                self.fields[index].edit(Edit::Cancel);
+                cx.notify();
+            }
+            cx.stop_propagation();
+        } else if self.theme_flow.preview().is_some()
+            && event.keystroke.key == "escape"
+            && event.keystroke.modifiers == gpui::Modifiers::default()
+        {
+            self.cancel_theme(window, cx);
+            cx.stop_propagation();
+        } else if !self.theme_flow.active()
+            && let Some(action) = self.recording
+        {
+            self.shortcut_key(action, event, window, cx);
+        } else if event.keystroke.key == "tab"
+            && !event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.function
+        {
+            if event.keystroke.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.stop_propagation();
+        }
+    }
+
+    fn command_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        if !is_primary(k) {
+            return;
+        }
+        match k.key.as_str() {
+            "f" if !self.theme_flow.active() => {
+                self.field_focus[Field::Search.index()].focus(window, cx);
+            }
+            "s" if self.theme_flow.preview().is_some()
+                || (!self.theme_flow.active() && self.dirty()) =>
+            {
+                self.save(cx);
+            }
+            "w" if self.can_close(cx) => window.remove_window(),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn open_config(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = open_config(cx) {
+            self.notice = Some(Notice::Error(format!("Cannot open config.lua. {error:#}")));
+            cx.notify();
+        }
+    }
 }
 
 const fn is_primary(k: &Keystroke) -> bool {
