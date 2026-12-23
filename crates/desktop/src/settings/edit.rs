@@ -421,3 +421,6 @@ impl Draft {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;
