@@ -29,3 +29,24 @@ struct StartupSelection {
     tab: WindowId,
     session: Option<SessionId>,
 }
+
+impl InputState {
+    pub(crate) fn cancel_startup_input(&mut self) {
+        let next = match &self.keyboard.startup {
+            StartupInput::Catalog(input) if !input.is_empty() => {
+                StartupInput::Interrupted(INTERRUPTED)
+            }
+            StartupInput::Screen(screen) if screen.input.is_empty() => StartupInput::Inactive,
+            StartupInput::Screen(_) => StartupInput::Interrupted(INTERRUPTED),
+            _ => return,
+        };
+        self.keyboard.startup = next;
+    }
+
+    pub(super) fn cancel_startup_pane(&mut self, id: PaneId) {
+        if matches!(&self.keyboard.startup, StartupInput::Screen(screen) if screen.selection.pane == id)
+        {
+            self.cancel_startup_input();
+        }
+    }
+}

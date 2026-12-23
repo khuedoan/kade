@@ -28,6 +28,18 @@ pub(crate) enum Insertion {
     Paste(PasteConfirmation),
 }
 
+impl InputState {
+    pub(crate) fn cancel_pane_insert(&mut self, id: PaneId) {
+        self.keyboard.composition.take_if(|state| state.pane == id);
+        self.keyboard
+            .pending_paste
+            .take_if(|pending| pending.pane == id);
+        self.keyboard
+            .pending_insert
+            .take_if(|pending| pending.pane == id);
+    }
+}
+
 impl WorkspaceView {
     pub(crate) fn live_input(&self, id: PaneId) -> bool {
         self.panes().get(&id).is_some_and(|pane| {

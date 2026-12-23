@@ -5,12 +5,14 @@ pub(crate) use self::pending::{PendingEvent, PendingInput};
 use self::startup::StartupInput;
 use crate::actions::shortcuts::{KeyMatch, Shortcuts};
 use crate::actions::{ClipboardAction, Command, Page, shortcuts};
+use crate::blocks::terminal;
 use crate::blocks::terminal::copy_mode::CopyMode;
 use crate::blocks::terminal::ime::Composition;
 use crate::blocks::terminal::insert::{Insertion, PendingInsert, PendingPaste};
 use crate::components::query_field::FieldOwner as _;
 use crate::tabs::drag::{DragLabel, TabTarget};
 use crate::window::pointer::{LinkPress, Press};
+use crate::workspace::WorkspaceView;
 use crate::workspace::drag::PaneDrag;
 use gpui::{ClipboardEntry, Context, KeyDownEvent, KeyUpEvent, Keystroke, WeakEntity, Window};
 use kade_client::{PaneBinding, PaneId};
@@ -56,6 +58,31 @@ pub(crate) struct InputState {
     pub(crate) shortcuts: Shortcuts,
 }
 
+impl InputState {
+    pub(crate) fn cancel_pane_input(&mut self, workspace: &mut WorkspaceView, id: PaneId) {
+        self.cancel_startup_pane(id);
+        self.reset_pane_input(workspace, id);
+    }
+
+    pub(crate) fn reset_pane_input(&mut self, workspace: &mut WorkspaceView, id: PaneId) {
+        self.pointer.pending_link.take_if(|press| press.pane == id);
+        self.drag
+            .pane
+            .take_if(|drag| matches!(drag, PaneDrag::Scroll(scroll) if scroll.pane == id));
+
+        if let Some(terminal) = workspace.screen_mut(id) {
+            terminal.cancel_wheel();
+        }
+
+        self.cancel_pane_insert(id);
+        self.keyboard.held_keys.forget_pane(id);
+
+        for button in &mut self.pointer.presses {
+            button.take_if(|press| press.pane == id);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum KeyOwner {
     CloseReview,
@@ -81,4 +108,10 @@ enum Release {
     Pane(PaneId),
     Pending,
     Ignore,
+}
+
+impl HeldKeys {
+    fn forget_pane(&mut self, id: PaneId) {
+        self.owners.retain(|_, owner| *owner != id);
+    }
 }

@@ -13,3 +13,9 @@ pub(crate) enum PendingInput {
     Recording(Vec<PendingEvent>),
     Overflowed,
 }
+
+impl PendingInput {
+    pub(crate) const fn is_empty(&self) -> bool {
+        matches!(self, Self::Recording(events) if events.is_empty())
+    }
+}
