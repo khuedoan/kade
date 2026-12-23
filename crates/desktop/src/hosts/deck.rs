@@ -1,4 +1,5 @@
 use super::{Host, HostDeck, HostView, Hosts, Machines};
+use crate::cycle::{AtEdge, Cycle};
 use crate::hosts::HostViewId;
 use crate::window::Desktop;
 use crate::window::input::InputState;
@@ -17,6 +18,12 @@ impl Hosts {
         (self.active != next && self.index(next).is_some())
             .then(|| mem::replace(&mut self.active, next))
     }
+
+    fn remove(&mut self, id: HostViewId) {
+        self.views
+            .retain(|view| HostViewId::of(&view.desktop) != id);
+        self.filters.forget(id);
+    }
 }
 
 impl Machines {
@@ -34,6 +41,45 @@ impl Machines {
             input.cancel_pending_input(workspace);
             next.update(cx, |app, cx| activate(app, w, cx));
         }
+    }
+
+    pub(crate) fn step_host(
+        &self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        cycle: Cycle,
+        w: &Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        if let Some(hosts) = self.host_state(cx)
+            && let Some(index) = hosts.index(HostViewId::current(cx))
+            && let Some(view) = cycle.select(&hosts.views, Some(index), AtEdge::Wrap)
+        {
+            self.switch_host(workspace, input, HostViewId::of(&view.desktop), w, cx);
+        }
+    }
+
+    pub(crate) fn disconnect_host(
+        &self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        w: &Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        if !self.multiple_hosts(cx) {
+            return;
+        }
+
+        if self.is_visible_host(cx) {
+            self.step_host(workspace, input, Cycle::Previous, w, cx);
+        }
+
+        workspace.close_event_stream();
+        let id = HostViewId::current(cx);
+        self.update(cx, |hosts, cx| {
+            hosts.remove(id);
+            cx.notify();
+        });
     }
 }
 

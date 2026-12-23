@@ -112,6 +112,18 @@ impl HostDeck {
     pub(crate) fn machines<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Entity<Desktop>> {
         self.hosts.read(cx).views.iter().map(|view| &view.desktop)
     }
+
+    pub(crate) fn defer(
+        window: WindowHandle<Self>,
+        cx: &mut App,
+        update: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        cx.defer(move |cx| {
+            if window.update(cx, update).is_err() && cx.windows().contains(&window.into()) {
+                tracing::warn!("Cannot update the Kade window");
+            }
+        });
+    }
 }
 
 impl Render for HostDeck {
@@ -407,6 +419,11 @@ impl Machines {
                 cx.notify();
             });
         }
+    }
+
+    pub(crate) fn multiple_hosts(&self, cx: &App) -> bool {
+        self.host_state(cx)
+            .is_some_and(|hosts| hosts.views.len() > 1)
     }
 
     pub(crate) fn is_visible_host(&self, cx: &Context<Desktop>) -> bool {

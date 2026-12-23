@@ -1,4 +1,5 @@
 use crate::hosts::{HostDeck, HostViewId, Machines};
+use crate::window;
 use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
 use gpui::{Context, Window};
@@ -49,6 +50,61 @@ impl FocusHistory {
 }
 
 impl Desktop {
+    pub(crate) fn focus_after_exit(&mut self, cx: &mut Context<Self>) {
+        if self.settings.config.workspace.focus_previous_on_exit
+            && let Some(hosts) = self.machines.host_state(cx)
+        {
+            let history = &hosts.focus_history;
+            if let Some(entries) = history.entries.get(..=history.index)
+                && let Some(pane) = self
+                    .workspace
+                    .last_in_scope(entries, HostViewId::current(cx))
+            {
+                self.focus_attached_pane(pane, cx);
+                return;
+            }
+        }
+
+        if !self.workspace.last_local_tab_closed() {
+            return;
+        }
+
+        match self.settings.config.workspace.last_tab_action {
+            kade_config::LastTabAction::KeepEmpty => {}
+            kade_config::LastTabAction::NewTerminal => {
+                if !self.workspace.view().native_io() || self.client_control.owns_host_events() {
+                    self.replace_empty_tab(cx);
+                }
+            }
+            kade_config::LastTabAction::Close => {
+                let Some(window) = self.machines.host_window(cx) else {
+                    return;
+                };
+
+                let host = cx.weak_entity();
+                HostDeck::defer(window, cx, move |_, w, cx| {
+                    window::update_if_alive(&host, cx, |app, cx| {
+                        if app
+                            .machines
+                            .host_view(HostViewId::current(cx), cx)
+                            .is_none()
+                            || !app.workspace.last_local_tab_closed()
+                        {
+                            return;
+                        }
+
+                        if app.machines.multiple_hosts(cx) {
+                            app.machines
+                                .disconnect_host(&mut app.workspace, &mut app.input, w, cx);
+                        } else {
+                            w.remove_window();
+                        }
+                    });
+                });
+            }
+        }
+    }
+
     pub(crate) fn focus_host_pane(&mut self, address: ProcessRef, cx: &Context<Self>) {
         if self.workspace.catalog.process_name(address).is_none() {
             return;
@@ -129,5 +185,33 @@ impl WorkspaceView {
             id,
             scoped: self.preferences.session_scope.is_some(),
         }
+    }
+
+    fn last_local_tab_closed(&self) -> bool {
+        self.host.is_this_computer()
+            && self.tabs.len() == 1
+            && self.layout().is_empty()
+            && !self.catalog.entries().any(|tab| {
+                tab.id != self.tabs.current().id
+                    && tab
+                        .layout
+                        .blocks
+                        .iter()
+                        .any(|id| self.catalog.block(*id).is_some())
+            })
+    }
+
+    fn last_in_scope(&self, entries: &[Location], host: HostViewId) -> Option<PaneId> {
+        entries
+            .iter()
+            .rev()
+            .filter(|location| location.host == host)
+            .find_map(|location| {
+                let index = self
+                    .tabs
+                    .containing(self.file_panes.anchor(location.pane.id))?;
+                self.tab_in_scope(&self.tabs[index])
+                    .then_some(location.pane.id)
+            })
     }
 }

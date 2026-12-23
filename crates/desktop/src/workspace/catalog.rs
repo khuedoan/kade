@@ -11,6 +11,7 @@ use crate::workspace::{TabEdits, View, WorkspaceView};
 use gpui::Context;
 use kade_client::PaneId;
 use kade_client::host::HostSnapshot;
+use kade_client::terminal::ScreenStatus;
 use kade_client::workspace::work::{Finished, Reply};
 use kade_client::workspace::{BlockChange, BlockView, SessionChange};
 use kade_protocol::SessionId;
@@ -22,6 +23,100 @@ impl Desktop {
     pub(crate) fn disconnect_catalog(&mut self) {
         self.cancel_shared_drag();
         self.workspace.disconnect_catalog(&mut self.input);
+    }
+
+    pub(crate) fn apply_catalog(&mut self, snapshot: &Arc<HostSnapshot>, cx: &mut Context<Self>) {
+        let previous_session = self.workspace.current_session();
+        let previous_tab = self.workspace.tabs.current().id;
+        let tab_edit_changed = self
+            .workspace
+            .tab_edits
+            .changed(&self.workspace.catalog, snapshot);
+        let Some(change) = self.workspace.catalog.update(snapshot) else {
+            return;
+        };
+        if let Some(name) = self.workspace.catalog.reported_host() {
+            self.workspace.record_host_name(name.to_owned(), cx);
+        }
+
+        let labels = self.workspace.catalog.take_label_changes();
+        if change.restarted() {
+            self.input.cancel_startup_input();
+            self.workspace.tab_edits = TabEdits::default();
+            self.workspace.opening_session = None;
+            self.workspace.undo = None;
+
+            if labels.interrupted {
+                self.feedback
+                    .show("The host restarted. Check the pane name.", cx);
+            }
+
+            self.workspace.interrupt_close_input(&mut self.input);
+        }
+
+        self.workspace
+            .observe_tab_edits(&mut self.feedback, tab_edit_changed);
+        let panes_changed = self.refresh_catalog_panes(&change, cx) || labels.changed;
+        let changed = self.refresh_host_tabs(snapshot, cx);
+        self.workspace
+            .reconcile_session(&mut self.input, &mut self.overlay, &change);
+
+        if self
+            .workspace
+            .catalog
+            .take_session_change(Some(self.workspace.tabs.current().id))
+        {
+            self.workspace
+                .follow_tab_scope(&mut self.input, self.workspace.current_tab_session());
+            self.publish_window();
+        }
+
+        if let View::OpeningTab(id) = &self.workspace.view {
+            let entry = self.workspace.catalog.tab(*id).cloned();
+            self.workspace.view = View::Window;
+            if let Some(entry) = entry {
+                self.workspace
+                    .follow_tab_scope(&mut self.input, entry.session);
+                self.show_host_window(entry);
+            } else {
+                self.follow_selection(previous_session, cx);
+                self.feedback
+                    .show("This tab is no longer open on the host.", cx);
+            }
+        } else if self.workspace.is_selected_view()
+            && let Some(entry) = self
+                .workspace
+                .catalog
+                .requested_focus(&change, self.workspace.tabs.current().id)
+                .cloned()
+        {
+            self.workspace
+                .follow_tab_scope(&mut self.input, entry.session);
+            self.show_host_window(entry);
+            if let Some(pane) = self.workspace.layout().focused() {
+                self.workspace.file_panes.select(pane, pane);
+            }
+        } else {
+            self.follow_selection(previous_session, cx);
+        }
+
+        self.finish_undo(cx);
+
+        if change.reconnected() || change.restarted() {
+            self.workspace.reattach_closed_panes(&self.settings);
+            for id in self.workspace.catalog.visible_viewers().to_vec() {
+                self.workspace.wake_pane(&self.settings, id);
+            }
+        }
+
+        if changed
+            || panes_changed
+            || change.regrouped()
+            || change.reconnected()
+            || previous_tab != self.workspace.tabs.current().id
+        {
+            self.workspace.save();
+        }
     }
 
     pub(super) fn follow_selection(&mut self, previous: Option<SessionId>, cx: &Context<Self>) {
@@ -56,6 +151,48 @@ impl Desktop {
             self.workspace.focus_on_input = self.workspace.layout().focused();
             self.sidebar.request_tab_reveal();
         }
+    }
+
+    fn refresh_catalog_panes(&mut self, change: &SessionChange, cx: &mut Context<Self>) -> bool {
+        let mut removed = Vec::new();
+        let mut restarted = Vec::new();
+        for (&id, pane) in &mut self.workspace.panes {
+            match change.block(&pane.resource, pane.process, || {
+                self.workspace
+                    .tabs
+                    .containing(id)
+                    .is_some_and(|i| self.workspace.catalog.opening(self.workspace.tabs[i].id))
+            }) {
+                BlockChange::Present(_) => {
+                    if pane
+                        .tx
+                        .as_ref()
+                        .is_some_and(|input| input.viewer().active_pane().is_none())
+                    {
+                        restarted.push(id);
+                    }
+                }
+                BlockChange::Restarted(_) => {
+                    if !matches!(pane.status, ScreenStatus::Dormant) {
+                        restarted.push(id);
+                    }
+                }
+                BlockChange::Removed => removed.push(id),
+                BlockChange::Pending => {}
+            }
+        }
+
+        for id in restarted {
+            self.workspace
+                .interrupt_pane(&mut self.input, id, ScreenStatus::Disconnected);
+        }
+        let focused = self.workspace.layout().focused();
+        removed.sort_by_key(|&id| Some(id) == focused);
+        for &id in &removed {
+            self.prune_pane(id, cx);
+        }
+
+        !removed.is_empty()
     }
 
     fn refresh_host_tabs(&mut self, snapshot: &HostSnapshot, cx: &Context<Self>) -> bool {

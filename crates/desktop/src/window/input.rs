@@ -216,6 +216,10 @@ impl HeldKeys {
         self.owners.retain(|_, owner| *owner != id);
     }
 
+    fn suppress(&mut self, key: &Keystroke) {
+        self.suppressed.insert(key.key.clone());
+    }
+
     fn release(&mut self, key: &str, captured: bool) -> Release {
         let suppressed = self.suppressed.remove(key);
 

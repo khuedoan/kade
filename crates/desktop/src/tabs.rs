@@ -24,6 +24,31 @@ pub(crate) enum TabSelection {
 }
 
 impl Desktop {
+    pub(crate) fn prune_pane(&mut self, id: PaneId, cx: &mut Context<Self>) -> bool {
+        let Some(removed) = self
+            .workspace
+            .prune_terminal(&mut self.input, &mut self.overlay, id)
+        else {
+            return false;
+        };
+
+        if let Some(index) = removed.selected {
+            self.show_tab(index, cx);
+        } else if removed.was_focused {
+            self.workspace
+                .send_terminal_focus(&self.settings, &self.machines, cx);
+        }
+
+        if removed.was_focused {
+            self.focus_after_exit(cx);
+            if let Some(pending) = removed.closing {
+                self.finish_close_input(pending, cx);
+            }
+        }
+
+        true
+    }
+
     pub(crate) fn select_tab(&mut self, index: usize, cx: &Context<Self>) {
         if index >= self.workspace.tabs().len() {
             return;
@@ -62,6 +87,18 @@ impl Desktop {
         self.workspace
             .activate_tab(&mut self.input, &mut self.overlay, index);
         self.sidebar.reset_panes();
+    }
+
+    /// Open a tab in the session that lost its last one.
+    pub(crate) fn replace_empty_tab(&mut self, cx: &Context<Self>) {
+        let session = self.workspace.current_session().or_else(|| {
+            let sessions = self.workspace.catalog().sessions()?;
+            Some(sessions.first()?.id)
+        });
+        let placeholder = self.workspace.tabs().current().id;
+        if self.new_tab_in(None, session, cx) {
+            self.workspace.remove_empty_tab(placeholder);
+        }
     }
 }
 
