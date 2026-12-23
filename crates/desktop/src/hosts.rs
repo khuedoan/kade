@@ -9,6 +9,7 @@ mod windows;
 
 pub(crate) use self::deck::RemoteView;
 pub(super) use self::feed::Feed;
+pub(crate) use self::preferences::initial_windows;
 pub(crate) use self::remote::RemoteConnections;
 pub(crate) use self::windows::WindowSpec;
 use super::workspace::focus_history::FocusHistory;

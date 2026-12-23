@@ -18,6 +18,18 @@ pub(crate) struct WindowSpec {
     pub(super) views: BTreeMap<String, ViewPreferences>,
 }
 
+impl WindowSpec {
+    pub(crate) const fn new(machines: Vec<(Host, Option<String>)>) -> Self {
+        Self {
+            machines,
+            placement: None,
+            tab: None,
+            sidebar_width: None,
+            views: BTreeMap::new(),
+        }
+    }
+}
+
 pub(super) struct OpenWindows {
     live: Vec<(WindowId, WindowSpec)>,
     last: Option<WindowSpec>,
