@@ -6,6 +6,7 @@ mod probe;
 use super::drag::DragLabel;
 use super::list::ListedTab;
 use crate::window::overlay::Overlay;
+use crate::window::{Desktop, titlebar};
 use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
 use gpui::{
@@ -41,6 +42,23 @@ pub(crate) struct Overview {
     revealed: Option<(usize, grid::Grid)>,
     #[cfg(feature = "scene")]
     paints: probe::Paints,
+}
+
+impl Desktop {
+    pub(crate) fn open_tab_overview(&mut self) {
+        self.input.cancel_startup_input();
+        self.cancel_pane_drag();
+        self.grid.pane_clock.cancel();
+
+        self.overlay.tab_overview = Some(Overview {
+            selected: self.workspace.tabs().current().id,
+            marked: Rc::default(),
+            scroll: UniformListScrollHandle::default(),
+            revealed: None,
+            #[cfg(feature = "scene")]
+            paints: probe::Paints::default(),
+        });
+    }
 }
 
 impl WorkspaceView {

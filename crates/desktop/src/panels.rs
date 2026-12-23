@@ -56,6 +56,24 @@ impl Dock {
         self.focused = false;
         self.invalidate();
     }
+
+    pub(crate) fn toggle_panel(
+        &mut self,
+        machines: &Machines,
+        name: String,
+        cx: &mut Context<Desktop>,
+    ) {
+        let show = machines.hosts.update(cx, |hosts, _| {
+            let show = hosts.open_panel.as_ref() != Some(&name);
+            hosts.open_panel = show.then_some(name);
+            show
+        });
+
+        self.focused = show.unwrap_or(false);
+        self.scroll = ScrollHandle::new();
+        self.collapsed.clear();
+        self.invalidate();
+    }
 }
 
 impl Desktop {

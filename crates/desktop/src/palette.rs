@@ -31,6 +31,89 @@ enum LabelMatch {
     OtherField,
 }
 
+impl Desktop {
+    pub(crate) fn open_pane_picker(&mut self, cx: &Context<Self>) {
+        let palette = Palette {
+            page: Page::Panes {
+                other: self.other_host_panes(cx),
+            },
+            target: self
+                .workspace
+                .focused_display_pane()
+                .map(|id| Command::FocusPane(PaneTarget::Attached(id))),
+            ..Default::default()
+        };
+        self.overlay
+            .open_palette(&mut self.workspace, &mut self.input, palette);
+    }
+
+    pub(crate) fn toggle_palette(&mut self, cx: &mut Context<Self>) {
+        self.input.shortcuts.clear();
+
+        if self
+            .overlay
+            .palette
+            .as_ref()
+            .is_some_and(|palette| palette.anchor().is_none())
+        {
+            self.overlay
+                .dismiss_palette(&mut self.workspace, &mut self.input);
+        } else {
+            let search = CommandSearch {
+                tab_hosts: self.other_tab_hosts(cx),
+                panes: self.other_host_panes(cx),
+                sessions: self.session_search(cx),
+                ..Default::default()
+            };
+            saved::show(self, SavedPage::Commands(search), cx);
+        }
+
+        cx.notify();
+    }
+
+    fn other_host_panes(&self, cx: &Context<Self>) -> Vec<WindowPane> {
+        let mut panes = Vec::new();
+
+        for (host, app) in self.other_hosts(cx) {
+            let label = app.workspace.host_display_name();
+
+            for tab in app.workspace.tabs().iter() {
+                for (index, id) in app
+                    .workspace
+                    .file_panes()
+                    .expand(&tab.layout)
+                    .pane_ids()
+                    .into_iter()
+                    .enumerate()
+                {
+                    panes.push(WindowPane {
+                        target: PaneTarget::View { host, pane: id },
+                        label: app.workspace.block_label(id).to_owned(),
+                        detail: format!("{label} · {} · Pane {}", tab.name, index + 1),
+                    });
+                }
+            }
+
+            panes.extend(app.workspace.unattached_panes().map(|pane| {
+                let display = app
+                    .workspace
+                    .host_activity()
+                    .presentation(pane.name, pane.process);
+                WindowPane {
+                    target: PaneTarget::Activity {
+                        host,
+                        address: pane.process,
+                    },
+                    label: pane.display_label(display).to_owned(),
+                    detail: format!("{label} · {}", pane.title),
+                }
+            }));
+        }
+
+        panes
+    }
+}
+
 impl Overlay {
     pub(crate) fn open_find(
         &mut self,

@@ -105,6 +105,18 @@ impl Hosts {
 }
 
 impl HostDeck {
+    pub(crate) fn offer_update(&self, update: PendingUpdate, cx: &mut Context<Self>) {
+        use crate::actions::{Page, Palette};
+        self.hosts.read(cx).active_view().update(cx, |app, cx| {
+            app.overlay.open_palette(
+                &mut app.workspace,
+                &mut app.input,
+                Palette::new(Page::Answer(Confirmation::Restart(update))),
+            );
+            cx.notify();
+        });
+    }
+
     pub(crate) fn active(&self, cx: &App) -> Entity<Desktop> {
         self.hosts.read(cx).active_view()
     }
