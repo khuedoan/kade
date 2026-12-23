@@ -48,6 +48,16 @@ impl WorkspaceView {
         self.catalog.window_session(tab.id, tab.session)
     }
 
+    pub(crate) fn current_tab_session(&self) -> Option<SessionId> {
+        self.tab_session(self.tabs.current())
+    }
+
+    pub(crate) fn current_session(&self) -> Option<SessionId> {
+        self.preferences
+            .session_scope
+            .or_else(|| self.current_tab_session())
+    }
+
     pub(crate) fn cancel_session_save(&mut self) {
         self.catalog.cancel_session_save();
         self.opening_session = None;
