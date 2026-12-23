@@ -1,5 +1,7 @@
 //! Cut a real Ghostty screen, history or replay at each point in the Lean traces.
 
+mod control;
+
 use crate::connection::Host;
 use crate::session::{self, Event, InputSender, PaneEvent};
 use anyhow::{Context as _, Result, ensure};
