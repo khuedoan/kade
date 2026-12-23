@@ -1,8 +1,11 @@
 use super::{FileView, content};
+use crate::actions::{Command, Page};
+use crate::window::{Desktop, update_if_alive};
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{Context, Div, ExternalDragPayload, FileDragPaths, Stateful};
 use kade_client::connection::Client;
+use kade_preview::navigation::Selection;
 use kade_protocol::filesystem::CopyName;
 use std::env;
 use std::io::Write as _;
@@ -38,6 +41,64 @@ pub(crate) enum FileDrag {
 }
 
 impl FileDrag {
+    pub(super) fn selected(
+        app: &Desktop,
+        selected: &Selection<FileView>,
+        cx: &Context<Desktop>,
+    ) -> Option<Self> {
+        let path = Arc::clone(selected.path());
+        let bytes = selected.view.read(cx).bytes().cloned();
+        if let Some(client) = app.workspace.host().remote_client() {
+            return Some(Self::Remote(
+                RemoteFile {
+                    client: Arc::clone(client),
+                    path,
+                    directory: false,
+                },
+                bytes,
+            ));
+        }
+        Some(Self::Preview(path, bytes?))
+    }
+
+    pub(crate) fn picked(app: &Desktop, command: &Command) -> Option<Self> {
+        let palette = app.overlay.palette.as_ref()?;
+        let Page::Directory {
+            listing: Some(listing),
+            ..
+        } = &palette.page
+        else {
+            return None;
+        };
+        if !app.workspace.view().native_io() || palette.busy() {
+            return None;
+        }
+        let (path, directory) = match command {
+            Command::BrowseDirectory(_, path) => (path, true),
+            Command::PastePath(_, path) => (path, listing.path == *path),
+            _ => return None,
+        };
+        if !app.workspace.host().absolute_path(path) || Path::new(path).file_name().is_none() {
+            return None;
+        }
+        Some(app.workspace.host().remote_client().map_or_else(
+            || Self::Saved {
+                path: Path::new(path).into(),
+                directory,
+            },
+            |client| {
+                Self::Remote(
+                    RemoteFile {
+                        client: Arc::clone(client),
+                        path: path.as_str().into(),
+                        directory,
+                    },
+                    None,
+                )
+            },
+        ))
+    }
+
     fn name(&self) -> &str {
         match self {
             Self::Remote(source, _) => source.name(),
