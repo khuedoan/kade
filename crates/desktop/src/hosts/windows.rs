@@ -1,7 +1,7 @@
 //! One entry per native workspace, independent of the tabs on each machine.
 
-use super::Host;
 use super::preferences::{self, MAX_WINDOWS, SavedWindow, WindowSet};
+use super::{Host, RemoteConnections};
 use crate::resume::ViewPreferences;
 use crate::window::{self, Placement};
 use async_channel::Sender;

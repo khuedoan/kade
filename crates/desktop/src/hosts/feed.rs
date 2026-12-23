@@ -7,8 +7,15 @@ use crate::resume::{HostViews, ViewPreferences};
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task, WeakEntity};
 use kade_client::host::{ActivityFeed, Change, HostActivity, ServerEngine, Snapshot};
+use kade_client::hub::checkpoint::Checkpoint;
 use kade_client::{Connection, Error};
 use std::rc::Rc;
+
+pub(crate) struct Joined {
+    pub(crate) feed: Entity<Feed>,
+    pub(crate) first: bool,
+    pub(crate) saved: Option<Checkpoint<ViewPreferences>>,
+}
 
 pub(crate) struct Feed {
     host: Host,
@@ -19,3 +26,5 @@ pub(crate) struct Feed {
     pub(crate) network: History,
     pub(super) forwards: Forwards,
 }
+
+impl EventEmitter<Change> for Feed {}

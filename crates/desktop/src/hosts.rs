@@ -1,11 +1,15 @@
+mod deck;
 mod feed;
 mod forwarding;
+pub(crate) mod pairing;
 pub(crate) mod preferences;
 mod remote;
 pub(crate) mod saved;
 mod windows;
 
+pub(crate) use self::deck::RemoteView;
 pub(super) use self::feed::Feed;
+pub(crate) use self::remote::RemoteConnections;
 pub(crate) use self::windows::WindowSpec;
 use super::workspace::focus_history::FocusHistory;
 use crate::actions::Confirmation;

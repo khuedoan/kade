@@ -5,7 +5,7 @@ pub(crate) mod titlebar;
 
 use crate::activity::ActivityPanel;
 use crate::connection::Host;
-use crate::hosts::WindowSpec;
+use crate::hosts::{RemoteConnections, WindowSpec};
 #[cfg(target_os = "macos")]
 use crate::platform::macos;
 use crate::resume::ViewPreferences;
