@@ -23,6 +23,7 @@ use kade_config::{ActionContext, Config, Effect};
 
 use self::edit::Edits;
 use super::actions::shortcuts::Shortcuts;
+use super::window::Desktop;
 use crate::actions::Command;
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -344,6 +345,10 @@ impl Settings {
             pane_style: PanePreferences::default(),
             config,
         }
+    }
+
+    pub(crate) const fn ui(&self) -> Ui {
+        self.config.theme.resolve(self.system_light).ui
     }
 }
 

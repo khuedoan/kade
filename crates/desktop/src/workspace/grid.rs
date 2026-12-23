@@ -192,3 +192,13 @@ struct Cell {
     drag_handle: bool,
     titlebar: bool,
 }
+
+impl Cell {
+    const fn border(&self) -> f32 {
+        self.layout.surface.border()
+    }
+
+    fn height(&self) -> f32 {
+        layout::logical_pixels(self.layout.rect.height().max(1))
+    }
+}
