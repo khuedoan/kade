@@ -1,12 +1,46 @@
 mod review;
 mod target;
 
-use crate::window::input::{ClosingPane, InputState, PendingInput};
-use crate::workspace::WorkspaceView;
-use kade_client::{PaneBinding, PaneId};
-use kade_protocol::BlockId;
 pub(crate) use review::CloseReview;
 pub(crate) use target::CloseRequest;
+
+use crate::window::Desktop;
+use crate::window::input::{ClosingPane, InputState, PendingInput};
+use crate::workspace::WorkspaceView;
+use gpui::Context;
+use kade_client::{PaneBinding, PaneId};
+use kade_protocol::BlockId;
+
+impl Desktop {
+    pub(super) fn finish_close_input(&mut self, pending: ClosingPane, cx: &mut Context<Self>) {
+        if pending.input.is_empty()
+            || !self.workspace.active_tab_in_scope()
+            || !self.machines.is_visible_host(cx)
+        {
+            return;
+        }
+
+        let focus = self.workspace.layout().focused();
+        if let Some(PaneBinding {
+            pane: next,
+            process,
+        }) = pending.destination
+            && self.accepts_composition(next)
+            && self.workspace.current_tab_session() == pending.session
+            && self.workspace.panes()[&next].process == Some(process)
+            && self.workspace.panes()[&next].tx.is_some()
+        {
+            self.replay_input(pending.input, None, cx);
+            return;
+        }
+
+        if let Some(id) = focus {
+            self.workspace.pause_pane_input(id);
+        }
+        self.feedback
+            .show("The target shell changed. Pending input discarded.", cx);
+    }
+}
 
 impl WorkspaceView {
     pub(crate) fn placed_block(&self, block: BlockId) -> Option<PaneId> {

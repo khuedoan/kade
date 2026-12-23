@@ -380,6 +380,15 @@ enum Focus {
     Dimmed,
 }
 
+impl Focus {
+    const fn is_selected(self) -> bool {
+        match self {
+            Self::Selected { .. } => true,
+            Self::Normal | Self::Dimmed => false,
+        }
+    }
+}
+
 struct Cell {
     id: PaneId,
     layout: MeasuredTile,
@@ -400,6 +409,10 @@ fn joined_edges(rect: PaneBounds, floating: Option<PaneBounds>) -> Edges<bool> {
 }
 
 impl Cell {
+    const fn selected(&self) -> bool {
+        self.focus.is_selected()
+    }
+
     const fn border(&self) -> f32 {
         self.layout.surface.border()
     }
