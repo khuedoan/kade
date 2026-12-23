@@ -16,6 +16,10 @@ pub(crate) struct Control {
 }
 
 impl Control {
+    pub(crate) const fn owns_host_events(&self) -> bool {
+        self.owns_host_events
+    }
+
     pub(crate) fn report_interaction(
         &mut self,
         workspace: &WorkspaceView,

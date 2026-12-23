@@ -103,6 +103,10 @@ impl HostDeck {
     pub(crate) fn active(&self, cx: &App) -> Entity<Desktop> {
         self.hosts.read(cx).active_view()
     }
+
+    pub(crate) fn machines<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Entity<Desktop>> {
+        self.hosts.read(cx).views.iter().map(|view| &view.desktop)
+    }
 }
 
 impl Render for HostDeck {
@@ -205,6 +209,23 @@ impl Desktop {
         label
     }
 
+    pub(crate) fn for_each_sidebar_host<'a>(
+        &'a self,
+        cx: &'a Context<Self>,
+        mut visit: impl FnMut(&'a Self, HostViewId, String, bool),
+    ) {
+        let Some(filters) = self.machines.sidebar_options(cx) else {
+            return;
+        };
+
+        self.for_each_labeled_host(cx, |host, id, name, multiple| {
+            let online = host.workspace.catalog().connected();
+            if filters.includes(id, online) {
+                visit(host, id, name, multiple);
+            }
+        });
+    }
+
     pub(crate) fn other_hosts<'a>(
         &'a self,
         cx: &'a Context<Self>,
@@ -232,6 +253,10 @@ impl Machines {
 
     pub(crate) fn host_state<'a>(&self, cx: &'a App) -> Option<&'a Hosts> {
         Some(self.hosts.upgrade()?.read(cx))
+    }
+
+    pub(crate) fn sidebar_options<'a>(&self, cx: &'a App) -> Option<&'a Filters<HostViewId>> {
+        self.host_state(cx).map(|hosts| &hosts.filters)
     }
 
     pub(crate) fn host_view(&self, id: HostViewId, cx: &App) -> Option<Entity<Desktop>> {

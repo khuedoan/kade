@@ -2,6 +2,7 @@
 
 use crate::hosts::HostViewId;
 mod age;
+mod reports;
 mod tooltip;
 use self::tooltip::ActivityTooltip;
 use crate::components::chrome::{ActivityIndicator, metrics};
