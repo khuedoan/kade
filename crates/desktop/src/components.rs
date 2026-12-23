@@ -1,6 +1,7 @@
 //! GPUI components for terminal panes and workspace controls.
 
 pub(crate) mod buttons;
+pub(crate) mod query_field;
 
 /// Shared header, toolbar, sidebar and pane controls.
 pub(crate) mod chrome;
