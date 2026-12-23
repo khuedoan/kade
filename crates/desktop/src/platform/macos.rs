@@ -9,6 +9,7 @@ mod scripting;
 pub(crate) use self::hotkeys::check_hotkeys;
 pub(crate) use self::link::SessionLink;
 use crate::actions::shortcuts::Shortcuts;
+use crate::hosts::{HostDeck, RemoteConnections};
 use gpui::{ActivationPolicy, App, Global, KeyBinding, Menu, MenuItem, Window, WindowHandle};
 use kade_config::commands::Builtin;
 use kade_config::{MacIcon, Workspace, shortcuts};
@@ -102,6 +103,16 @@ gpui::actions!(
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(no_json)]
 struct Activate(Option<Builtin>);
+
+fn front_window(cx: &App) -> Option<WindowHandle<HostDeck>> {
+    let live = cx.windows();
+    cx.window_stack()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|window| live.contains(window))
+        .chain(live.iter().copied())
+        .find_map(|window| window.downcast::<HostDeck>())
+}
 
 struct MenuBar(Retained<NSStatusItem>);
 

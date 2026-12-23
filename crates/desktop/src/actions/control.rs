@@ -2,7 +2,10 @@
 
 mod open;
 
+use crate::window::input::InputState;
+use crate::window::overlay::Overlay;
 use crate::workspace::WorkspaceView;
+use anyhow::{Result, ensure};
 use gpui::{App, Context, Entity, Window};
 use kade_client::PaneId;
 use kade_client::control::{Delivery, Registration, Request};
@@ -51,5 +54,23 @@ impl Control {
     ) {
         self.report_interaction(workspace, pane, InteractionKind::ClipboardCopy);
         workspace.view().write_clipboard(text, cx);
+    }
+}
+
+impl InputState {
+    pub(crate) fn check_control(&self, overlay: &Overlay) -> Result<()> {
+        ensure!(
+            self.keyboard.pending_insert.is_none(),
+            "An insertion prompt is open"
+        );
+        ensure!(
+            overlay
+                .palette
+                .as_ref()
+                .is_none_or(|p| p.script_prompt().is_none()),
+            "A host script prompt is open"
+        );
+
+        Ok(())
     }
 }

@@ -7,6 +7,7 @@
 
 mod native;
 mod shortcuts;
+use super::front_window;
 use super::link::Link;
 use super::local_directory::LocalDirectory;
 use crate::connection::{self, Host};

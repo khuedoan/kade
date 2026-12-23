@@ -3,6 +3,7 @@
 mod project;
 mod request;
 use self::request::{Change, FolderArgument, Request};
+use super::front_window;
 use anyhow::{Context as _, Result, ensure};
 use async_channel::Receiver;
 use gpui::{App, AppContext as _, AsyncApp, Context, Window};

@@ -1,4 +1,5 @@
-use super::native_view;
+use super::{front_window, native_view};
+use crate::hosts::{HostDeck, activate};
 use crate::window::Desktop;
 use async_channel::{Receiver, Sender};
 use gpui::{App, AppContext as _, Global, Window};
@@ -181,4 +182,149 @@ fn destination<'a>(host: &'a Host, local: Option<&'a LocalPublisher>) -> Option<
         || HandoffHost::remote(host),
         |publisher| publisher.host(host),
     )
+}
+
+fn open(cx: &mut App, target: &PaneHandoff, publisher: Option<&LocalPublisher>) -> Continue {
+    if let Some(publisher) = publisher.filter(|publisher| publisher.peer() == target.peer()) {
+        match open_views(cx, target, Some(publisher)) {
+            Continue::Unavailable => {}
+            status => return status,
+        }
+    }
+    open_views(cx, target, None)
+}
+
+fn open_views(cx: &mut App, target: &PaneHandoff, local: Option<&LocalPublisher>) -> Continue {
+    let handles = cx
+        .window_stack()
+        .unwrap_or_default()
+        .into_iter()
+        .chain(cx.windows());
+    let mut waiting = cx.windows().is_empty();
+    for window in handles.filter_map(|window| window.downcast::<HostDeck>()) {
+        let status = window.update(cx, |deck, w, cx| {
+            let Some(view) = deck
+                .machines(cx)
+                .find(|view| {
+                    let app = view.read(cx);
+                    app.workspace.view().native_io()
+                        && app.machines.access.remote()
+                        && destination(app.workspace.host(), local)
+                            .is_some_and(|host| target.matches_host(host))
+                })
+                .cloned()
+            else {
+                return Continue::Unavailable;
+            };
+
+            let active = deck.active(cx);
+            let current = active.read(cx);
+            if current.input.check_control(&current.overlay).is_err() {
+                return Continue::Unavailable;
+            }
+            view.update(cx, |app, cx| {
+                let workspace = &app.workspace;
+                if !workspace.catalog().connected() {
+                    return Continue::Waiting;
+                }
+
+                if let Some(host) = destination(workspace.host(), local)
+                    && let Some(process) = target.resolve(host, workspace.catalog())
+                    && app.input.check_control(&app.overlay).is_ok()
+                    && app.show_handoff_pane(process, cx)
+                {
+                    activate(app, w, cx);
+                    return Continue::Opened;
+                }
+                Continue::Unavailable
+            })
+        });
+
+        match status {
+            Ok(Continue::Opened) => return Continue::Opened,
+            Ok(Continue::Waiting) => waiting = true,
+            Ok(Continue::Unavailable) | Err(_) => {}
+        }
+    }
+
+    if waiting {
+        Continue::Waiting
+    } else {
+        Continue::Unavailable
+    }
+}
+
+fn feedback(cx: &mut App, message: &'static str) {
+    if let Some(window) = front_window(cx) {
+        drop(window.update(cx, |deck, _, cx| {
+            deck.active(cx)
+                .update(cx, |app, cx| app.feedback.show(message, cx));
+        }));
+    }
+}
+
+pub(crate) fn install(cx: &App, incoming: Receiver<Option<PaneHandoff>>, remote_access: bool) {
+    let directory = remote_access.then(kade_paths::workspace_dir).flatten();
+    if let Some(directory) = directory.clone() {
+        cx.spawn(async move |cx| {
+            loop {
+                let workspace = directory.clone();
+                let publisher = cx
+                    .background_spawn(async move { LocalPublisher::probe(&workspace) })
+                    .await;
+                cx.update(|cx| {
+                    let current = cx.try_global::<PublishedWorkspace>();
+                    if publisher.as_ref() != current.and_then(|current| current.0.as_ref()) {
+                        cx.set_global(PublishedWorkspace(publisher));
+                        cx.refresh_windows();
+                    }
+                });
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        })
+        .detach();
+    }
+
+    cx.spawn(async move |cx| {
+        while let Ok(mut target) = incoming.recv().await {
+            let mut deadline = Instant::now() + CONTINUE_TIMEOUT;
+            loop {
+                let publisher = match (&directory, &target) {
+                    (Some(workspace), Some(_)) => {
+                        let workspace = workspace.clone();
+                        cx.background_spawn(async move { LocalPublisher::probe(&workspace) })
+                            .await
+                    }
+                    _ => None,
+                };
+                let status = cx.update(|cx| {
+                    match &target {
+                        Some(target) => open(cx, target, publisher.as_ref()),
+                        None if cx.windows().is_empty() => Continue::Waiting,
+                        None => Continue::Unavailable,
+                    }
+                });
+                match status {
+                    Continue::Opened => break,
+                    Continue::Waiting if Instant::now() < deadline => {
+                        cx.background_executor().timer(Duration::from_millis(100)).await;
+                        if let Ok(newer) = incoming.try_recv() {
+                            target = newer;
+                            deadline = Instant::now() + CONTINUE_TIMEOUT;
+                        }
+                    }
+                    Continue::Waiting | Continue::Unavailable => {
+                        let message = if target.is_some() {
+                            "Handoff could not open this terminal. Open its machine in Kade and try again."
+                        } else {
+                            "The pane Handoff is invalid."
+                        };
+                        cx.update(|cx| feedback(cx, message));
+                        break;
+                    }
+                }
+            }
+        }
+    })
+    .detach();
 }
