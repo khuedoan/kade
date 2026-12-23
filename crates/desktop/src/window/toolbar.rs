@@ -5,6 +5,7 @@ use crate::components::chrome::metrics::{BUTTON, WINDOW_CONTROLS_HEIGHT};
 use crate::components::{buttons, chrome, navigation};
 use crate::layout;
 use crate::sidebar::FocusMode;
+use crate::theme::Ui;
 use crate::window::{Desktop, titlebar};
 use gpui::prelude::*;
 use gpui::{
@@ -279,5 +280,164 @@ impl Desktop {
                 |row, indicator| row.child(indicator.dot()),
             )
             .child(chrome::tab_chevron(ui, attention))
+    }
+
+    fn toolbar_slots(
+        &self,
+        sidebar_width: Option<i32>,
+        window: &Window,
+        show_window_controls: bool,
+        window_controls: &mut gpui::WindowControls,
+    ) -> usize {
+        sidebar_width.map_or(0, |width| {
+            let inset = titlebar::sidebar_button_inset(window, self.settings.sidebar_on_right());
+            if !show_window_controls {
+                return sidebar_slots(layout::logical_pixels(width), inset);
+            }
+
+            let drag = 12. + metrics::STEP;
+            let mut count = sidebar_slots(layout::logical_pixels(width) - drag, inset);
+
+            window_controls.maximize &= count > 1;
+            window_controls.minimize &= count > 1 + usize::from(window_controls.maximize);
+            count -= usize::from(window_controls.minimize) + usize::from(window_controls.maximize);
+
+            count
+        })
+    }
+
+    fn sidebar_action(
+        &self,
+        ui: Ui,
+        tool: Tool,
+        tools: [Option<Tool>; 4],
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        use crate::components::chrome::Pressable as _;
+
+        if !matches!(tool, Tool::Commands { .. }) || tools.contains(&Some(Tool::Activity)) {
+            return self.tool_button(ui, tool, cx);
+        }
+
+        let more = buttons::toolbar_button(ui, "more", "ellipsis", "More");
+        self.activity_button(more, ui, cx).on_press(cx.listener(
+            move |app, anchor: &Option<Point<Pixels>>, w, cx| {
+                let zoomed = app.workspace.layout().zoomed() && app.workspace.layout().has_splits();
+                let actions = hidden_actions(tools, zoomed)
+                    .map(|tool| {
+                        let details = app.tool_details(tool, cx);
+                        (Command::from(details.action), details.label, "")
+                    })
+                    .collect();
+
+                let origin = anchor.unwrap_or_else(|| w.mouse_position());
+                app.workspace.remember_focus(&app.machines, w, cx);
+                app.overlay.open_palette(
+                    &mut app.workspace,
+                    &mut app.input,
+                    Palette::new(Page::SidebarActions {
+                        anchor: gpui::point(origin.x - px(BUTTON / 2.), origin.y + px(BUTTON / 2.)),
+                        menu: SidebarMenu::Tools(actions),
+                    }),
+                );
+                cx.notify();
+            },
+        ))
+    }
+
+    pub(super) fn toolbar(
+        &self,
+        sidebar_width: Option<i32>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let ui = self.settings.ui();
+        let show_window_controls = titlebar::show_controls(window);
+        let docked = sidebar_width.is_some();
+        let mut window_controls = titlebar::controls(window);
+
+        let can_restore = self.workspace.layout().zoomed() && self.workspace.layout().has_splits();
+        let slots = self.toolbar_slots(
+            sidebar_width,
+            window,
+            show_window_controls,
+            &mut window_controls,
+        );
+        let dock = docked.then_some(self.settings.config.workspace.sidebar_position);
+        let tools = toolbar_tools(slots, can_restore, dock);
+
+        let height = if docked {
+            WINDOW_CONTROLS_HEIGHT
+        } else {
+            chrome::COMPACT_TOOLBAR_HEIGHT
+        };
+        let bar = if docked {
+            div().h(px(WINDOW_CONTROLS_HEIGHT))
+        } else {
+            chrome::compact_toolbar(ui)
+        };
+
+        let (top, bottom) = metrics::header_padding(height);
+        bar.flex_shrink_0()
+            .px(px(TOOLBAR_PADDING))
+            .when(cfg!(target_os = "macos"), |bar| {
+                bar.when(!docked, |bar| {
+                    bar.pl(px(
+                        titlebar::native_controls_width(window).max(TOOLBAR_PADDING)
+                    ))
+                })
+                .on_mouse_down(MouseButton::Left, titlebar::titlebar_press)
+            })
+            .pt(px(top))
+            .pb(px(bottom))
+            .bg(rgb(ui.chrome))
+            .items_center()
+            .flex()
+            .when(docked && self.settings.sidebar_on_right(), |bar| {
+                bar.flex_row_reverse()
+            })
+            .justify_between()
+            .gap(px(metrics::BUTTON_GAP))
+            .when(show_window_controls && docked, |bar| {
+                bar.gap_1().child(titlebar::buttons(
+                    ui,
+                    window,
+                    window_controls,
+                    Some(self.settings.config.workspace.sidebar_position),
+                ))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .when(!docked, |el| {
+                        el.child(
+                            self.tab_selector(cx)
+                                .w_full()
+                                .min_w(px(titlebar::SELECTOR_MIN))
+                                .max_w(px(180.)),
+                        )
+                    })
+                    .when(show_window_controls, |el| {
+                        el.h_full().child(titlebar::drag_area(window))
+                    }),
+            )
+            .child(
+                buttons::sidebar_group()
+                    .when(!docked, |row| row.gap(px(metrics::STEP)))
+                    .children(tools.into_iter().flatten().map(|tool| {
+                        if docked {
+                            self.sidebar_action(ui, tool, tools, cx)
+                        } else {
+                            self.tool_button(ui, tool, cx)
+                        }
+                    }))
+                    .when(show_window_controls && !docked, |el| {
+                        el.child(titlebar::buttons(ui, window, window_controls, None))
+                    }),
+            )
     }
 }
