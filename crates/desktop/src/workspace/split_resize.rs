@@ -395,6 +395,107 @@ impl Desktop {
         )
     }
 
+    pub(crate) fn balance_splits(&mut self) {
+        if !self.workspace.layout().has_splits() {
+            return;
+        }
+        if let Some(entry) = self.workspace.active_editor()
+            && self.edit_layout(entry.id, LayoutEdit::Split(SplitResize::Balance))
+        {
+            self.workspace.save();
+        }
+    }
+
+    pub(crate) fn adjust_split(&mut self, adjustment: Adjustment, w: &Window, cx: &App) {
+        let (width, height) = self.dims(w, cx);
+        let bounds = PaneBounds::new(width, height);
+        if let Some((drag, offset)) =
+            keyboard_split(&self.workspace.display_layout(), bounds, adjustment, |id| {
+                self.minimum_pane_size(id)
+            })
+        {
+            self.set_divider(drag, offset);
+        }
+    }
+
+    pub(super) fn split_handles(
+        &self,
+        mut body: Div,
+        dividers: Vec<Divider>,
+        cx: &Context<Self>,
+    ) -> Div {
+        if dividers.is_empty() {
+            return body;
+        }
+        let editable = self.workspace.active_editor().is_some();
+
+        for drag in split_drags(dividers, |id| self.minimum_pane_size(id)) {
+            let divider = drag.divider;
+            if !editable
+                && self
+                    .workspace
+                    .file_panes
+                    .terminal_divider(divider)
+                    .is_some()
+            {
+                continue;
+            }
+
+            let first = self.workspace.block(divider.first).label();
+            let second = self.workspace.block(divider.second).label();
+            let span = f64::from(divider.span().max(1));
+            let ratio = f64::from(divider.offset) / span;
+
+            let handle = cursor(divider_bar(divider), divider.axis)
+                .id(("split", divider.second.get()))
+                .role(Role::Splitter)
+                .aria_label(format!("Divider between {first} and {second}"))
+                .aria_description(format!("{:.0}% toward {first}", 100. * ratio))
+                .aria_orientation(match divider.axis {
+                    SplitAxis::Horizontal => Orientation::Vertical,
+                    SplitAxis::Vertical => Orientation::Horizontal,
+                })
+                .aria_numeric_value(ratio)
+                .aria_numeric_value_step(SPLIT_STEP)
+                .aria_min_numeric_value(f64::from(drag.limits.0) / span)
+                .aria_max_numeric_value(f64::from(drag.limits.1) / span)
+                .occlude()
+                .on_drop(cx.listener(Self::drop_on_pane))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        if app
+                            .workspace
+                            .resize_target(&mut app.feedback, divider)
+                            .is_none()
+                        {
+                            cx.notify();
+                            return;
+                        }
+
+                        app.grid.layout_frame = None;
+                        app.input.drag.pane = Some(PaneDrag::Split(SplitDrag {
+                            origin: event.position,
+                            #[cfg(target_os = "macos")]
+                            haptic_feedback: app.workspace.view.native_io(),
+                            ..drag
+                        }));
+                        cx.notify();
+                    }),
+                );
+
+            body = body.child(resize_actions(
+                handle,
+                cx,
+                move |action, data| drag.accessible_offset(action, data),
+                move |app, offset, cx| app.commit_split(drag, offset, cx),
+            ));
+        }
+
+        body
+    }
+
     fn set_divider(&mut self, drag: SplitDrag, offset: i32) -> bool {
         if offset == drag.divider.offset {
             return true;

@@ -24,6 +24,31 @@ pub(crate) enum TabSelection {
 }
 
 impl Desktop {
+    pub(crate) fn select_tab(&mut self, index: usize, cx: &Context<Self>) {
+        if index >= self.workspace.tabs().len() {
+            return;
+        }
+
+        self.sidebar.request_tab_reveal();
+        self.workspace.scope_to_tab(
+            &mut self.input,
+            index,
+            self.workspace.preferences().session_scope.is_some(),
+        );
+
+        if let Some(entry) = self.workspace.host_tab(index).cloned() {
+            self.open_shared_tab(entry, None, cx);
+            self.workspace.save();
+        } else {
+            let changed = index != self.workspace.tabs().active();
+            self.show_tab(index, cx);
+            if changed {
+                self.publish_window();
+                self.workspace.save();
+            }
+        }
+    }
+
     pub(crate) fn show_tab(&mut self, index: usize, cx: &Context<Self>) {
         self.activate_tab(index);
         self.workspace.clear_pending_terminal_focus();
@@ -41,6 +66,11 @@ impl Desktop {
 }
 
 impl WorkspaceView {
+    pub(crate) fn scope_to_tab(&mut self, input: &mut InputState, index: usize, scoped: bool) {
+        let session = self.tab_session(&self.tabs()[index]).filter(|_| scoped);
+        self.set_session_scope(input, session);
+    }
+
     pub(crate) fn follow_tab_scope(&mut self, input: &mut InputState, session: Option<SessionId>) {
         if self.preferences().session_scope.is_some() {
             self.set_session_scope(input, session);

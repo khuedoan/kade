@@ -47,6 +47,45 @@ impl FocusHistory {
     }
 }
 
+impl Desktop {
+    pub(crate) fn focus_attached_pane(&mut self, id: PaneId, cx: &mut Context<Self>) -> bool {
+        self.restore_pane(self.workspace.pane_focus(id), cx)
+    }
+
+    pub(crate) fn restore_pane(
+        &mut self,
+        PaneFocus { id, scoped }: PaneFocus,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let anchor = self.workspace.file_panes.anchor(id);
+        let Some(index) = self.workspace.tabs.containing(anchor) else {
+            return false;
+        };
+
+        if index == self.workspace.tabs.active() {
+            self.focus_id(id, cx);
+            if self.workspace.focused_display_pane() != Some(id) {
+                return false;
+            }
+            self.workspace.scope_to_tab(&mut self.input, index, scoped);
+        } else {
+            if !self.raise_floating_pane(index, anchor) {
+                return false;
+            }
+
+            self.workspace.scope_to_tab(&mut self.input, index, scoped);
+            self.workspace.file_panes.select(anchor, id);
+            self.workspace.tabs[index].layout.focus_visible_pane(anchor);
+            self.show_tab(index, cx);
+            self.publish_selection();
+            self.workspace.save();
+            cx.notify();
+        }
+
+        true
+    }
+}
+
 impl WorkspaceView {
     pub(crate) fn remember_focus(
         &mut self,

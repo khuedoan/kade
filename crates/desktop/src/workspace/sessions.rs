@@ -25,6 +25,26 @@ pub(super) struct OpeningSession {
 }
 
 impl Desktop {
+    pub(crate) fn browse_session(&mut self, id: SessionId, cx: &Context<Self>) {
+        self.workspace.reveal_session(id);
+        self.show_session(Some(id), cx);
+    }
+
+    pub(crate) fn show_session(&mut self, session: Option<SessionId>, cx: &Context<Self>) {
+        self.workspace.cancel_session_save();
+        let was_visible = self.workspace.active_tab_in_scope();
+        self.workspace.set_session_scope(&mut self.input, session);
+
+        if self.workspace.active_tab_in_scope() {
+            if !was_visible {
+                self.show_tab(self.workspace.tabs.active(), cx);
+                self.workspace.save();
+            }
+        } else {
+            self.follow_selection(session, cx);
+        }
+    }
+
     pub(crate) fn open_session_picker(&mut self, notice: Option<String>, cx: &Context<Self>) {
         let palette = Palette {
             notice,
@@ -84,6 +104,15 @@ impl Desktop {
 }
 
 impl WorkspaceView {
+    fn reveal_session(&mut self, id: SessionId) {
+        let expanded = self.preferences.sidebar_collapsed_sessions.remove(&id)
+            || self.preferences.sidebar_host_collapsed;
+        self.preferences.sidebar_host_collapsed = false;
+        if expanded && self.preferences.session_scope == Some(id) {
+            self.save();
+        }
+    }
+
     pub(crate) fn set_session_scope(&mut self, input: &mut InputState, session: Option<SessionId>) {
         if self.preferences.session_scope == session {
             return;
