@@ -13,6 +13,7 @@ use super::edit::{ColorSlot, Draft, Edits};
 use super::{Input, Loaded, open_config, reload, system_light};
 use crate::platform::login;
 use crate::query::{Edit, Query};
+use crate::window::{APP_ID, Desktop};
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{
@@ -32,6 +33,50 @@ enum SettingsWindow {
 
 impl Global for SettingsWindow {}
 
+pub(crate) fn open_settings(cx: &mut Context<Desktop>) -> Result<()> {
+    match cx.try_global::<SettingsWindow>() {
+        Some(SettingsWindow::Opening) => return Ok(()),
+        Some(SettingsWindow::Open(handle)) => {
+            let handle = *handle;
+            if handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        None => {}
+    }
+
+    let directory = kade_paths::config()?;
+    cx.set_global(SettingsWindow::Opening);
+    let bounds = Bounds::centered(None, size(px(880.), px(676.)), cx);
+    let opening = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(392.), px(460.))),
+            app_id: Some(APP_ID.into()),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Settings".into()),
+                ..TitlebarOptions::default()
+            }),
+            ..WindowOptions::default()
+        },
+        move |window, cx| cx.new(|cx| SettingsView::new(directory, login::desktop(), window, cx)),
+    );
+    cx.spawn(async move |desktop, cx| match opening.await {
+        Ok(handle) => cx.update(|cx| cx.set_global(SettingsWindow::Open(handle))),
+        Err(error) => cx.update(|cx| {
+            cx.remove_global::<SettingsWindow>();
+            drop(desktop.update(cx, |app, cx| {
+                app.feedback
+                    .show(format!("Cannot open settings. {error:#}"), cx);
+            }));
+        }),
+    })
+    .detach();
+    Ok(())
+}
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
     General,

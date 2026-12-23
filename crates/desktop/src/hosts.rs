@@ -243,6 +243,29 @@ impl Machines {
                 .is_some_and(|window| cx.active_window() == Some(window.into()))
     }
 
+    pub(crate) fn save_sidebar_width(
+        &self,
+        workspace: &mut WorkspaceView,
+        width: i32,
+        cx: &mut Context<Desktop>,
+    ) {
+        workspace.remember_sidebar_width(width);
+
+        let others: Vec<_> = self
+            .host_state(cx)
+            .into_iter()
+            .flat_map(|hosts| &hosts.views)
+            .filter(|view| HostViewId::of(&view.desktop) != HostViewId::current(cx))
+            .map(|view| view.desktop.clone())
+            .collect();
+
+        for desktop in others {
+            desktop.update(cx, |desktop, _| {
+                desktop.workspace.remember_sidebar_width(width);
+            });
+        }
+    }
+
     pub(crate) fn update(
         &self,
         cx: &mut impl gpui::AppContext,

@@ -4,6 +4,7 @@ mod theme;
 mod view;
 mod watch;
 pub(crate) use self::inspect::inspect;
+pub(crate) use self::view::open_settings;
 
 use crate::actions::PendingAction;
 use crate::blocks::terminal;

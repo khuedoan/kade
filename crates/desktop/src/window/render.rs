@@ -1,10 +1,12 @@
 pub(crate) mod cache;
 
 use super::{Desktop, pointer, titlebar};
+use crate::components::chrome;
 use crate::components::chrome::Pressable as _;
 #[cfg(feature = "frame-trace")]
 use crate::frame_recorder;
 use crate::settings::Settings;
+use crate::sidebar::{FocusMode, Sidebar};
 use crate::{components, layout};
 use gpui::prelude::*;
 use gpui::{App, Div, MouseButton, Role, ScrollEvent, Window, div, px, rgb, rgba};
@@ -27,6 +29,12 @@ impl Desktop {
             .text_color(rgb(ui.text))
             .track_focus(&self.focus)
             .on_key_up(cx.listener(Self::key_up))
+    }
+}
+
+impl Sidebar {
+    pub(crate) const fn can_dock_sidebar(&self, width: i32) -> bool {
+        self.focus_mode().is_none() && !chrome::compact(width)
     }
 }
 
