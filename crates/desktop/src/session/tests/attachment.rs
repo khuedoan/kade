@@ -460,3 +460,159 @@ fn lean_write_traces() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+fn lean_history_traces() -> Result<()> {
+    use kade_protocol::terminal::SnapshotMarker;
+
+    let snapshot = Snapshot::try_new()?;
+    let expected = (0..1500)
+        .map(|n| format!("history {n}"))
+        .collect::<Vec<_>>();
+
+    for trace in include_str!("../../../tests/fixtures/history.tsv").lines() {
+        let mut fields = trace.split('\t');
+        let actions = fields.next().unwrap();
+        let selected = fields.next().unwrap().parse::<bool>()?;
+        let copy = fields.next().unwrap().parse::<bool>()?;
+        let included = fields.next().unwrap().parse::<usize>()?;
+
+        let mut client = Emulator::try_new()?;
+        let mut records = snapshot
+            .records
+            .iter()
+            .enumerate()
+            .map(|(index, &(end, op))| {
+                let start = if index == 0 {
+                    0
+                } else {
+                    snapshot.records[index - 1].0
+                };
+                let marker = match op {
+                    b'r' => SnapshotMarker::Screen,
+                    b'p' => SnapshotMarker::History,
+                    b'd' => SnapshotMarker::End,
+                    _ => unreachable!(),
+                };
+                let bytes = snapshot.bytes[start..end].to_vec();
+                terminal::Event::Snapshot(marker, bytes)
+            });
+
+        client.apply(records.next().unwrap())?;
+        let end = records.next_back();
+
+        for action in actions.bytes() {
+            match action {
+                b's' => client.select_all()?,
+                b'c' => {
+                    client.defer_copy();
+                }
+                b'b' => client.cancel_deferred_copy(),
+                b'o' => {
+                    client.feed(b"live row\r\n");
+                }
+                b'x' => {
+                    client.clear_selection()?;
+                }
+                b'p' => {
+                    if let Some(record) = records.next() {
+                        client.apply(record)?;
+                    }
+                }
+                _ => panic!("unknown action {trace}"),
+            }
+
+            assert!(
+                client.copy_selection()?.is_none(),
+                "partial copy after {trace}"
+            );
+        }
+
+        client.apply(terminal::Event::Output(b"after selection\r\n".to_vec()))?;
+        for record in records {
+            client.apply(record)?;
+        }
+
+        assert_eq!(client.copy_pending(), copy, "{trace}");
+        let Update::HistoryComplete { copy: requested } = client.apply(end.unwrap())? else {
+            panic!("no end record for {trace}");
+        };
+
+        assert_eq!(requested, copy, "{trace}");
+        assert!(!client.copy_pending(), "{trace}");
+
+        let text = client.copy_selection()?;
+        assert_eq!(text.is_some(), selected, "{trace}");
+        if let Some(text) = text {
+            assert!(
+                text.lines().eq(expected
+                    .iter()
+                    .map(String::as_str)
+                    .chain(iter::repeat_n("live row", included))),
+                "wrong selection for {trace}"
+            );
+        }
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_viewer_loading_history_does_not_hold_keys_for_another_pane() -> Result<()> {
+    use kade_client::host::order::Order;
+    use std::sync::Arc;
+
+    let order = Arc::new(Order::default());
+    let snapshot = Snapshot::try_new()?;
+    let (mut left, mut first) = Attached::open()?;
+    let (mut right, mut second) = Attached::open()?;
+    for (view, host) in [(&mut left, &mut first), (&mut right, &mut second)] {
+        view.input.order_with(Arc::clone(&order));
+        snapshot.send(host, b'k')?;
+        snapshot.record(host, 0)?;
+        assert!(view.next(host)?);
+    }
+
+    left.input.try_send(Input::Focus).unwrap();
+    left.input.try_send(Input::FocusReport(false)).unwrap();
+    assert_eq!(frame::read_frame(&mut first)?, (b'f', vec![]));
+    assert_eq!(frame::read_frame(&mut first)?, (b'H', vec![0]));
+    right.input.try_send(Input::Bytes(vec![1])).unwrap();
+    assert_eq!(frame::read_frame(&mut second)?, (b'i', vec![1]));
+    left.exit(first)?;
+    right.exit(second)
+}
+
+#[test]
+fn layout_waits_for_input_admission_and_later_keys_wait_for_layout() -> Result<()> {
+    use kade_client::host::order::Order;
+    use std::sync::Arc;
+
+    let (mut link, mut peer) = Attached::open()?;
+    let order = Arc::new(Order::default());
+    link.input.order_with(Arc::clone(&order));
+    let snapshot = Snapshot::try_new()?;
+    snapshot.send(&mut peer, b'k')?;
+    snapshot.record(&mut peer, 0)?;
+    assert!(link.next(&mut peer)?);
+    link.input.try_send(Input::Focus).unwrap();
+    link.input.try_send(Input::Bytes(vec![1])).unwrap();
+    let Ok(split) = order.command() else {
+        panic!("no space for fence")
+    };
+    link.input.try_send(Input::Bytes(vec![2])).unwrap();
+    assert_eq!(frame::read_frame(&mut peer)?, (b'f', vec![]));
+    assert_eq!(frame::read_frame(&mut peer)?, (b'i', vec![1]));
+    assert_eq!(
+        frame::read_frame(&mut peer)?,
+        (terminal::INPUT_FENCE, vec![])
+    );
+    frame::write_frame(&mut peer, terminal::INPUT_FENCE, &[])?;
+    split.wait();
+    peer.set_nonblocking(true)?;
+    frame::read_frame(&mut peer).unwrap_err();
+    peer.set_nonblocking(false)?;
+    drop(split);
+    assert_eq!(frame::read_frame(&mut peer)?, (b'i', vec![2]));
+    link.exit(peer)
+}
