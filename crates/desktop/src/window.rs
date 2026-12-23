@@ -1,6 +1,7 @@
 pub(crate) mod input;
 mod placement;
 pub(crate) use self::placement::Placement;
+pub(crate) mod pointer;
 pub(crate) mod titlebar;
 
 use super::sidebar::Sidebar;
