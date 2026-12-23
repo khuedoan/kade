@@ -21,6 +21,47 @@ struct HostClients {
 
 impl Global for HostClients {}
 
+impl HostClients {
+    fn install(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            return;
+        }
+        let (hub, inbox) = Hub::new();
+        cx.set_global(Self {
+            hub,
+            views: HashMap::new(),
+        });
+        cx.spawn(async move |cx| {
+            while let Some(message) = inbox.next().await {
+                cx.update(|cx| {
+                    let clients = cx.global_mut::<Self>();
+                    let Some(Update {
+                        identity,
+                        change,
+                        current,
+                        failure,
+                    }) = clients.hub.receive(message)
+                    else {
+                        return;
+                    };
+                    let owner = clients
+                        .views
+                        .get(identity.as_ref())
+                        .and_then(|views| views.iter().find_map(WeakEntity::upgrade));
+                    if let Some(feed) =
+                        owner.and_then(|view| view.read(cx).workspace.feed().cloned())
+                    {
+                        feed.update(cx, |feed, cx| {
+                            feed.publish(change, current, failure.as_ref(), cx);
+                        });
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+}
+
 pub(crate) struct Joined {
     pub(crate) feed: Entity<Feed>,
     pub(crate) first: bool,
@@ -49,10 +90,108 @@ impl Feed {
         Some((self.connection.clone()?, boot))
     }
 
+    fn new(host: Host, views: Rc<HostViews>, cx: &mut Context<Self>) -> Self {
+        Self {
+            host: cx.global_mut::<HostClients>().hub.connect(host),
+            views,
+            current: None,
+            connection: None,
+            paths: None,
+            network: History::default(),
+            forwards: Forwards::default(),
+        }
+    }
+
+    fn publish(
+        &mut self,
+        change: Change,
+        current: Option<Snapshot>,
+        failure: Option<&Error>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(snapshot) = &current
+            && matches!(change, Change::Workspace | Change::Connected(_))
+        {
+            self.views.marks.retain_tabs(snapshot.workspace.tabs());
+        }
+        self.current = current;
+        match &change {
+            Change::Connecting => self.network.connecting(),
+            Change::Connected(connection) => {
+                self.connection = Some(connection.clone());
+                if let Some((_, boot)) = self.request_scope() {
+                    let route = self
+                        .host
+                        .remote_client()
+                        .map_or(Route::Local, |client| Route::from(client.selected_path()));
+                    self.network.connected(boot, route);
+                    self.follow_path(cx);
+                }
+            }
+            Change::Disconnected => {
+                self.connection = None;
+                self.paths = None;
+                self.network.disconnected(failure);
+                if self.host.access_denied() {
+                    self.forwards.clear();
+                } else {
+                    self.forwards.retain(|_, forward| !forward.automatic());
+                }
+            }
+            Change::Workspace | Change::Notice(_) | Change::Activity => {}
+        }
+        cx.emit(change);
+    }
+
+    fn follow_path(&mut self, cx: &Context<Self>) {
+        let Some(client) = self.host.remote_client().cloned() else {
+            return;
+        };
+        let (sender, paths) = async_channel::bounded(8);
+        let worker = cx.background_spawn(async move {
+            client
+                .watch_selected_path(move |path| {
+                    let sender = sender.clone();
+                    async move { sender.send(path).await.is_ok() }
+                })
+                .await;
+        });
+        self.paths = Some(cx.spawn(async move |feed, cx| {
+            while let Ok(path) = paths.recv().await {
+                if feed
+                    .update(cx, |feed, cx| {
+                        if feed.network.path_changed(Route::from(path)) {
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            worker.await;
+        }));
+    }
+
     pub(crate) fn replacement_for(&self, previous: &Host) -> Option<Host> {
         (previous.access_denied()
             && !self.host.access_denied()
             && previous.identity() == self.host.identity())
         .then(|| self.host.clone())
+    }
+
+    pub(super) fn reauthorize(&mut self, host: Host, cx: &mut Context<Self>) {
+        if self.host.identity() != host.identity()
+            || !self.host.access_denied()
+            || host.access_denied()
+        {
+            return;
+        }
+
+        cx.global_mut::<HostClients>()
+            .hub
+            .disconnect(self.host.identity());
+        *self = Self::new(host, Rc::clone(&self.views), cx);
+        cx.emit(Change::Disconnected);
     }
 }
