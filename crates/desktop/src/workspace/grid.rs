@@ -11,7 +11,7 @@ pub(crate) use self::clock::PaneClock;
 pub(crate) use self::scrollbar::{ScrollBar, ScrollDrag};
 pub(crate) use self::transition::LayoutFrame;
 use super::drag::PaneDrag;
-use crate::blocks::terminal;
+use crate::blocks::{Block, terminal};
 use crate::components::chrome;
 use crate::components::chrome::metrics::{BUTTON, WINDOW_CONTROLS_HEIGHT};
 use crate::components::navigation::{PaneBounds, with_workspace_gutters};

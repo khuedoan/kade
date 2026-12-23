@@ -21,6 +21,7 @@ use self::tab_edits::TabEdits;
 pub(crate) use self::undo::UndoNotice;
 use crate::actions::TabMark;
 use crate::activity::HostActivity;
+use crate::blocks::Block;
 use crate::blocks::terminal::Emulator;
 use crate::blocks::terminal::pane::Pane;
 use crate::components::chrome;

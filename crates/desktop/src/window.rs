@@ -4,6 +4,7 @@ pub(crate) use self::placement::Placement;
 pub(crate) mod titlebar;
 
 use crate::activity::ActivityPanel;
+use crate::blocks::preview::Previews;
 use crate::connection::Host;
 use crate::hosts::{RemoteConnections, WindowSpec};
 #[cfg(target_os = "macos")]

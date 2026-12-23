@@ -1,4 +1,6 @@
 pub(crate) mod copy_mode;
+pub(crate) mod ime;
+pub(crate) mod insert;
 pub(crate) mod pane;
 
 use crate::components::navigation;
