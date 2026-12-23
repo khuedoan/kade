@@ -302,6 +302,31 @@ impl Machines {
                 .is_some_and(|window| cx.active_window() == Some(window.into()))
     }
 
+    pub(crate) fn choose_sidebar_option(
+        &self,
+        sidebar: &mut Sidebar,
+        choice: Choice<HostViewId>,
+        cx: &mut Context<Desktop>,
+    ) {
+        self.update(cx, |hosts, cx| {
+            let ids = hosts
+                .views
+                .iter()
+                .map(|view| HostViewId::of(&view.desktop))
+                .collect::<Vec<_>>();
+            hosts.filters.apply(choice, &ids);
+
+            if let Some(scroll) = &hosts.activity_scroll {
+                scroll.scroll_to_item(0);
+            }
+
+            cx.notify();
+        });
+
+        sidebar.request_tab_reveal();
+        cx.notify();
+    }
+
     pub(crate) fn save_sidebar_width(
         &self,
         workspace: &mut WorkspaceView,

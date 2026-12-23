@@ -1,9 +1,12 @@
 use super::settings;
 use super::window::Desktop;
 use crate::actions::{Command, PaneTarget};
+use crate::hosts::Machines;
+use crate::settings::Settings;
 use gpui::prelude::*;
 use gpui::{App, ScrollHandle, Window};
 use kade_config::panel::{Content, Pane, Row, Target};
+use kade_config::{Config, activity};
 use std::collections::HashSet;
 
 #[derive(PartialEq, Eq)]
@@ -30,6 +33,28 @@ impl Dock {
     pub(crate) fn invalidate(&mut self) {
         self.snapshot = None;
         self.selected = None;
+    }
+
+    pub(crate) fn reload_panel(
+        &mut self,
+        settings: &Settings,
+        machines: &Machines,
+        config: &Config,
+        cx: &mut Context<Desktop>,
+    ) {
+        machines.update(cx, |hosts, _| {
+            if settings.config.initial_panel() != config.initial_panel()
+                || hosts
+                    .open_panel
+                    .as_deref()
+                    .is_some_and(|name| config.panel_width(name).is_none())
+            {
+                hosts.open_panel = config.initial_panel().map(str::to_owned);
+            }
+        });
+
+        self.focused = false;
+        self.invalidate();
     }
 }
 

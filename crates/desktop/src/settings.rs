@@ -218,6 +218,101 @@ fn apply_settings(result: Result<Prepared, String>, cx: &mut App) {
     });
     cx.global_mut::<Loaded>().replace(result);
 }
+
+pub(crate) fn watch(cx: &mut App) {
+    let initial = read_settings();
+    cx.set_global(Loaded::default());
+    apply_settings(validate(initial.clone()), cx);
+    #[cfg(target_os = "macos")]
+    if startup_error(cx).is_some() {
+        platform::macos::set_menus(cx, &Shortcuts::default());
+    }
+    cx.global_mut::<Loaded>().watch = Some(watch::Watch::start(cx, initial));
+}
+
+pub(crate) fn load(cx: &mut Context<Desktop>) -> (Config, Shortcuts) {
+    let mut had_error = cx.global::<Loaded>().error.is_some();
+    cx.observe_global::<Loaded>(move |app, cx| {
+        let settings = cx.global::<Loaded>();
+        if let Some(error) = &settings.error {
+            had_error = true;
+            let message = if app.settings.config.workspace.client_control.is_empty() {
+                format!("Kept previous settings. {error}")
+            } else {
+                format!("Client control paused. {error}")
+            };
+            app.stop_client_control(cx);
+            app.feedback.show(message, cx);
+            return;
+        }
+
+        let (config, shortcuts) = match settings.valid.for_view() {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                had_error = true;
+                app.stop_client_control(cx);
+                app.feedback
+                    .show(format!("Kept previous settings. {error:#}"), cx);
+                return;
+            }
+        };
+
+        app.reload_sidebar(&config.workspace, cx);
+        if app.settings.config.workspace.activity_group != config.workspace.activity_group {
+            let group = Choice::Group(config.workspace.activity_group);
+            app.machines
+                .choose_sidebar_option(&mut app.sidebar, group, cx);
+        }
+
+        if app.settings.config.workspace.sidebar_open != config.workspace.sidebar_open {
+            app.sidebar.set_tabs_open(
+                config
+                    .workspace
+                    .sidebar_open
+                    .unwrap_or_else(|| app.workspace.preferences().sidebar_open),
+            );
+        }
+
+        if app
+            .overlay
+            .palette
+            .as_ref()
+            .is_some_and(|palette| palette.pending_action().is_some())
+        {
+            app.overlay
+                .dismiss_palette(&mut app.workspace, &mut app.input);
+        }
+        app.panel
+            .reload_panel(&app.settings, &app.machines, &config, cx);
+
+        if app.settings.config.terminal.font_size != config.terminal.font_size {
+            app.settings.terminal_metrics = metrics_at_size(&config.terminal, None);
+        } else if app.settings.config.terminal != config.terminal {
+            app.settings.terminal_metrics = metrics_at_size(
+                &config.terminal,
+                Some(zoom_step(app.settings.terminal_metrics.font_size)),
+            );
+        }
+
+        app.settings.config = config;
+        platform::refresh_badge(cx);
+        app.configure_client_control(cx);
+        app.input.shortcuts = shortcuts;
+        app.workspace.update_colors(&app.settings);
+        app.settings
+            .apply_config_preferences(&app.workspace, &mut app.activity);
+
+        if had_error {
+            had_error = false;
+            app.feedback.show("Configuration reloaded", cx);
+        } else {
+            cx.notify();
+        }
+    })
+    .detach();
+
+    cx.global::<Loaded>().valid.for_view().unwrap_or_default()
+}
 pub(crate) fn initial_panel(cx: &App) -> Option<String> {
     cx.global::<Loaded>().valid.initial_panel.clone()
 }
@@ -371,6 +466,13 @@ impl Settings {
 
     pub(crate) const fn ui(&self) -> Ui {
         self.config.theme.resolve(self.system_light).ui
+    }
+
+    pub(crate) fn adjust_font(&mut self, step: i32) {
+        self.terminal_metrics = metrics_at_size(
+            &self.config.terminal,
+            adjusted_size(self.terminal_metrics.font_size, step),
+        );
     }
 }
 
