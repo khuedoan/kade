@@ -1,6 +1,7 @@
 //! Kade desktop application and client connections.
 
 mod actions;
+mod activity;
 mod blocks;
 mod components;
 mod hosts;
