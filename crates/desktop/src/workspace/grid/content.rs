@@ -1,4 +1,5 @@
 mod image;
+mod input;
 use super::{Cell, Focus, Frame, Surface};
 use crate::layout::{self, Tile};
 use gpui::prelude::*;

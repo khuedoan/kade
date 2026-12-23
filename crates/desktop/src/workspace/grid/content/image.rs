@@ -1,6 +1,7 @@
 //! Retain the terminal body while its inputs match. Paint cursor effects and
 //! marked text over the live viewport.
 
+use super::input::TextInput;
 use crate::blocks::terminal;
 use crate::components::{
     Cursor, CursorDecoration, Metrics, PaneBackground, PaneCursor, PaneStyle, Viewport,
