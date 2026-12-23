@@ -1,4 +1,5 @@
 use crate::hosts::HostViewId;
+mod render;
 
 use super::settings;
 use super::window::Desktop;
