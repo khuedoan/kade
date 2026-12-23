@@ -5,6 +5,7 @@ mod blocks;
 mod components;
 mod hosts;
 mod platform;
+mod sidebar;
 mod workspace;
 
 pub mod connection;
