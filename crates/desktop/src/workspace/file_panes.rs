@@ -47,6 +47,10 @@ impl FilePane {
 }
 
 impl FilePanes {
+    pub(super) fn remove_anchor(&mut self, anchor: PaneId) {
+        self.branches.remove(&anchor);
+    }
+
     pub(crate) fn get(&self, id: PaneId) -> Option<&FilePane> {
         self.branches
             .values()

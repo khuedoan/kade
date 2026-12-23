@@ -1,4 +1,5 @@
 use crate::hosts::HostViewId;
+mod catalog;
 mod demand;
 mod directory;
 pub(crate) mod drag;

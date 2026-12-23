@@ -1,10 +1,157 @@
 use super::{MAX_LOCAL_TABS, TabView, WorkspaceView};
+use crate::actions::TabMark;
+use crate::settings::Settings;
 use crate::window::input::{ClosingPane, InputState};
+use crate::window::overlay::Overlay;
+use kade_client::PaneId;
+use kade_client::terminal::viewer::ViewerPlan;
+use kade_protocol::{SessionId, WindowId};
 
 impl WorkspaceView {
+    pub(crate) const fn can_add_tab(&self) -> bool {
+        self.tabs.len() < MAX_LOCAL_TABS
+    }
+
+    pub(crate) fn apply_tab_mark(&self, tabs: &[WindowId], mark: TabMark) {
+        for &id in tabs {
+            self.shared.marks.apply(id, mark);
+        }
+        self.save();
+    }
+
+    pub(crate) fn toggle_tabs_mute(&self, tabs: &[WindowId]) {
+        let mark = if tabs.iter().any(|&id| !self.marks(id).muted) {
+            TabMark::Mute
+        } else {
+            TabMark::Unmute
+        };
+        self.apply_tab_mark(tabs, mark);
+    }
+
     pub(crate) fn restore_host_tab_order(&mut self) -> bool {
         self.tabs
             .apply_host_order(self.tab_edits.order(self.catalog.tabs()))
+    }
+
+    fn new_tab_view(&self, session: Option<SessionId>) -> TabView {
+        let mut tab = TabView::new(self.tabs.default_tab_name());
+        tab.session = session;
+        tab
+    }
+
+    fn attach_new_tab(
+        &mut self,
+        settings: &Settings,
+        input: &mut InputState,
+        mut tab: TabView,
+        pane: PaneId,
+        viewer: ViewerPlan,
+    ) -> usize {
+        self.preferences.sidebar_host_collapsed = false;
+        if let Some(id) = &tab.session {
+            self.preferences.sidebar_collapsed_sessions.remove(id);
+        }
+        self.follow_tab_scope(input, tab.session);
+
+        self.start_pane(
+            settings,
+            pane,
+            format!("shell-{}", tab.id),
+            "Shell 1".into(),
+            viewer,
+        );
+        tab.layout.add_pane(pane);
+        self.tabs.push(tab);
+        self.tabs.len() - 1
+    }
+
+    pub(crate) fn activate_tab(
+        &mut self,
+        input: &mut InputState,
+        overlay: &mut Overlay,
+        index: usize,
+    ) {
+        let previous = self.layout().focused();
+        input.leave_pane(self, overlay, previous);
+        self.tabs.select(index);
+        if self.active_tab_in_scope() {
+            self.shared.marks.apply(self.tabs[index].id, TabMark::Read);
+        }
+    }
+
+    pub(crate) fn remove_empty_tab(&mut self, id: WindowId) -> bool {
+        let Some(index) = self.tabs.position(id) else {
+            return false;
+        };
+        if self.tabs.len() <= 1 || !self.tabs[index].layout.is_empty() {
+            return false;
+        }
+
+        self.tabs.remove_tab(index);
+        true
+    }
+
+    pub(crate) fn reconcile_pane_owners(&mut self, input: &mut InputState) -> bool {
+        let mut moves = Vec::new();
+
+        for (index, workspace) in self.tabs.iter().enumerate() {
+            let owner = workspace.id;
+            for id in workspace.layout.pane_ids() {
+                let Some(pane) = self.panes.get(&id) else {
+                    continue;
+                };
+                let destination = match self.catalog.containing(&pane.resource) {
+                    Some(next) if next.id == owner => continue,
+                    Some(next) => self.tabs.position(next.id),
+                    None if self.catalog.pane(&pane.resource).is_some() => None,
+                    None => continue,
+                };
+                moves.push((index, id, destination));
+            }
+        }
+
+        for &(index, id, _) in &moves {
+            input.cancel_pane_input(self, id);
+            self.tabs[index].layout.retain(|pane| pane != id);
+        }
+
+        for &(_, id, destination) in &moves {
+            if let Some(destination) = destination {
+                let target = &mut self.tabs[destination].layout;
+                let focused = target.focused();
+                target.add_pane(id);
+                if let Some(focused) = focused {
+                    target.focus_visible_pane(focused);
+                }
+            } else {
+                self.file_panes.remove_anchor(id);
+                self.panes.remove(&id);
+            }
+        }
+
+        !moves.is_empty()
+    }
+
+    pub(crate) fn prune_unhosted_empty_tabs(&mut self) -> (bool, Option<usize>) {
+        let mut removed = false;
+        let mut selected = false;
+        for index in (0..self.tabs.len()).rev() {
+            let tab = &self.tabs[index];
+            if !tab.layout.is_empty() || self.catalog.tab(tab.id).is_some() {
+                continue;
+            }
+
+            self.catalog.forget_tab(tab.id);
+            removed = true;
+            if self.tabs.len() == 1 {
+                self.tabs[index].session = None;
+                break;
+            }
+
+            selected |= self.tabs.remove_tab(index).is_some();
+        }
+
+        (removed, selected.then(|| self.tabs.active()))
     }
 }
 

@@ -14,6 +14,7 @@ use crate::components::query_field::FieldOwner as _;
 use crate::platform::keyboard::option_key_mode;
 use crate::tabs::drag::{DragLabel, TabTarget};
 use crate::window::Desktop;
+use crate::window::overlay::Overlay;
 use crate::window::pointer::{LinkPress, Press};
 use crate::workspace::WorkspaceView;
 use crate::workspace::drag::PaneDrag;
@@ -83,6 +84,24 @@ impl InputState {
 
         for button in &mut self.pointer.presses {
             button.take_if(|press| press.pane == id);
+        }
+    }
+
+    pub(crate) fn leave_pane(
+        &mut self,
+        workspace: &mut WorkspaceView,
+        overlay: &mut Overlay,
+        previous: Option<PaneId>,
+    ) {
+        self.cancel_input_for(workspace, previous);
+        if !workspace.undo_follows_focus() {
+            workspace.cancel_undo();
+        }
+        self.exit_copy_mode(workspace);
+        self.shortcuts.clear();
+
+        if overlay.find_palette().is_some() {
+            overlay.dismiss_palette(workspace, self);
         }
     }
 

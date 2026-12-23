@@ -18,6 +18,18 @@ pub(super) struct OpeningSession {
 }
 
 impl WorkspaceView {
+    pub(crate) fn set_session_scope(&mut self, input: &mut InputState, session: Option<SessionId>) {
+        if self.preferences.session_scope == session {
+            return;
+        }
+
+        input.exit_copy_mode(self);
+        self.cancel_session_save();
+        self.preferences.session_scope = session;
+        input.cancel_pending_input(self);
+        self.save();
+    }
+
     pub(crate) fn queue_session_input<F: FnOnce() -> PendingEvent>(
         &mut self,
         event: F,

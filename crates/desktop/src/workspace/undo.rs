@@ -88,6 +88,20 @@ impl WorkspaceView {
         self.catalog.undo_offer(Instant::now())
     }
 
+    /// The host can move focus to the restored pane. Deliver the held input there.
+    pub(crate) fn undo_follows_focus(&mut self) -> bool {
+        let focus = self.layout().focused();
+        let restored = focus
+            .and_then(|id| self.panes.get(&id))
+            .and_then(|pane| pane.process)
+            .is_some_and(|process| self.catalog.restores(process.block));
+        if restored && let Some(PendingUndo::Request { origin, .. }) = &mut self.undo {
+            *origin = focus;
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn cancel_undo(&mut self) {
         if self.catalog.discard_restore() {
             self.undo = None;

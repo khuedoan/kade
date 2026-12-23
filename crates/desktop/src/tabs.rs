@@ -24,6 +24,12 @@ pub(crate) enum TabSelection {
 }
 
 impl WorkspaceView {
+    pub(crate) fn follow_tab_scope(&mut self, input: &mut InputState, session: Option<SessionId>) {
+        if self.preferences().session_scope.is_some() {
+            self.set_session_scope(input, session);
+        }
+    }
+
     pub(crate) fn host_tab(&self, index: usize) -> Option<&WindowView> {
         self.hosted_entry(self.tabs().get(index)?)
     }
