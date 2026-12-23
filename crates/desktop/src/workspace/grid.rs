@@ -210,6 +210,25 @@ pub(crate) struct PaneViewport {
     controls: (f32, f32),
 }
 
+impl PaneViewport {
+    const fn bounds(&self) -> PaneBounds {
+        PaneBounds::new(self.size.0, self.size.1)
+    }
+
+    fn layers(&self, layout: &Layout) -> Vec<Layer> {
+        let bounds = self.bounds();
+        if self.single_surface {
+            layout
+                .focused()
+                .map(|id| Layer::single(id, bounds))
+                .into_iter()
+                .collect()
+        } else {
+            transition::settled_layers(layout, bounds)
+        }
+    }
+}
+
 fn preview_layers(
     layout: &Layout,
     area: PaneBounds,
@@ -392,6 +411,45 @@ impl Desktop {
             workspace,
             &self.workspace.drag_layers(&self.input, workspace),
         );
+    }
+
+    pub(super) fn launch_grid(&self, pane: PaneId) -> Geometry {
+        let Some(terminal) = self.workspace.screen(pane) else {
+            return Geometry::INITIAL;
+        };
+        let size = self
+            .visible_grid(pane)
+            .or_else(|| terminal.last_queued_size())
+            .unwrap_or(GridSize::INITIAL);
+        terminal.geometry(size)
+    }
+
+    fn visible_grid(&self, pane: PaneId) -> Option<GridSize> {
+        let (width, height) = self.grid.pane_viewport.size;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+
+        let workspace = self.grid.pane_viewport.bounds();
+        let layers = self
+            .grid
+            .pane_viewport
+            .layers(&self.workspace.display_layout());
+        let style = GridStyle::new(self, &layers);
+        let (layer, &tile) = layers.iter().find_map(|layer| {
+            let tile = layer.tiles.iter().find(|tile| tile.id == pane)?;
+            Some((layer, tile))
+        })?;
+
+        let viewport = style
+            .measure(self, workspace, tile, layer.floating.is_some())
+            .viewport(self, tile);
+        let size = viewport.content_size(tile);
+        Some(
+            self.settings
+                .terminal_metrics
+                .grid_size(size.width, size.height),
+        )
     }
 
     fn fit_layers(&mut self, workspace: PaneBounds, layers: &[Layer]) {

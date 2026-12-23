@@ -1,10 +1,14 @@
 use super::{MAX_LOCAL_TABS, TabView, WorkspaceView};
 use crate::actions::TabMark;
 use crate::settings::Settings;
+use crate::window::Desktop;
 use crate::window::input::{ClosingPane, InputState};
 use crate::window::overlay::Overlay;
+use gpui::Context;
 use kade_client::PaneId;
+use kade_client::session::structure::{LaunchDirectory, LaunchTarget};
 use kade_client::terminal::viewer::ViewerPlan;
+use kade_client::workspace::AdmittedLaunch;
 use kade_protocol::{SessionId, WindowId};
 
 impl WorkspaceView {
@@ -230,4 +234,56 @@ pub(crate) struct PrunedTerminal {
     pub(crate) was_focused: bool,
     pub(crate) selected: Option<usize>,
     pub(crate) closing: Option<ClosingPane>,
+}
+
+impl Desktop {
+    pub(crate) fn new_tab_in(
+        &mut self,
+        cwd: Option<String>,
+        session: Option<SessionId>,
+        cx: &Context<Self>,
+    ) -> bool {
+        if !self.workspace.catalog.connected() {
+            self.feedback.defer("Reconnect to the host to open a tab.");
+            return false;
+        }
+
+        let directory = match cwd {
+            Some(path) => LaunchDirectory::Path(path),
+            None => self
+                .workspace
+                .focused_pane()
+                .filter(|_| self.workspace.current_session() == session)
+                .and_then(|id| self.workspace.panes[&id].process)
+                .map_or(LaunchDirectory::Default, LaunchDirectory::Inherit),
+        };
+
+        let tab = self.workspace.new_tab_view(session);
+        let id = tab.id;
+
+        let target = LaunchTarget::Window {
+            session: session.into(),
+            directory,
+        };
+        let (pane, AdmittedLaunch { worker, submission }) =
+            match self.workspace.admit_launch(id, target) {
+                Ok(launch) => launch,
+                Err(error) => {
+                    self.feedback.defer(error.to_string());
+                    return false;
+                }
+            };
+
+        let index = self.workspace.attach_new_tab(
+            &self.settings,
+            &mut self.input,
+            tab,
+            pane,
+            ViewerPlan::Managed(worker),
+        );
+        self.show_tab(index, cx);
+        self.start_submission(submission);
+        self.workspace.save();
+        true
+    }
 }

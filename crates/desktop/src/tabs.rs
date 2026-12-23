@@ -23,6 +23,23 @@ pub(crate) enum TabSelection {
     Hosted(WindowId),
 }
 
+impl Desktop {
+    pub(crate) fn show_tab(&mut self, index: usize, cx: &Context<Self>) {
+        self.activate_tab(index);
+        self.workspace.clear_pending_terminal_focus();
+        self.workspace.reattach_closed_panes(&self.settings);
+        self.workspace
+            .send_terminal_focus(&self.settings, &self.machines, cx);
+    }
+
+    pub(crate) fn activate_tab(&mut self, index: usize) {
+        self.cancel_pane_drag();
+        self.workspace
+            .activate_tab(&mut self.input, &mut self.overlay, index);
+        self.sidebar.reset_panes();
+    }
+}
+
 impl WorkspaceView {
     pub(crate) fn follow_tab_scope(&mut self, input: &mut InputState, session: Option<SessionId>) {
         if self.preferences().session_scope.is_some() {

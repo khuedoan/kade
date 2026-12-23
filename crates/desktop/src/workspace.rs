@@ -4,6 +4,7 @@ mod demand;
 mod directory;
 pub(crate) mod drag;
 pub(crate) mod file_panes;
+mod floating;
 pub(crate) mod focus_history;
 pub(crate) mod grid;
 mod host_binding;

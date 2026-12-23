@@ -1,6 +1,9 @@
 use super::WorkspaceView;
 use crate::components::WORKSPACE_SIDEBAR_WIDTH;
 use crate::resume::ViewPreferences;
+use crate::window::Desktop;
+use kade_client::hub::checkpoint::Checkpoint;
+use kade_client::workspace::Workspace;
 use kade_protocol::SessionId;
 
 impl WorkspaceView {
@@ -36,5 +39,23 @@ impl WorkspaceView {
         }
 
         self.save();
+    }
+}
+
+impl Desktop {
+    pub(crate) fn restore_view_checkpoint(&mut self, saved: Checkpoint<ViewPreferences>) {
+        self.workspace.preferences = saved.preferences;
+        self.workspace.catalog = Workspace::from_cache(saved.structure);
+        for tab in saved.tabs {
+            let Some(entry) = self.workspace.catalog.tab(tab.id).cloned() else {
+                continue;
+            };
+            self.workspace.shared.marks.restore(&tab);
+            if let Some(index) = self.load_shared_tab(entry, None)
+                && saved.active == Some(tab.id)
+            {
+                self.workspace.tabs.select(index);
+            }
+        }
     }
 }

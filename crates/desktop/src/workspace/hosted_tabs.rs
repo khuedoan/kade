@@ -1,8 +1,10 @@
 use super::MAX_LOCAL_TABS;
 use crate::layout::CheckedLayout;
 use crate::settings::Settings;
+use crate::window::Desktop;
 use crate::window::input::InputState;
 use crate::workspace::{TabView, WorkspaceView};
+use gpui::Context;
 use kade_client::{PaneBinding, PaneId};
 use kade_protocol::api::window::WindowView;
 use kade_protocol::{BlockId, ProcessRef};
@@ -15,6 +17,97 @@ enum Member {
         title: String,
         process: ProcessRef,
     },
+}
+
+impl Desktop {
+    pub(crate) fn update_hosted_layout(&mut self, entry: &WindowView) -> bool {
+        let changed =
+            self.workspace
+                .apply_hosted_window(&self.settings, entry, LayoutFocus::FollowHost);
+        if changed && entry.id == self.workspace.tabs.current().id {
+            self.cancel_pane_drag();
+        }
+        changed
+    }
+
+    pub(crate) fn open_shared_tab(
+        &mut self,
+        entry: WindowView,
+        focus: Option<BlockId>,
+        cx: &Context<Self>,
+    ) {
+        if let Some(index) = self.load_shared_tab(entry, focus) {
+            self.show_tab(index, cx);
+            if focus.is_some() {
+                self.publish_selection();
+            } else {
+                self.publish_window();
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn show_handoff_pane(
+        &mut self,
+        process: ProcessRef,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let catalog = &self.workspace.catalog;
+        let Some(name) = catalog.process_name(process) else {
+            return false;
+        };
+        let Some(entry) = catalog.owner(process.block).cloned() else {
+            return false;
+        };
+        if catalog.pending_write(entry.id)
+            || self
+                .workspace
+                .attached_pane(name)
+                .is_some_and(|id| self.workspace.panes[&id].process != Some(process))
+        {
+            return false;
+        }
+
+        let previous = self.workspace.layout().focused();
+        let session = entry.session;
+        let Some((index, Some(pane))) = self.workspace.attach_hosted_tab(
+            &self.settings,
+            &mut self.input,
+            entry,
+            Some(process.block),
+        ) else {
+            return false;
+        };
+
+        self.workspace.follow_tab_scope(&mut self.input, session);
+        self.workspace.tabs[index].layout.reveal_pane(pane);
+        self.workspace.file_panes.select(pane, pane);
+        self.workspace
+            .reconcile_layout_focus(&mut self.input, &mut self.overlay, previous);
+        self.show_tab(index, cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn load_shared_tab(
+        &mut self,
+        entry: WindowView,
+        focus: Option<BlockId>,
+    ) -> Option<usize> {
+        let previous = self.workspace.layout().focused();
+        let (index, preferred) =
+            self.workspace
+                .attach_hosted_tab(&self.settings, &mut self.input, entry, focus)?;
+        if let Some(pane) = preferred
+            && self.raise_floating_pane(index, pane)
+        {
+            self.workspace.file_panes.select(pane, pane);
+            self.workspace.tabs[index].layout.focus_visible_pane(pane);
+        }
+        self.workspace
+            .reconcile_layout_focus(&mut self.input, &mut self.overlay, previous);
+        Some(index)
+    }
 }
 
 #[derive(Clone, Copy)]
