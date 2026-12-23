@@ -1,0 +1,78 @@
+use kade_terminal::ViewportCursor;
+use std::time::Duration;
+const CURSOR_BLINK_MS: u64 = 500;
+
+#[derive(Default)]
+pub(crate) struct CursorBlink {
+    start: Option<(ViewportCursor, u64)>,
+}
+
+impl CursorBlink {
+    pub(crate) const fn is_running(&self) -> bool {
+        self.start.is_some()
+    }
+
+    pub(crate) const fn reset(&mut self) {
+        self.start = None;
+    }
+
+    fn phase(&mut self, cursor: ViewportCursor, now: u64) -> (bool, u64) {
+        let start = self.start.get_or_insert((cursor, now));
+        if start.0 != cursor {
+            *start = (cursor, now);
+        }
+
+        let elapsed = now - start.1;
+        let next = now.saturating_add(CURSOR_BLINK_MS - elapsed % CURSOR_BLINK_MS);
+        ((elapsed / CURSOR_BLINK_MS).is_multiple_of(2), next)
+    }
+}
+
+pub(crate) struct Frame {
+    now_ms: u64,
+    next_ms: Option<u64>,
+    animating: bool,
+    window_active: bool,
+}
+
+impl Frame {
+    const fn new(now_ms: u64, window_active: bool) -> Self {
+        Self {
+            now_ms,
+            next_ms: None,
+            animating: false,
+            window_active,
+        }
+    }
+
+    fn millis(duration: Duration) -> u64 {
+        u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn cursor_visible(&mut self, blink: &mut CursorBlink, cursor: Option<ViewportCursor>) -> bool {
+        if self.window_active
+            && let Some(cursor) = cursor.filter(|c| c.visible && c.blinking)
+        {
+            let (visible, deadline) = blink.phase(cursor, self.now_ms);
+            self.wake_at(deadline);
+            visible
+        } else {
+            blink.reset();
+            true
+        }
+    }
+
+    pub(crate) const fn now_ms(&self) -> u64 {
+        self.now_ms
+    }
+
+    pub(crate) fn wake_at(&mut self, deadline: u64) {
+        self.next_ms = Some(self.next_ms.map_or(deadline, |next| next.min(deadline)));
+    }
+
+    fn wake_after(&mut self, delay: Option<Duration>) {
+        if let Some(delay) = delay {
+            self.wake_at(self.now_ms.saturating_add(Self::millis(delay)));
+        }
+    }
+}
