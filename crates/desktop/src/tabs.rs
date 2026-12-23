@@ -24,6 +24,24 @@ pub(crate) enum TabSelection {
 }
 
 impl Desktop {
+    pub(crate) fn open_selected_tab(&mut self, target: TabSelection, cx: &Context<Self>) {
+        match target {
+            TabSelection::Attached(index) => self.select_tab(index, cx),
+            TabSelection::Hosted(id) => {
+                let entry = self
+                    .workspace
+                    .catalog()
+                    .tab(id)
+                    .expect("resolved hosted tab")
+                    .clone();
+                self.workspace
+                    .follow_tab_scope(&mut self.input, entry.session);
+                self.open_shared_tab(entry, None, cx);
+                self.workspace.save();
+            }
+        }
+    }
+
     pub(crate) fn remove_exited_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
         if self.prune_pane(id, cx) {
             self.workspace.save();
@@ -95,6 +113,11 @@ impl Desktop {
         self.sidebar.reset_panes();
     }
 
+    pub(crate) fn new_tab(&mut self, cwd: Option<String>, cx: &Context<Self>) {
+        let session = self.workspace.current_session();
+        self.new_tab_in(cwd, session, cx);
+    }
+
     /// Open a tab in the session that lost its last one.
     pub(crate) fn replace_empty_tab(&mut self, cx: &Context<Self>) {
         let session = self.workspace.current_session().or_else(|| {
@@ -126,5 +149,46 @@ impl WorkspaceView {
 
     pub(crate) fn hosted_entry(&self, tab: &TabView) -> Option<&WindowView> {
         self.catalog().tab(tab.id)
+    }
+
+    pub(crate) fn can_remove_tab(&self) -> bool {
+        self.tabs().len() > 1 && self.layout().is_empty()
+    }
+
+    pub(crate) fn tab_to_mark(&self, target: Option<WindowId>, mark: TabMark) -> Option<WindowId> {
+        let id = match target {
+            Some(id) => {
+                self.tab_selection(id)?;
+                id
+            }
+            None => self
+                .active_tab_in_scope()
+                .then_some(self.tabs().current().id)?,
+        };
+        TabMark::choices(self.marks(id))
+            .contains(&mark)
+            .then_some(id)
+    }
+}
+
+impl Overlay {
+    pub(crate) fn open_tab_actions(
+        &mut self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        target: impl Into<MenuTab>,
+        anchor: Point<Pixels>,
+    ) {
+        self.open_palette(
+            workspace,
+            input,
+            Palette {
+                page: Page::TabActions {
+                    target: target.into(),
+                    anchor,
+                },
+                ..Palette::default()
+            },
+        );
     }
 }

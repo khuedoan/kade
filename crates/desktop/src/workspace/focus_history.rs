@@ -47,6 +47,11 @@ impl FocusHistory {
         self.entries.push(location);
         self.index = self.entries.len() - 1;
     }
+
+    fn adjacent(&self, from: usize, step: isize) -> Option<(usize, Location)> {
+        let index = from.checked_add_signed(step)?;
+        Some((index, *self.entries.get(index)?))
+    }
 }
 
 impl Desktop {
@@ -116,6 +121,52 @@ impl Desktop {
             .follow_tab_scope(&mut self.input, entry.session);
         self.open_shared_tab(entry, Some(address.block), cx);
         self.workspace.save();
+    }
+
+    pub(crate) fn last_tab(&mut self, cx: &Context<Self>) {
+        let Some(hosts) = self.machines.host_state(cx) else {
+            return;
+        };
+        let history = &hosts.focus_history;
+        let target = history.entries[..history.index]
+            .iter()
+            .rev()
+            .filter(|location| location.host == HostViewId::current(cx))
+            .filter_map(|location| {
+                self.workspace
+                    .tabs
+                    .containing(self.workspace.file_panes.anchor(location.pane.id))
+            })
+            .find(|&index| {
+                index != self.workspace.tabs.active()
+                    && self.workspace.tab_in_scope(&self.workspace.tabs[index])
+            });
+        if let Some(index) = target {
+            self.select_tab(index, cx);
+        }
+    }
+
+    pub(crate) fn step_focus(&mut self, step: isize, w: &Window, cx: &mut Context<Self>) {
+        let Some(hosts) = self.machines.hosts.upgrade() else {
+            return;
+        };
+
+        let mut index = hosts.read(cx).focus_history.index;
+
+        while let Some((next, location)) = hosts.read(cx).focus_history.adjacent(index, step) {
+            index = next;
+            if !self
+                .workspace
+                .focused_display_pane()
+                .is_some_and(|id| location.matches(HostViewId::current(cx), id))
+                && self.focus_in_host(location.host, w, cx, |app, cx| {
+                    app.restore_pane(location.pane, cx)
+                })
+            {
+                hosts.update(cx, |hosts, _| hosts.focus_history.index = index);
+                return;
+            }
+        }
     }
 
     pub(crate) fn focus_attached_pane(&mut self, id: PaneId, cx: &mut Context<Self>) -> bool {

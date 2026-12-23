@@ -1,16 +1,23 @@
+use crate::actions;
 use crate::actions::{
     Command, NameEntry, Page, Palette, PaletteItems, SessionAction, SessionSearch, WindowSession,
 };
 use crate::components::feedback::{ErrorDisplay, Feedback};
+use crate::cycle::{AtEdge, Cycle};
 use crate::hosts::{HostViewId, sessions as remote_sessions};
 use crate::window::Desktop;
 use crate::window::input::{InputState, PendingEvent, PendingInput};
+use crate::window::overlay::Overlay;
 use crate::workspace::{TabView, WorkspaceView};
 use gpui::{Context, Window};
+use kade_client::session::structure::Rejection;
+use kade_client::workspace::SessionSave;
+use kade_config::commands::Builtin;
 use kade_protocol::api::session::SessionView;
 use kade_protocol::{SessionId, WindowId};
 use std::collections::HashSet;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub(crate) struct SessionOrder {
@@ -135,6 +142,21 @@ impl Desktop {
     }
 }
 
+impl Overlay {
+    pub(crate) fn edit_session(
+        &mut self,
+        workspace: &mut WorkspaceView,
+        input: &mut InputState,
+        id: Option<SessionId>,
+    ) {
+        self.open_palette(
+            workspace,
+            input,
+            Palette::new(Page::Entry(NameEntry::Session(id))),
+        );
+    }
+}
+
 impl WorkspaceView {
     fn reveal_session(&mut self, id: SessionId) {
         let expanded = self.preferences.sidebar_collapsed_sessions.remove(&id)
@@ -155,6 +177,49 @@ impl WorkspaceView {
         self.preferences.session_scope = session;
         input.cancel_pending_input(self);
         self.save();
+    }
+
+    pub(crate) fn assign_session(
+        &mut self,
+        feedback: &mut Feedback,
+        selection: Vec<WindowId>,
+        session: Option<SessionId>,
+    ) {
+        let edit = self
+            .catalog
+            .assign_tabs(selection, session, Some(self.tabs.current().id));
+        self.update_tab(feedback, edit);
+    }
+
+    pub(crate) fn order_session(&mut self, feedback: &mut Feedback, order: SessionOrder) {
+        self.update_tab(feedback, self.catalog.order_session(order.id, order.before));
+    }
+
+    pub(crate) fn create_session(
+        &mut self,
+        input: &mut InputState,
+        name: Option<String>,
+        reply: Option<SessionReply>,
+    ) -> Result<(), Rejection> {
+        let work = self
+            .catalog
+            .save_session_work(&self.host, SessionSave::Create(name))?;
+
+        input.cancel_pending_input(self);
+        self.opening_session = Some(OpeningSession {
+            input: PendingInput::default(),
+            reply,
+        });
+        self.start(work);
+        Ok(())
+    }
+
+    pub(crate) fn rename_session(&mut self, id: SessionId, name: String) -> Result<(), Rejection> {
+        let work = self
+            .catalog
+            .save_session_work(&self.host, SessionSave::Rename(id, name))?;
+        self.start(work);
+        Ok(())
     }
 
     pub(crate) fn queue_session_input<F: FnOnce() -> PendingEvent>(
@@ -203,6 +268,134 @@ impl WorkspaceView {
         }
 
         Some(self.host_tab(self.tabs.active())?.id)
+    }
+
+    pub(crate) fn adjacent_session(&self, cycle: Cycle) -> Option<SessionId> {
+        let sessions = self.catalog.live_sessions()?;
+        if sessions.len() < 2 {
+            return None;
+        }
+
+        let current = self.current_session();
+        let index = sessions.iter().position(|s| Some(s.id) == current);
+        Some(cycle.select(sessions, index, AtEdge::Wrap)?.id)
+    }
+
+    pub(crate) fn session_order(
+        &self,
+        target: Option<SessionId>,
+        step: isize,
+    ) -> Option<SessionOrder> {
+        let id = target.or(self.preferences.session_scope)?;
+        let sessions = self.catalog.live_sessions()?;
+        let from = sessions.iter().position(|session| session.id == id)?;
+        let to = from
+            .checked_add_signed(step)
+            .filter(|&to| to < sessions.len())?;
+        let before = sessions
+            .get(to + usize::from(from < to))
+            .map(|entry| entry.id);
+        Some(SessionOrder { id, before })
+    }
+
+    pub(crate) fn session_items<'a>(&'a self, query: &str, mode: &'a Page) -> PaletteItems<'a> {
+        if let Page::TabSession(tab) = mode
+            && !self.can_assign_session(tab)
+        {
+            return Vec::new();
+        }
+
+        let sessions = self.catalog.sessions().unwrap_or_default();
+        let search = match mode {
+            Page::Commands(commands) => Some(&commands.sessions),
+            Page::Sessions(search) => Some(search),
+            _ => None,
+        };
+        let host = search.map_or("", |s| s.current_host.as_str());
+
+        let mut results: Vec<_> = sessions
+            .iter()
+            .filter(|entry| actions::matches_query(query, [&entry.name, host]))
+            .filter_map(|entry| {
+                let id = entry.id;
+                let command = match mode {
+                    Page::Sessions(_) | Page::Commands(_) => Command::BrowseSession(id),
+                    Page::ManageSessions(SessionAction::Rename) => Command::EditSession(id),
+                    Page::ManageSessions(SessionAction::Remove) => {
+                        if !self.catalog.empty_session(id) {
+                            return None;
+                        }
+
+                        Command::DeleteSession(id)
+                    }
+                    Page::TabSession(tab) => Command::AssignTabSession(tab.clone(), Some(id)),
+                    _ => return None,
+                };
+
+                let detail = if search.is_some() { host } else { "Session" };
+                Some((command, entry.name.as_str(), detail))
+            })
+            .collect();
+
+        if let Page::TabSession(tab) = mode
+            && actions::matches_query(query, ["No session"])
+        {
+            results.push((
+                Command::AssignTabSession(tab.clone(), None),
+                "No session",
+                "",
+            ));
+        }
+
+        if matches!(mode, Page::Sessions(_)) {
+            if actions::matches_query(query, ["All tabs"]) {
+                results.push((Command::ShowAllTabs, "All tabs", ""));
+            }
+
+            if self.catalog.connected() && actions::matches_query(query, ["New session"]) {
+                results.push((Command::Action(Builtin::NewSession), "New session", ""));
+            }
+        }
+
+        let Some(search) = search else {
+            return results;
+        };
+
+        results.extend(
+            search
+                .other
+                .iter()
+                .filter(|entry| actions::matches_query(query, [&entry.session.name, &entry.host]))
+                .map(|entry| {
+                    (
+                        Command::BrowseHostSession {
+                            host: entry.view,
+                            session: entry.session.id,
+                        },
+                        entry.session.name.as_str(),
+                        entry.host.as_str(),
+                    )
+                }),
+        );
+
+        results.extend(
+            search
+                .remote
+                .iter()
+                .filter(|entry| actions::matches_query(query, [&entry.session.name, &entry.label]))
+                .map(|entry| {
+                    (
+                        Command::BrowseRemoteSession {
+                            host: Arc::clone(&entry.host),
+                            session: entry.session.id,
+                        },
+                        entry.session.name.as_str(),
+                        entry.label.as_ref(),
+                    )
+                }),
+        );
+
+        results
     }
 
     pub(crate) fn scoped_session(&self) -> Option<(SessionId, &str)> {
