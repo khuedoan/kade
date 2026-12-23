@@ -25,3 +25,14 @@ struct Branch {
 pub(crate) struct FilePane {
     selection: Selection<FileView>,
 }
+
+impl FilePane {
+    pub(crate) const fn selected(&self) -> &Selection<FileView> {
+        &self.selection
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        let path = self.selected().path();
+        path.rsplit('/').next().unwrap_or(path)
+    }
+}

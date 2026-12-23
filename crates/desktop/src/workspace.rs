@@ -91,6 +91,12 @@ pub(crate) struct WorkspaceView {
     quick_terminal: Option<QuickTerminal>,
 }
 
+impl WorkspaceView {
+    pub(crate) const fn catalog(&self) -> &Workspace {
+        &self.catalog
+    }
+}
+
 pub(crate) struct TabView {
     pub(crate) id: WindowId,
     pub(crate) session: Option<SessionId>,

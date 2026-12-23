@@ -1,4 +1,5 @@
 pub(crate) mod copy_mode;
+mod directory;
 pub(crate) mod ime;
 pub(crate) mod insert;
 pub(crate) mod pane;
