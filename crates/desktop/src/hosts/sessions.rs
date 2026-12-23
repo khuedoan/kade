@@ -2,6 +2,8 @@ use super::RemoteConnections;
 use crate::actions::{Page, Palette};
 use crate::window::{self, Desktop};
 use gpui::{Context, Task};
+use kade_client::connection::hosts::SavedHost;
+use kade_protocol::SessionId;
 use std::collections::HashSet;
 
 pub(crate) fn search(app: &Desktop, cx: &Context<Desktop>) -> Option<Task<()>> {
@@ -48,4 +50,25 @@ pub(crate) fn search(app: &Desktop, cx: &Context<Desktop>) -> Option<Task<()>> {
             }
         },
     ))
+}
+
+pub(crate) fn open(
+    app: &mut Desktop,
+    saved: &SavedHost,
+    session: SessionId,
+    cx: &mut Context<Desktop>,
+) {
+    let Some(pool) =
+        RemoteConnections::for_view(app.workspace.view(), cx).map(RemoteConnections::pool)
+    else {
+        return;
+    };
+    match pool.reopen(saved) {
+        Ok(host) => app
+            .machines
+            .open(host, saved.label.clone(), Some(session), cx),
+        Err(error) => app
+            .feedback
+            .show(format!("Cannot open {}. {error}", saved.label), cx),
+    }
 }

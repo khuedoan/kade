@@ -4,6 +4,7 @@ use super::TabSelection;
 use crate::actions::{
     Command, MenuTab, Page, Palette, PaletteItems, SessionTabs, TabAction, TabHost, TabMark,
 };
+use crate::hosts::HostViewId;
 use crate::settings::Settings;
 use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
@@ -53,6 +54,25 @@ impl Desktop {
                 location: connection::location(app.workspace.host()),
             })
             .collect()
+    }
+
+    pub(crate) fn open_host_tab(
+        &mut self,
+        view: HostViewId,
+        target: WindowId,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.focus_in_host(view, w, cx, |app, cx| {
+            app.try_run(&Command::OpenTab(target), w, cx)
+        }) {
+            self.open_tab_picker(Some("Tab is no longer available".into()), cx);
+            cx.notify();
+            return false;
+        }
+
+        cx.notify();
+        true
     }
 }
 
@@ -114,6 +134,15 @@ impl WorkspaceView {
             hosted,
             session,
         })
+    }
+
+    pub(crate) fn listed_target(
+        &self,
+        position: impl FnOnce(Option<usize>) -> Option<usize>,
+    ) -> Option<WindowId> {
+        let mut tabs = self.listed_ids(self.preferences().session_scope);
+        let current = tabs.clone().position(|id| id == self.tabs().current().id);
+        tabs.nth(position(current)?)
     }
 
     pub(crate) fn tab_action_label(&self, settings: &Settings, target: WindowId) -> Option<&str> {

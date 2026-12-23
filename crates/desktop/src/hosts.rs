@@ -105,6 +105,94 @@ impl Hosts {
 }
 
 impl HostDeck {
+    pub(crate) fn new(request: WindowSpec, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut tab = request.tab;
+        let views = request.machines.iter().cloned().map(|(host, name)| {
+            let view = tab.take().map_or(View::Window, View::OpeningTab);
+            (host, name, view)
+        });
+
+        let deck = Self::with_views(views, Some(&request), w, cx);
+        if let Some(width) = request.sidebar_width {
+            deck.hosts.update(cx, |hosts, _| {
+                hosts.sidebar_width = super::sidebar::resize::SidebarWidth::new(Some(width));
+            });
+        }
+        deck.watch_window(request, w, cx);
+        deck
+    }
+
+    pub(crate) fn with_views(
+        views: impl IntoIterator<Item = (Host, Option<String>, View)>,
+        request: Option<&WindowSpec>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let order = request.map_or_else(Vec::new, |_| {
+            preferences::sidebar_order().unwrap_or_else(|_| {
+                tracing::warn!("Cannot restore sidebar host order");
+                Vec::new()
+            })
+        });
+        let hosts = cx.new(|cx: &mut Context<Hosts>| {
+            let deck = cx.weak_entity();
+            let views: Vec<_> = views
+                .into_iter()
+                .map(|(host, name, view)| {
+                    let identity = host.identity().to_owned();
+                    let saved = request.and_then(|window| window.views.get(&identity));
+                    let desktop =
+                        cx.new(|cx| Desktop::new(host, name, deck.clone(), view, saved, w, cx));
+                    HostView { identity, desktop }
+                })
+                .collect();
+
+            let mut hosts = Hosts {
+                active: HostViewId::of(&views[0].desktop),
+                sidebar_width: super::sidebar::resize::SidebarWidth::new(
+                    views[0]
+                        .desktop
+                        .read(cx)
+                        .workspace
+                        .preferences()
+                        .sidebar_width,
+                ),
+
+                filters: Filters::new(
+                    views[0]
+                        .desktop
+                        .read(cx)
+                        .settings
+                        .config
+                        .workspace
+                        .activity_group,
+                ),
+                views,
+                order,
+
+                sidebar_filter: String::new(),
+                tab_scroll: ScrollHandle::new(),
+                activity_scroll: None,
+
+                window: w
+                    .window_handle()
+                    .downcast::<Self>()
+                    .expect("HostDeck is the window root"),
+                focus_history: FocusHistory::default(),
+                open_panel: super::settings::initial_panel(cx),
+            };
+            hosts.sort_views();
+            hosts
+        });
+
+        cx.observe(&hosts, |_, _, cx| cx.notify()).detach();
+
+        Self {
+            hosts,
+            title: String::new(),
+        }
+    }
+
     pub(crate) fn offer_update(&self, update: PendingUpdate, cx: &mut Context<Self>) {
         use crate::actions::{Page, Palette};
         self.hosts.read(cx).active_view().update(cx, |app, cx| {

@@ -44,6 +44,14 @@ impl Grid {
             .preview(frame, self.layout_frame.as_ref(), cx);
     }
 
+    pub(crate) fn new(cx: &mut App) -> Self {
+        Self {
+            pane_viewport: PaneViewport::default(),
+            layout_frame: None,
+            pane_clock: PaneClock::new(cx),
+        }
+    }
+
     fn control_overlap(&self, workspace: PaneBounds, rect: PaneBounds) -> (f32, f32) {
         let (left, right) = self.pane_viewport.controls;
         (

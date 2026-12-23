@@ -313,6 +313,7 @@ pub(crate) fn load(cx: &mut Context<Desktop>) -> (Config, Shortcuts) {
 
     cx.global::<Loaded>().valid.for_view().unwrap_or_default()
 }
+
 pub(crate) fn initial_panel(cx: &App) -> Option<String> {
     cx.global::<Loaded>().valid.initial_panel.clone()
 }
@@ -473,6 +474,63 @@ impl Settings {
             &self.config.terminal,
             adjusted_size(self.terminal_metrics.font_size, step),
         );
+    }
+}
+
+impl Desktop {
+    pub(crate) fn execute_action(
+        &mut self,
+        action: PendingAction,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = &action.name;
+        let pane = self
+            .workspace
+            .active_tab_in_scope()
+            .then(|| {
+                self.workspace
+                    .panes()
+                    .get(&self.workspace.layout().focused()?)
+            })
+            .flatten()
+            .map(|pane| pane.resource.clone());
+        let host = self.workspace.host_display_name();
+
+        let result = self.settings.config.run_action(
+            name,
+            ActionContext {
+                pane: pane.as_deref(),
+                host: Some(&host),
+            },
+            action.args,
+        );
+        self.panel.invalidate();
+
+        let error = match result {
+            Ok(Some(Effect::Send(_))) if pane.is_none() => {
+                "Open a terminal before sending input.".to_owned()
+            }
+            Ok(Some(Effect::Send(bytes))) => {
+                if self.workspace.send_text_bytes(&self.settings, bytes, cx) {
+                    return;
+                }
+
+                "The terminal cannot receive input.".to_owned()
+            }
+            Ok(Some(Effect::Command(command))) => {
+                if let Some(command) = command_from_id(&command) {
+                    self.run(&command, w, cx);
+                    return;
+                }
+
+                format!("Unknown command {command:?}")
+            }
+            Ok(None) => return,
+            Err(error) => error.to_string(),
+        };
+
+        self.feedback.show(format!("{name}: {error}"), cx);
     }
 }
 

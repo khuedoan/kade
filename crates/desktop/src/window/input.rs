@@ -69,6 +69,15 @@ pub(crate) struct InputState {
 }
 
 impl InputState {
+    pub(super) fn new(shortcuts: Shortcuts) -> Self {
+        Self {
+            keyboard: KeyboardState::default(),
+            pointer: PointerState::default(),
+            drag: DragState::default(),
+            shortcuts,
+        }
+    }
+
     pub(crate) fn cancel_pane_input(&mut self, workspace: &mut WorkspaceView, id: PaneId) {
         self.cancel_startup_pane(id);
         self.reset_pane_input(workspace, id);

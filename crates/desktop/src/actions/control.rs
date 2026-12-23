@@ -2,6 +2,7 @@
 
 mod open;
 
+use crate::actions::{Command, PaneTarget};
 use crate::settings;
 use crate::window::Desktop;
 use crate::window::input::InputState;
@@ -11,6 +12,7 @@ use anyhow::{Result, ensure};
 use gpui::{App, Context, Entity, Window};
 use kade_client::PaneId;
 use kade_client::control::{Delivery, Registration, Request};
+use kade_config::commands::{Invocation, Origin};
 use kade_protocol::api::client::{ClientAction, Interaction, InteractionKind};
 
 pub(crate) struct Control {
@@ -57,9 +59,65 @@ impl Control {
         self.report_interaction(workspace, pane, InteractionKind::ClipboardCopy);
         workspace.view().write_clipboard(text, cx);
     }
+
+    pub(crate) fn new(owns_host_events: bool, w: &Window, cx: &Context<Desktop>) -> Self {
+        let (tx, rx) = async_channel::bounded::<Delivery>(1);
+
+        cx.spawn_in(w, async move |view, cx| {
+            while let Ok(call) = rx.recv().await {
+                let result = cx.update(|w, cx| {
+                    view.update(cx, |app, cx| {
+                        let Some((request, reply)) =
+                            call.accept(app.client_control.registration.as_ref())
+                        else {
+                            return;
+                        };
+                        reply.finish(app.handle_request(request, w, cx));
+                    })
+                });
+                if result.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            tx,
+            registration: None,
+            owns_host_events,
+        }
+    }
 }
 
 impl Desktop {
+    fn handle_request(
+        &mut self,
+        request: Request,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self
+            .overlay
+            .palette
+            .as_ref()
+            .and_then(|p| p.script_prompt())
+            .is_some_and(|script| script.reply.is_closed())
+        {
+            self.overlay
+                .dismiss_palette(&mut self.workspace, &mut self.input);
+        }
+        ensure!(
+            self.machines.is_visible_host(cx),
+            "Select this host in Kade before requesting desktop control"
+        );
+
+        match request {
+            Request::Action(request) => self.client_request(request, w, cx),
+            Request::Prompt(prompt, reply) => self.script_prompt(prompt, reply, cx),
+        }
+    }
+
     pub(crate) fn transfer_host_events(&mut self, next: Entity<Self>, cx: &mut App) {
         self.client_control.owns_host_events = false;
         let registration = self.client_control.registration.take();
@@ -133,6 +191,63 @@ impl Desktop {
             self.client_control.tx.clone(),
         ));
     }
+
+    pub(crate) fn client_request(
+        &mut self,
+        request: ClientAction,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        use anyhow::Context as _;
+
+        self.input.check_control(&self.overlay)?;
+        let command = match request {
+            ClientAction::Do { name } => {
+                allowed_command(&name).context("Unknown or disallowed desktop command")?
+            }
+            ClientAction::FocusBlock { block } => {
+                let pane = self
+                    .workspace
+                    .catalog()
+                    .live_block(block)
+                    .context("Unknown block")?;
+                ensure!(
+                    self.workspace.catalog().containing(pane.name).is_some(),
+                    "Place the block in a window before focusing it"
+                );
+                Command::FocusPane(PaneTarget::Host(pane.process))
+            }
+            ClientAction::FocusWindow { id } => Command::OpenTab(id),
+            ClientAction::OpenFile { path } => {
+                ensure!(
+                    path.starts_with('/') && !path.chars().any(char::is_control),
+                    "Expected an absolute host file path"
+                );
+                Command::PreviewHostFile(path.into())
+            }
+            ClientAction::OpenUrl { url } => {
+                return self.workspace.open_browser_link(&url, cx);
+            }
+        };
+
+        if let Command::OpenTab(id) = command {
+            ensure!(
+                self.workspace.catalog().tab(id).is_some() && self.workspace.can_open_tab(id),
+                "Host tab is unavailable"
+            );
+        }
+        if let Command::BrowseSession(id) = command {
+            ensure!(
+                self.workspace.catalog().session_name(id).is_some(),
+                "Host session is unavailable"
+            );
+        }
+        ensure!(
+            self.try_run_from_host(&command, w, cx),
+            "Command unavailable in this window"
+        );
+        Ok(())
+    }
 }
 
 impl WorkspaceView {
@@ -162,4 +277,10 @@ impl InputState {
 
         Ok(())
     }
+}
+
+pub(crate) fn allowed_command(id: &str) -> Option<Command> {
+    Invocation::parse(id)
+        .filter(|action| action.allows(Origin::Client))
+        .map(Command::from)
 }

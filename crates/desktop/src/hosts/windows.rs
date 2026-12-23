@@ -151,6 +151,31 @@ impl OpenWindows {
 }
 
 impl HostDeck {
+    pub(crate) fn open_windows(
+        cx: &mut App,
+        requests: Vec<WindowSpec>,
+    ) -> Task<anyhow::Result<WindowHandle<Self>>> {
+        OpenWindows::get(cx).opening += 1;
+        cx.spawn(async move |cx| {
+            let mut front = Err(anyhow::anyhow!("No workspace window to open"));
+            for request in requests.into_iter().rev() {
+                let result = cx.update(|cx| window::open_window(cx, request)).await;
+                match result {
+                    Err(error) if front.is_ok() => {
+                        tracing::warn!(%error, "Cannot reopen a workspace window");
+                    }
+                    result => front = result,
+                }
+            }
+            cx.update(|cx| {
+                let windows = OpenWindows::get(cx);
+                windows.opening -= 1;
+                windows.save();
+            });
+            front
+        })
+    }
+
     pub(super) fn watch_window(&self, request: WindowSpec, w: &mut Window, cx: &mut Context<Self>) {
         let id = w.window_handle().window_id();
         let windows = OpenWindows::get(cx);
@@ -257,6 +282,36 @@ impl Desktop {
             }
             if changed {
                 windows.save();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn new_window(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let id = w.window_handle().window_id();
+        let Some(mut request) = OpenWindows::get(cx).request(id).cloned() else {
+            return;
+        };
+        if self.workspace.catalog().connected() {
+            request.tab = self.workspace.active_editor().map(|tab| tab.id);
+            request.views.insert(
+                self.workspace.host().identity().to_owned(),
+                self.workspace.preferences().clone(),
+            );
+        }
+        request.placement = Placement::capture(w, cx).map(Placement::cascade);
+        Self::open_view(request, cx);
+    }
+
+    pub(crate) fn open_view(request: WindowSpec, cx: &mut Context<Self>) {
+        if !cx.has_global::<RemoteConnections>() {
+            return;
+        }
+        let opening = HostDeck::open_windows(cx, vec![request]);
+        Self::on_ready(cx, opening, |app, result, cx| {
+            if let Err(error) = result {
+                app.feedback
+                    .show(format!("Cannot open another view. {error}"), cx);
             }
         })
         .detach();

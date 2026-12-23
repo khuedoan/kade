@@ -140,6 +140,23 @@ impl Desktop {
 
         search
     }
+
+    pub(crate) fn browse_host_session(
+        &mut self,
+        view: HostViewId,
+        session: SessionId,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.focus_in_host(view, w, cx, |app, cx| {
+            app.workspace.catalog.live_sessions().is_some()
+                && app.try_run(&Command::BrowseSession(session), w, cx)
+        }) {
+            self.open_session_picker(Some("Session is no longer available".into()), cx);
+            return false;
+        }
+        true
+    }
 }
 
 impl Overlay {

@@ -44,7 +44,59 @@ pub(super) enum ActionPolicy {
     HandlerNotifies,
 }
 
+impl Desktop {
+    pub(crate) fn can_run(&self, command: &Command, w: &Window) -> bool {
+        Dispatch {
+            window: w,
+            mode: Mode::Check(self),
+        }
+        .resolve(command)
+        .is_ok()
+    }
+
+    pub(crate) fn run(&mut self, command: &Command, w: &Window, cx: &mut Context<Self>) {
+        self.try_run(command, w, cx);
+    }
+
+    pub(crate) fn try_run(
+        &mut self,
+        command: &Command,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        Dispatch::run(self, command, w, cx, Source::Desktop)
+    }
+
+    pub(super) fn try_run_from_host(
+        &mut self,
+        command: &Command,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        Dispatch::run(self, command, w, cx, Source::Host)
+    }
+}
+
 impl Dispatch<'_, '_> {
+    fn run(
+        desktop: &mut Desktop,
+        command: &Command,
+        w: &Window,
+        cx: &mut Context<Desktop>,
+        source: Source,
+    ) -> bool {
+        Dispatch {
+            window: w,
+            mode: Mode::Run {
+                desktop,
+                cx,
+                source,
+            },
+        }
+        .resolve(command)
+        .is_ok()
+    }
+
     pub(super) const fn desktop(&self) -> &Desktop {
         match &self.mode {
             Mode::Check(desktop) => desktop,

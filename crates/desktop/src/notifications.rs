@@ -52,6 +52,13 @@ pub(crate) struct ProgramNotices {
 }
 
 impl ProgramNotices {
+    pub(crate) fn new() -> Self {
+        Self {
+            target: Uuid::new_v4(),
+            cooldowns: HashMap::new(),
+        }
+    }
+
     fn ready(&self, key: Cooldown, now: Instant) -> bool {
         self.cooldowns.get(&key).is_none_or(|&end| now >= end)
     }

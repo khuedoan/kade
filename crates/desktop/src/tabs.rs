@@ -98,6 +98,18 @@ impl Desktop {
         }
     }
 
+    pub(crate) fn open_tab_window_by_id(&mut self, id: WindowId, cx: &mut Context<Self>) {
+        let Some(entry) = self.workspace.catalog().tab(id) else {
+            self.show_host_error(
+                "This tab is no longer open on the host.".into(),
+                ErrorDisplay::Notice,
+                cx,
+            );
+            return;
+        };
+        Self::open_view(WindowSpec::for_tab(&self.workspace, id, entry.session), cx);
+    }
+
     pub(crate) fn show_tab(&mut self, index: usize, cx: &Context<Self>) {
         self.activate_tab(index);
         self.workspace.clear_pending_terminal_focus();

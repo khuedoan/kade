@@ -309,4 +309,102 @@ impl Desktop {
 
         Ok(())
     }
+
+    pub(super) fn custom_action(&mut self, name: String, w: &Window, cx: &mut Context<Self>) {
+        if self.settings.config.panel_width(&name).is_some() {
+            self.sidebar.exit_focus_mode();
+            self.panel.toggle_panel(&self.machines, name, cx);
+            return;
+        }
+
+        let action = PendingAction {
+            name,
+            pane: self.workspace.focused_pane(),
+            args: BTreeMap::new(),
+        };
+
+        if self.settings.config.prompts(&action.name).is_empty() {
+            self.execute_action(action, w, cx);
+        } else {
+            self.overlay.open_palette(
+                &mut self.workspace,
+                &mut self.input,
+                Palette::for_prompt(PromptSource::Action(action), &self.settings.config),
+            );
+        }
+    }
+
+    pub(super) fn answer_prompt(&mut self, index: usize, w: &Window, cx: &mut Context<Self>) {
+        let Some(palette) = self.overlay.palette.as_mut() else {
+            return;
+        };
+
+        let toggle = matches!(palette.action_prompt(&self.settings.config), Some(Prompt::Choice { pick, .. }) if pick.multiple && index < pick.items.len());
+        let Page::ActionPrompt(state) = &mut palette.page else {
+            return;
+        };
+
+        if toggle {
+            if !state.checked.remove(&index) {
+                state.checked.insert(index);
+            }
+            return;
+        }
+
+        if let PromptSource::Script(script) = &mut state.source {
+            if let Some(next) = script.after_consent.take() {
+                if index == 1 {
+                    script.prompt = next;
+                    palette.reset_prompt(&self.settings.config);
+                } else {
+                    self.overlay
+                        .dismiss_palette(&mut self.workspace, &mut self.input);
+                }
+                return;
+            }
+
+            let answer = match &script.prompt {
+                Prompt::Confirm(_) => Some(PromptAnswer::Confirm(index == 1)),
+                Prompt::Choice { pick, .. } => {
+                    Palette::choice_answer(&palette.query, &state.checked, pick, index)
+                }
+                Prompt::Text { .. } => Some(PromptAnswer::Text(palette.query.as_str().to_owned())),
+            };
+            if let Some(answer) = answer {
+                window::reply_once(&script.reply, answer);
+            }
+
+            self.overlay
+                .dismiss_palette(&mut self.workspace, &mut self.input);
+            return;
+        }
+
+        match palette.answer(&self.settings.config, index) {
+            Answer::Retry => (),
+            Answer::Cancel => self
+                .overlay
+                .dismiss_palette(&mut self.workspace, &mut self.input),
+            Answer::Run => {
+                let Some(Palette {
+                    page:
+                        Page::ActionPrompt(PromptState {
+                            source: PromptSource::Action(action),
+                            ..
+                        }),
+                    ..
+                }) = self.overlay.accept_palette()
+                else {
+                    return;
+                };
+
+                if action.pane != self.workspace.focused_pane() {
+                    self.feedback
+                        .show("Action canceled because the focused pane changed.", cx);
+                    return;
+                }
+
+                self.execute_action(action, w, cx);
+            }
+        }
+    }
 }

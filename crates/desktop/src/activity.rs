@@ -8,6 +8,7 @@ use self::panel::Source;
 use super::window::Desktop;
 use crate::actions::{Command, Page, Palette, PaneTarget};
 use crate::hosts::Machines;
+use anyhow::Result;
 use gpui::{App, Context, ScrollHandle, Window};
 pub(super) use kade_client::host::{ActivityFeed, HostActivity};
 use kade_protocol::{ProcessRef, SessionId};
@@ -62,6 +63,75 @@ impl Desktop {
             .collect::<Vec<_>>();
         for (host, activity) in sources {
             self.activity.follow(host, &activity);
+        }
+    }
+
+    pub(crate) fn open_activity_pane(
+        &mut self,
+        host: HostViewId,
+        address: ProcessRef,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let search = self
+            .overlay
+            .accept_palette()
+            .filter(|palette| matches!(palette.page, Page::Activity));
+
+        let mut error = None;
+        if !self.focus_in_host(host, w, cx, |app, cx| {
+            error = app.focus_reported_pane(address, w, cx).err();
+            error.is_none()
+        }) {
+            if let Some(search) = search {
+                self.overlay
+                    .open_palette(&mut self.workspace, &mut self.input, search);
+            } else {
+                self.show_activity(cx);
+            }
+
+            let picker = self.overlay.palette.as_mut().expect("open Activity picker");
+            picker.select(
+                picker.selected,
+                Some(Command::FocusPane(PaneTarget::Activity { host, address })),
+            );
+            picker.notice =
+                Some(error.unwrap_or_else(|| "This pane is no longer available.".into()));
+        }
+    }
+
+    pub(crate) fn focus_reported_pane(
+        &mut self,
+        address: ProcessRef,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(pane) = self.workspace.catalog().process_name(address) else {
+            return Err("This pane is no longer available.".into());
+        };
+        let window = self
+            .workspace
+            .catalog()
+            .containing(pane)
+            .ok_or("The terminal is detached.")?;
+        if !self.workspace.can_open_tab(window.id) {
+            return Err(format!(
+                "Close a tab on {} and try again.",
+                self.workspace.host_display_name()
+            ));
+        }
+
+        self.run(&Command::FocusPane(PaneTarget::Host(address)), w, cx);
+
+        if self
+            .workspace
+            .focused_pane()
+            .and_then(|id| self.workspace.panes().get(&id))
+            .is_some_and(|current| current.process == Some(address))
+        {
+            Ok(())
+        } else {
+            Err("Could not select this pane.".into())
         }
     }
 }

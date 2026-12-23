@@ -1,11 +1,16 @@
-mod command;
+mod builtin;
 pub(crate) mod control;
 mod dispatch;
+mod prompt;
+mod resolve;
+pub(crate) mod shortcuts;
+
+mod command;
 mod machines;
 mod palette;
-mod prompt;
-pub(crate) mod shortcuts;
 mod tab;
+mod targets;
+
 pub(crate) use self::command::*;
 pub(crate) use self::machines::{HostTask, Invite};
 pub(crate) use self::palette::*;

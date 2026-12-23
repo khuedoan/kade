@@ -1,9 +1,11 @@
+use crate::actions::{Command, Page, Palette};
 use crate::hosts::{HostDeck, HostViewId, Machines};
 use crate::window;
 use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
 use gpui::{Context, Window};
 use kade_client::PaneId;
+use kade_config::commands::Builtin;
 use kade_protocol::ProcessRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +206,26 @@ impl Desktop {
         }
 
         true
+    }
+
+    pub(crate) fn focus_view_pane(
+        &mut self,
+        host: HostViewId,
+        pane: PaneId,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.focus_in_host(host, w, cx, |app, cx| app.focus_attached_pane(pane, cx)) {
+            self.run(&Command::Action(Builtin::FindPane), w, cx);
+            if let Some(Palette {
+                page: Page::Panes { .. },
+                notice,
+                ..
+            }) = &mut self.overlay.palette
+            {
+                *notice = Some("Pane is no longer available".into());
+            }
+        }
     }
 }
 

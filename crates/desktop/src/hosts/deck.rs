@@ -1,4 +1,5 @@
 use super::{Host, HostDeck, HostView, Hosts, Machines};
+use crate::actions::Command;
 use crate::cycle::{AtEdge, Cycle};
 use crate::hosts::HostViewId;
 use crate::window::Desktop;
@@ -6,6 +7,7 @@ use crate::window::input::InputState;
 use crate::workspace::{View, WorkspaceView};
 use gpui::{AppContext as _, Context, Entity, Window};
 use kade_client::connection::PeerId;
+use kade_protocol::SessionId;
 use std::mem;
 
 #[derive(Clone, Copy)]
@@ -32,6 +34,37 @@ impl Hosts {
 
         self.views
             .sort_by_cached_key(|view| self.order.iter().position(|saved| saved == &view.identity));
+    }
+
+    fn open(
+        &mut self,
+        host: Host,
+        name: String,
+        view: View,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Desktop> {
+        let identity = host.identity().to_owned();
+        if let Some(existing) = self.views.iter().find(|view| view.identity == identity) {
+            let desktop = &existing.desktop;
+            if let Some(feed) = desktop.read(cx).workspace.feed().cloned() {
+                feed.update(cx, |shared, cx| shared.reauthorize(host, cx));
+            }
+            return desktop.clone();
+        }
+
+        let deck = cx.weak_entity();
+        let desktop = cx.new(|cx| Desktop::new(host, Some(name), deck, view, None, w, cx));
+        if let Some(width) = self.sidebar_width.saved_resize() {
+            desktop.update(cx, |app, _| app.workspace.remember_sidebar_width(width));
+        }
+
+        self.views.push(HostView {
+            identity,
+            desktop: desktop.clone(),
+        });
+        self.sort_views();
+        desktop
     }
 
     fn activate(&mut self, next: HostViewId) -> Option<HostViewId> {
@@ -69,6 +102,36 @@ impl Machines {
                 }
             })
         })
+    }
+
+    pub(super) fn open(
+        &self,
+        host: Host,
+        name: String,
+        session: Option<SessionId>,
+        cx: &mut Context<Desktop>,
+    ) {
+        let origin = HostViewId::current(cx);
+        let Some(window) = self.host_window(cx) else {
+            return;
+        };
+
+        HostDeck::defer(window, cx, move |deck, w, cx| {
+            let hosts = &deck.hosts;
+            if hosts.read(cx).view(origin).is_none() {
+                return;
+            }
+
+            let next = hosts.update(cx, |hosts, cx| hosts.open(host, name, View::Window, w, cx));
+            next.update(cx, |app, cx| {
+                activate(app, w, cx);
+                app.workspace.remember_host_name(cx);
+
+                if let Some(session) = session {
+                    app.run(&Command::BrowseSession(session), w, cx);
+                }
+            });
+        });
     }
 
     pub(crate) fn switch_host(

@@ -7,7 +7,10 @@ use super::{Machines, RemoteConnections, RemoteView};
 use crate::actions::{
     Command, CommandSearch, Confirmation, HostAction, Page, Palette, PaletteItems, forget_scope,
 };
+use crate::window::input::InputState;
+use crate::window::overlay::Overlay;
 use crate::window::{Desktop, update_if_alive};
+use crate::workspace::WorkspaceView;
 use gpui::{Context, Window};
 use kade_client::connection::hosts::{HostKey, SavedHost};
 use kade_client::connection::{Access, ConnectHost};
@@ -49,6 +52,25 @@ pub(crate) fn show(app: &mut Desktop, request: SavedPage, cx: &Context<Desktop>)
 
     app.overlay
         .open_palette(&mut app.workspace, &mut app.input, palette);
+}
+
+impl Machines {
+    pub(crate) fn open_saved_host(
+        &self,
+        workspace: &mut WorkspaceView,
+        overlay: &mut Overlay,
+        input: &mut InputState,
+        host: SavedHost,
+        w: &Window,
+        cx: &mut Context<Desktop>,
+    ) {
+        if let Some(RemoteView::Open(id)) = self.remote_view(host.key.id(), workspace.host(), cx) {
+            overlay.dismiss_palette(workspace, input);
+            self.switch_host(workspace, input, id, w, cx);
+        } else {
+            overlay.start_connection(workspace, ConnectHost::Saved(host), cx);
+        }
+    }
 }
 
 pub(crate) fn disconnect(app: &mut Desktop, key: &HostKey, w: &Window, cx: &mut Context<Desktop>) {

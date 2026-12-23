@@ -39,9 +39,58 @@ use kade_client::PaneId;
 use kade_client::hub::checkpoint::Checkpoint;
 use kade_client::terminal::ScreenStatus as Status;
 use std::time::Duration;
+
 pub(crate) const APP_ID: &str = "dev.kade";
 const SIDEBAR_BUTTON_INSET: f32 = 42.;
 pub(crate) const CONNECT_NOTICE_DELAY: Duration = Duration::from_secs(1);
+
+pub(crate) fn open_window(
+    cx: &mut App,
+    mut request: WindowSpec,
+) -> Task<anyhow::Result<WindowHandle<HostDeck>>> {
+    if request.machines.is_empty() {
+        return Task::ready(Err(anyhow::anyhow!(
+            "Cannot open a window without a machine"
+        )));
+    }
+    let cascade = request.placement.is_none()
+        && cx
+            .windows()
+            .into_iter()
+            .any(|w| w.downcast::<HostDeck>().is_some());
+    let (display_id, bounds) = Placement::restore(request.placement, cx);
+    cx.open_window(
+        WindowOptions {
+            display_id,
+            window_bounds: (!cascade).then_some(bounds),
+            app_id: Some(APP_ID.into()),
+
+            #[cfg(target_os = "macos")]
+            window_min_size: Some(titlebar::minimum_size()),
+            #[cfg(target_os = "macos")]
+            titlebar: Some(TitlebarOptions {
+                appears_transparent: true,
+                traffic_light_position: Some(point(
+                    px(titlebar::LIGHT_INSET),
+                    px(titlebar::LIGHT_INSET),
+                )),
+                ..Default::default()
+            }),
+            app_owns_titlebar_drag: cfg!(target_os = "macos"),
+
+            #[cfg(target_os = "linux")]
+            window_decorations: Some(WindowDecorations::Client),
+            ..Default::default()
+        },
+        move |w, cx| {
+            #[cfg(target_os = "macos")]
+            macos::configure_metal(w);
+
+            request.placement = Placement::capture(w, cx).or(request.placement);
+            cx.new(|cx| HostDeck::new(request, w, cx))
+        },
+    )
+}
 
 pub(crate) struct Desktop {
     pub(crate) workspace: WorkspaceView,
@@ -68,6 +117,7 @@ pub(crate) struct Desktop {
 
     pub(crate) grid: Grid,
 }
+
 pub(crate) fn reply_once<T>(channel: &async_channel::Sender<T>, value: T) {
     assert!(
         !matches!(
@@ -113,6 +163,99 @@ pub(crate) fn with_progress<V: 'static, P: Send + 'static, T: Send + 'static>(
 }
 
 impl Desktop {
+    pub(crate) fn new(
+        mut host: Host,
+        host_name: Option<String>,
+        hosts: WeakEntity<Hosts>,
+        view: View,
+        preferences: Option<&ViewPreferences>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let joined = view.native_io().then(|| hosts::join_host(&mut host, cx));
+        let first = joined.as_ref().is_some_and(|join| join.first);
+        let feed = joined.as_ref().map(|join| join.feed.clone());
+        Self::observe_window(w, cx);
+
+        let (config, shortcuts) = settings::load(cx);
+
+        let mut app = Self {
+            workspace: WorkspaceView::new(
+                (host, host_name),
+                view,
+                feed,
+                cx,
+                Self::event_sender(cx),
+            ),
+            machines: Machines {
+                hosts,
+                access: RemoteConnections::access(cx),
+            },
+
+            client_control: Control::new(first, w, cx),
+
+            activity: ActivityPanel::default(),
+            program_notices: ProgramNotices::new(),
+
+            focus: cx.focus_handle(),
+
+            input: InputState::new(shortcuts),
+            previews: Previews::default(),
+            feedback: Feedback::default(),
+            diagnostics: Diagnostics::default(),
+
+            settings: Settings::new(config, w),
+
+            sidebar: Sidebar::default(),
+            panel: Dock::default(),
+            overlay: Overlay::default(),
+
+            grid: Grid::new(cx),
+        };
+
+        cx.on_blur(&app.focus, w, |app, _, cx| {
+            if let Some(palette) = &mut app.overlay.palette {
+                palette.query.blur();
+                cx.notify();
+            }
+        })
+        .detach();
+        app.open_panes(joined.and_then(|join| join.saved), preferences);
+
+        if !app.workspace.view().native_io() {
+            #[cfg(feature = "scene")]
+            if let View::Scene(services) = app.workspace.view() {
+                if !services.connects_immediately() {
+                    app.input.start_initial_input();
+                } else if app.workspace.host().is_this_computer() {
+                    scene::connect(&mut app, cx);
+                }
+            }
+            return app;
+        }
+
+        if cx.has_global::<RemoteConnections>() {
+            Self::watch_selection(w, cx);
+        }
+        app.input.start_initial_input();
+        if let Some(error) = settings::startup_error(cx) {
+            app.feedback.show(error, cx);
+        } else {
+            app.configure_client_control(cx);
+
+            if first && !app.workspace.saves_checkpoints() {
+                app.feedback
+                    .show("Layout changes in this window will not be saved.", cx);
+            }
+        }
+
+        app.workspace.save();
+        let desktop = cx.weak_entity();
+        cx.defer(move |cx| update_if_alive(&desktop, cx, Self::follow_host));
+
+        app
+    }
+
     fn observe_window(w: &mut Window, cx: &Context<Self>) {
         cx.observe_window_activation(w, |app, w, cx| {
             if w.is_window_active() {
