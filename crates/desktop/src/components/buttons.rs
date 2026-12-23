@@ -1,4 +1,5 @@
 mod shortcut;
+mod tool;
 
 use crate::components::chrome;
 use crate::components::chrome::{Pressable as _, metrics};
@@ -11,6 +12,7 @@ use gpui::{
 use kade_config::commands::Builtin;
 
 pub(crate) use self::shortcut::shortcut_label;
+pub(crate) use self::tool::Tool;
 
 struct ToolbarTooltip(SharedString, Ui);
 

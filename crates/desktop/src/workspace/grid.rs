@@ -1,6 +1,15 @@
+mod clock;
+mod content;
+mod drop;
+mod find;
+mod header;
 mod scrollbar;
+mod title;
+mod transition;
 
-pub(crate) use self::scrollbar::ScrollDrag;
+pub(crate) use self::clock::PaneClock;
+pub(crate) use self::scrollbar::{ScrollBar, ScrollDrag};
+pub(crate) use self::transition::LayoutFrame;
 use super::drag::PaneDrag;
 use crate::blocks::terminal;
 use crate::components::chrome;
@@ -17,6 +26,13 @@ use kade_protocol::api::window::SplitAxis;
 use kade_protocol::terminal::{Geometry, GridSize};
 use kade_terminal::ViewportCursor;
 use std::time::Duration;
+
+/// Where the visible panes were last drawn.
+pub(crate) struct Grid {
+    pub(crate) pane_viewport: PaneViewport,
+    pub(super) layout_frame: Option<LayoutFrame>,
+    pub(crate) pane_clock: PaneClock,
+}
 const CURSOR_BLINK_MS: u64 = 500;
 
 #[derive(Default)]
@@ -92,4 +108,66 @@ impl Frame {
             self.wake_at(self.now_ms.saturating_add(Self::millis(delay)));
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Plain,
+    Outline,
+    Card,
+    Floating,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Header {
+    Visible,
+    Hidden,
+    OnHover,
+}
+
+#[derive(Default)]
+pub(crate) struct PaneViewport {
+    pub(crate) size: (i32, i32),
+    single_surface: bool,
+    controls: (f32, f32),
+}
+
+struct PaneGrid {
+    layers: Vec<Layer>,
+    focus: Option<PaneId>,
+    title_actions: title::Actions,
+}
+
+struct GridStyle {
+    docked: Surface,
+    header: Header,
+    selected: Focus,
+    unfocused: Focus,
+    several: bool,
+}
+
+struct MeasuredTile {
+    rect: PaneBounds,
+    surface: Surface,
+    header: Header,
+    title_layout: header::TitleLayout,
+    controls: (f32, f32),
+    under_controls: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Selected { highlight: bool },
+    Normal,
+    Dimmed,
+}
+
+struct Cell {
+    id: PaneId,
+    layout: MeasuredTile,
+    joined: Edges<bool>,
+    title_actions: title::Actions,
+    focus: Focus,
+    drag_handle: bool,
+    titlebar: bool,
 }

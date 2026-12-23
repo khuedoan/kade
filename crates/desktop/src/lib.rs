@@ -7,6 +7,8 @@ mod components;
 mod diagnostics;
 mod hosts;
 mod platform;
+#[cfg(feature = "scene")]
+pub mod scene;
 mod settings;
 mod sidebar;
 mod tabs;
