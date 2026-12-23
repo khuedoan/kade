@@ -79,3 +79,5 @@ pub(crate) fn window_shortcut_owner(key: &str) -> Option<&'static str> {
         (event.key == default.key && event.modifiers == default.modifiers).then_some(owner)
     })
 }
+
+pub(crate) const SHORTCUT_CONTEXT: &str = "ShortcutOwner";
