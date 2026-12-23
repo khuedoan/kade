@@ -1,7 +1,9 @@
 use super::{InputState, PendingEvent, PendingInput};
 use kade_client::PaneId;
 use kade_client::terminal::viewer::Viewer;
+use kade_protocol::terminal::KeyAction;
 use kade_protocol::{BootId, ProcessRef, SessionId, WindowId};
+use std::ops::ControlFlow;
 
 const INTERRUPTED: &str =
     "Startup input discarded. When the terminal is ready, press Esc and retype the full command.";
@@ -28,6 +30,36 @@ struct StartupSelection {
     pane: PaneId,
     tab: WindowId,
     session: Option<SessionId>,
+}
+
+impl StartupInput {
+    pub(super) fn queue<F: FnOnce() -> PendingEvent>(
+        &mut self,
+        event: F,
+    ) -> ControlFlow<Option<&'static str>, F> {
+        let input = match self {
+            Self::Inactive => return ControlFlow::Continue(event),
+            Self::Interrupted(message) => return ControlFlow::Break(Some(message)),
+            Self::Catalog(input) | Self::Screen(StartupScreen { input, .. }) => input,
+        };
+        let event = event();
+        if input.is_empty()
+            && matches!(
+                event,
+                PendingEvent::Key {
+                    action: KeyAction::Release,
+                    ..
+                }
+            )
+        {
+            return ControlFlow::Break(None);
+        }
+        if input.push(|| event).is_err() {
+            *self = Self::Interrupted(OVERFLOW);
+            return ControlFlow::Break(Some(OVERFLOW));
+        }
+        ControlFlow::Break(None)
+    }
 }
 
 impl InputState {

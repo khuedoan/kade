@@ -12,6 +12,7 @@ mod view;
 pub(crate) use self::drag::FileDrag;
 pub(crate) use self::upload::{ActiveTransfer, Upload};
 pub(crate) use self::view::FileView;
+use crate::window::input::InputState;
 pub(crate) use crate::workspace::file_panes::{FilePane, Target};
 use async_channel::Sender;
 use kade_preview::navigation::Selection;
@@ -47,6 +48,11 @@ fn report_changes<T: Copy + Eq>(progress: &Sender<T>) -> impl FnMut(T) + '_ {
     }
 }
 
+impl Previews {
+    pub(crate) const fn file_dialog_open(&self, input: &InputState) -> bool {
+        self.preview.is_some() || input.keyboard.pending_insert.is_some()
+    }
+}
 #[cfg(test)]
 mod tests {
     #[test]

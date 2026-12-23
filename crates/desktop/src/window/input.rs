@@ -5,12 +5,14 @@ pub(crate) use self::pending::{PendingEvent, PendingInput};
 use self::startup::StartupInput;
 use crate::actions::shortcuts::{KeyMatch, Shortcuts};
 use crate::actions::{ClipboardAction, Command, Page, shortcuts};
+use crate::blocks::preview::Target;
 use crate::blocks::terminal;
 use crate::blocks::terminal::copy_mode::CopyMode;
 use crate::blocks::terminal::ime::Composition;
 use crate::blocks::terminal::insert::{Insertion, PendingInsert, PendingPaste};
 use crate::components::query_field::FieldOwner as _;
 use crate::tabs::drag::{DragLabel, TabTarget};
+use crate::window::Desktop;
 use crate::window::pointer::{LinkPress, Press};
 use crate::workspace::WorkspaceView;
 use crate::workspace::drag::PaneDrag;
@@ -81,6 +83,35 @@ impl InputState {
             button.take_if(|press| press.pane == id);
         }
     }
+
+    pub(crate) fn cancel_pending_input(&mut self, workspace: &mut WorkspaceView) {
+        self.cancel_input_for(workspace, workspace.layout().focused());
+        workspace.cancel_undo();
+    }
+
+    fn cancel_input_for(&mut self, workspace: &mut WorkspaceView, previous: Option<PaneId>) {
+        self.cancel_startup_input();
+        workspace.cancel_opening_session();
+        self.keyboard.closing = None;
+        self.pointer.pending_link = None;
+        self.drag
+            .pane
+            .take_if(|drag| matches!(drag, PaneDrag::Scroll(_)));
+
+        if let Some(terminal) = previous.and_then(|id| workspace.screen_mut(id)) {
+            terminal.cancel_wheel();
+            terminal.cancel_deferred_copy();
+        }
+
+        self.keyboard.composition = None;
+        self.keyboard.pending_paste = None;
+    }
+
+    pub(crate) fn cancel_redirected_undo(&mut self, workspace: &mut WorkspaceView) {
+        if workspace.undo_input_redirected() {
+            self.cancel_pending_input(workspace);
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -113,5 +144,50 @@ enum Release {
 impl HeldKeys {
     fn forget_pane(&mut self, id: PaneId) {
         self.owners.retain(|_, owner| *owner != id);
+    }
+}
+
+impl Desktop {
+    pub(crate) fn ui_has_keyboard(&self) -> bool {
+        self.key_owner().is_some()
+    }
+
+    fn key_owner(&self) -> Option<KeyOwner> {
+        match self.overlay.palette.as_ref().map(|p| &p.page) {
+            _ if self.overlay.close_review.is_some() => Some(KeyOwner::CloseReview),
+            _ if self.previews.file_dialog_open(&self.input) => Some(KeyOwner::FileDialog),
+            _ if self.overlay.tab_overview.is_some() => Some(KeyOwner::Overview),
+            Some(Page::FindText { .. }) if self.input.keyboard.copy_mode.is_some() => {
+                Some(KeyOwner::CopyFind)
+            }
+            Some(Page::FindText { .. }) => Some(KeyOwner::Find),
+            Some(_) => Some(KeyOwner::Palette),
+            None if self.input.keyboard.copy_mode.is_some() => Some(KeyOwner::Copy),
+            None if self.panel.focused => Some(KeyOwner::Panel),
+            None if self.workspace.focus_sidebar_open(&self.sidebar) => Some(KeyOwner::Sidebar),
+            None => match self.workspace.pane_target() {
+                Some(Target::File(id)) => Some(KeyOwner::File(id)),
+                Some(Target::Terminal(_)) | None => None,
+            },
+        }
+    }
+
+    pub(crate) fn commit_terminal_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.input.keyboard.composition.take().is_some() {
+            cx.notify();
+        }
+
+        if !matches!(self.workspace.pane_target(), Some(Target::File(_)))
+            && !text.is_empty()
+            && !self.input.queue_pending_input(
+                &mut self.workspace,
+                &mut self.feedback,
+                || PendingEvent::Commit(text.to_owned()),
+                cx,
+            )
+        {
+            self.workspace
+                .send_terminal_commit(&self.settings, text, cx);
+        }
     }
 }

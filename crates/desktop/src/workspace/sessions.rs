@@ -2,6 +2,7 @@ use crate::window::input::{InputState, PendingEvent, PendingInput};
 use crate::workspace::{TabView, WorkspaceView};
 use kade_protocol::api::session::SessionView;
 use kade_protocol::{SessionId, WindowId};
+use std::ops::ControlFlow;
 
 #[derive(Clone, Copy)]
 pub(crate) struct SessionOrder {
@@ -17,6 +18,22 @@ pub(super) struct OpeningSession {
 }
 
 impl WorkspaceView {
+    pub(crate) fn queue_session_input<F: FnOnce() -> PendingEvent>(
+        &mut self,
+        event: F,
+    ) -> ControlFlow<Result<(), ()>, F> {
+        match &mut self.opening_session {
+            Some(opening) => ControlFlow::Break(opening.input.push(event)),
+            None => ControlFlow::Continue(event),
+        }
+    }
+
+    pub(crate) fn cancel_opening_session(&mut self) {
+        if self.opening_session.take().is_some() {
+            self.catalog.cancel_session_save();
+        }
+    }
+
     pub(crate) fn active_tab_in_scope(&self) -> bool {
         self.tab_in_scope(self.tabs.current())
     }
