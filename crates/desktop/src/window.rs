@@ -8,6 +8,7 @@ use crate::activity::ActivityPanel;
 use crate::blocks::preview::Previews;
 use crate::connection::Host;
 use crate::hosts::{RemoteConnections, WindowSpec};
+use crate::panels::Dock;
 #[cfg(target_os = "macos")]
 use crate::platform::macos;
 use crate::resume::ViewPreferences;

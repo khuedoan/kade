@@ -6,6 +6,8 @@ mod blocks;
 mod components;
 mod diagnostics;
 mod hosts;
+mod palette;
+mod panels;
 mod platform;
 #[cfg(feature = "scene")]
 pub mod scene;
