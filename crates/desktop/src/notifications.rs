@@ -191,6 +191,16 @@ impl WorkspaceView {
             .unwrap_or_else(|| self.preferences().program_notifications)
     }
 
+    fn shows_process(&self, address: ProcessRef) -> bool {
+        let catalog = self.catalog();
+        self.active_tab_in_scope()
+            && catalog.process_name(address).is_some()
+            && catalog.visible_viewers().iter().any(|id| {
+                self.layout().contains(*id)
+                    && self.panes().get(id).and_then(|pane| pane.process) == Some(address)
+            })
+    }
+
     fn notice_title(&self, pane: &str, detail: Option<&str>) -> String {
         let host =
             terminal::display_title(&self.host_display_name()).unwrap_or_else(|| "Host".into());
@@ -240,4 +250,81 @@ const fn fallback_summary(activity: Activity) -> Option<&'static str> {
         Activity::Working => Some("Program started"),
         Activity::Idle => None,
     }
+}
+
+pub(crate) fn open(tag: &str, cx: &mut App) {
+    let Some((owner, address)) = notification_target(tag, cx) else {
+        return;
+    };
+    if let Some(view) = preferred_view(&owner.read(cx).workspace, address, cx)
+        && view != owner
+        && reveal(&view, address, cx)
+    {
+        return;
+    }
+    reveal(&owner, address, cx);
+}
+
+fn notification_target(tag: &str, cx: &App) -> Option<(Entity<Desktop>, ProcessRef)> {
+    let (id, target) = tag.strip_prefix(TAG)?.split_once(':')?;
+    let id = Uuid::parse_str(id).ok()?;
+    let (pane, _) = target.split_once(':')?;
+    let owner = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<HostDeck>()?.read(cx).ok())
+        .flat_map(|deck| deck.machines(cx))
+        .find(|view| {
+            let app = view.read(cx);
+            app.client_control.owns_host_events() && app.program_notices.target == id
+        })?;
+    let app = owner.read(cx);
+    let address = app.workspace.catalog().process(pane)?;
+    (app.workspace.notifications_enabled(&app.settings)
+        && app.program_notices.hosted_tag(pane, address) == tag)
+        .then(|| (owner.clone(), address))
+}
+
+fn preferred_view(owner: &WorkspaceView, address: ProcessRef, cx: &App) -> Option<Entity<Desktop>> {
+    let feed = owner.feed()?;
+    let tab = owner.catalog().owner(address.block)?.id;
+    let stack = cx.window_stack().unwrap_or_default();
+    let active = cx.active_window();
+
+    cx.windows()
+        .into_iter()
+        .filter_map(|window| {
+            let view = window.downcast::<HostDeck>()?.read(cx).ok()?.active(cx);
+            let workspace = &view.read(cx).workspace;
+            if workspace.feed() != Some(feed) {
+                return None;
+            }
+            let showing = workspace.tabs().current().id == tab && workspace.shows_process(address);
+            let position = stack
+                .iter()
+                .position(|handle| *handle == window)
+                .unwrap_or(usize::MAX);
+            let selected = workspace.is_selected_view();
+            let rank = (!showing, Some(window) != active, position, !selected);
+            Some((rank, view))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, view)| view)
+}
+
+fn reveal(view: &Entity<Desktop>, address: ProcessRef, cx: &mut App) -> bool {
+    let Some(window) = view.read(cx).machines.host_window(cx) else {
+        return false;
+    };
+    window
+        .update(cx, |_, w, cx| {
+            view.update(cx, |app, cx| {
+                if app.focus_reported_pane(address, w, cx).is_err() {
+                    return false;
+                }
+                activate(app, w, cx);
+                true
+            })
+        })
+        .unwrap_or(false)
 }
