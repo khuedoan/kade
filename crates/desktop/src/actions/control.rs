@@ -2,6 +2,7 @@
 
 mod open;
 
+use crate::window::Desktop;
 use crate::window::input::InputState;
 use crate::window::overlay::Overlay;
 use crate::workspace::WorkspaceView;
@@ -54,6 +55,17 @@ impl Control {
     ) {
         self.report_interaction(workspace, pane, InteractionKind::ClipboardCopy);
         workspace.view().write_clipboard(text, cx);
+    }
+}
+
+impl WorkspaceView {
+    pub(crate) fn open_browser_link(&self, url: &str, cx: &mut Context<Desktop>) -> Result<()> {
+        let target = open::browser_url(url, self.host().is_remote(), |port, fixed| {
+            self.forward_browser_port(port, fixed, cx)
+        })?;
+
+        cx.open_url(target.as_str());
+        Ok(())
     }
 }
 

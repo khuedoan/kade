@@ -208,6 +208,10 @@ enum Release {
 }
 
 impl HeldKeys {
+    pub(super) fn has_owner(&self) -> bool {
+        !self.owners.is_empty()
+    }
+
     fn forget_pane(&mut self, id: PaneId) {
         self.owners.retain(|_, owner| *owner != id);
     }
