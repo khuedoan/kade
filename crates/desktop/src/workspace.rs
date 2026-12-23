@@ -3,6 +3,7 @@ pub(crate) mod drag;
 pub(crate) mod file_panes;
 pub(crate) mod focus_history;
 pub(crate) mod grid;
+mod host_binding;
 mod hosted_tabs;
 pub(crate) mod movement;
 mod quick_terminal;
@@ -58,6 +59,12 @@ pub(crate) enum View {
     OpeningTab(WindowId),
     #[cfg(feature = "scene")]
     Scene(Services),
+}
+
+impl View {
+    pub(crate) const fn native_io(&self) -> bool {
+        matches!(self, Self::Window | Self::OpeningTab(_))
+    }
 }
 
 /// The tabs and blocks of one machine, as shown in one window.

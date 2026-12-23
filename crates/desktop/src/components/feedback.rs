@@ -35,3 +35,9 @@ struct Notice {
     file: Option<FileDrag>,
     _expiry: Task<()>,
 }
+
+impl Feedback {
+    pub(crate) fn defer_host_error(&mut self, message: impl Into<SharedString>) {
+        self.host_error = Some(message.into());
+    }
+}
