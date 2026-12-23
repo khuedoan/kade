@@ -190,6 +190,50 @@ impl FilePanes {
     }
 }
 
+impl Desktop {
+    pub(crate) fn open_preview_pane(&mut self, cx: &mut Context<Self>) {
+        let Some(anchor) = self.workspace.focused_pane() else {
+            return;
+        };
+        let Some(selection) = self.previews.preview.take() else {
+            return;
+        };
+
+        self.cancel_pane_drag();
+        let (width, height) = self.grid.pane_viewport.size;
+        let axis = self
+            .workspace
+            .best_fit_axis(&self.settings, &self.sidebar, width, height);
+        let id = self.workspace.allocate_pane_id();
+        if self.workspace.layout().zoomed() {
+            self.workspace.toggle_zoom();
+        }
+        self.workspace
+            .file_panes
+            .branch(anchor)
+            .attach(anchor, id, axis, FilePane { selection });
+        self.focus_id(id, cx);
+    }
+
+    pub(crate) fn close_file_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        if !self
+            .workspace
+            .layout()
+            .contains(self.workspace.file_panes.anchor(id))
+        {
+            return;
+        }
+        self.cancel_pane_drag();
+        let Some((_, next)) = self.workspace.file_panes.take(id) else {
+            return;
+        };
+        if self.workspace.layout().zoomed() && !self.workspace.display_layout().has_splits() {
+            self.workspace.toggle_zoom();
+        }
+        self.focus_id(next, cx);
+    }
+}
+
 impl WorkspaceView {
     pub(crate) const fn file_panes(&self) -> &FilePanes {
         &self.file_panes

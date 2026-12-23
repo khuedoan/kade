@@ -1,3 +1,4 @@
+use crate::components::chrome::metrics;
 use crate::hosts::HostViewId;
 use crate::theme::Ui;
 use crate::window::{Desktop, update_if_alive};
@@ -13,6 +14,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub(crate) struct DragLabel(pub(crate) SharedString, pub(crate) Ui);
+
+impl Render for DragLabel {
+    fn render(&mut self, w: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        beside_pointer(w.mouse_position(), drag_preview(self.1, self.0.clone()))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct TabTarget {
@@ -47,6 +54,33 @@ struct PanePreview {
 struct PaneDropPreview {
     bounds: Bounds<Pixels>,
     name: SharedString,
+}
+
+fn beside_pointer(cursor: Point<Pixels>, card: Div) -> impl IntoElement {
+    // Leave the target label visible. GPUI flips the offset at the window edges.
+    anchored()
+        .attach(
+            Bounds::new(cursor, gpui::Size::default()),
+            Anchor::BottomRight,
+        )
+        .offset(point(px(3. * metrics::STEP), px(5. * metrics::STEP)))
+        .child(card)
+}
+
+fn drag_preview(ui: Ui, name: SharedString) -> Div {
+    div()
+        .max_w(px(200.))
+        .truncate()
+        .bg(rgb(ui.surface))
+        .border_1()
+        .border_color(rgb(ui.edge))
+        .shadow_sm()
+        .rounded_md()
+        .px_2()
+        .py_1()
+        .text_sm()
+        .text_color(rgb(ui.title))
+        .child(name)
 }
 
 impl Desktop {

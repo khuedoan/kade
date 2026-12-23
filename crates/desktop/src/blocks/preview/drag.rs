@@ -1,5 +1,7 @@
 use super::{FileView, content};
 use crate::actions::{Command, Page};
+use crate::tabs::drag::DragLabel;
+use crate::theme::Ui;
 use crate::window::{Desktop, update_if_alive};
 use anyhow::Result;
 use gpui::prelude::*;
@@ -124,5 +126,55 @@ impl FileDrag {
                 Ok((FileDragPaths::new([(path, false)]), Some(scratch)))
             }
         }
+    }
+
+    pub(crate) fn attach(
+        self,
+        element: Stateful<Div>,
+        ui: Ui,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        let desktop = cx.weak_entity();
+        let owner = desktop.clone();
+        element
+            .on_drag(self, move |file, _, _, cx| {
+                update_if_alive(&owner, cx, |app, cx| {
+                    if app.overlay.palette.is_some() {
+                        app.overlay
+                            .dismiss_palette(&mut app.workspace, &mut app.input);
+                        cx.notify();
+                    }
+                });
+                cx.new(|_| DragLabel(file.name().to_owned().into(), ui))
+            })
+            .external_drag_payload(move |file: &Self, window, cx| {
+                let fail = |error, cx: &mut gpui::App| {
+                    update_if_alive(&desktop, cx, |app, cx| {
+                        app.feedback.show(format!("Cannot drag file. {error}"), cx);
+                    });
+                };
+                #[cfg(target_os = "macos")]
+                if let Self::Remote(source, None) = file {
+                    if let Err(error) = super::finder::promise(source, desktop.clone(), window, cx)
+                    {
+                        fail(error, cx);
+                    }
+                    cx.stop_active_drag(window);
+                    return None;
+                }
+                match file.prepare() {
+                    Ok((paths, scratch)) => {
+                        if let Some(scratch) = scratch {
+                            content::keep_until_quit(scratch, cx);
+                        }
+                        Some(ExternalDragPayload::Files(paths))
+                    }
+                    Err(error) => {
+                        cx.stop_active_drag(window);
+                        fail(error, cx);
+                        None
+                    }
+                }
+            })
     }
 }

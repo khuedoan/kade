@@ -17,6 +17,7 @@ pub(crate) use self::drag::FileDrag;
 pub(crate) use self::upload::{ActiveTransfer, Upload};
 pub(crate) use self::view::FileView;
 use crate::window::input::InputState;
+use crate::workspace::WorkspaceView;
 pub(crate) use crate::workspace::file_panes::{FilePane, Target};
 use async_channel::Sender;
 use kade_preview::navigation::Selection;
@@ -34,6 +35,7 @@ pub(crate) enum PreviewRequest {
     Point(gpui::Point<gpui::Pixels>),
     Path(Arc<str>),
 }
+
 fn percent(done: u64, total: u64) -> u8 {
     if done >= total {
         return 100;
@@ -57,6 +59,14 @@ impl Previews {
         self.preview.is_some() || input.keyboard.pending_insert.is_some()
     }
 }
+
+impl WorkspaceView {
+    pub(crate) fn can_insert_file(&self, input: &InputState) -> bool {
+        input.keyboard.pending_paste.is_none()
+            && self.file_pane().is_some_and(|id| self.live_input(id))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
