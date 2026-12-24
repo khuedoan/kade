@@ -279,6 +279,138 @@ impl Desktop {
             })
     }
 
+    pub(crate) fn command_menu(&mut self, w: &Window, cx: &Context<Self>) -> Option<Div> {
+        let palette = self.overlay.palette.as_ref()?;
+        if matches!(palette.page, Page::FindText { .. } | Page::SidebarFilter) {
+            return None;
+        }
+        let (items, files) = match &palette.page {
+            Page::FileLinks(files) => (
+                Vec::new(),
+                files
+                    .matching(&palette.query.as_str().trim().to_lowercase())
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            ),
+            _ => (self.palette_items(palette, w, cx), Vec::new()),
+        };
+        let selected_index = palette.selected_row(&items);
+        let selection = selected_index
+            .filter(|&i| {
+                (palette.selected != i || palette.target.is_none())
+                    && !matches!(palette.page, Page::SidebarOptions { .. })
+                    && !palette.machine_form()
+            })
+            .map(|i| (i, items[i].0.clone()));
+
+        let menu = self.menu_rows(palette, items, files, selected_index, w, cx);
+        if let Some((index, target)) = selection {
+            self.overlay.palette.as_mut()?.select(index, Some(target));
+        }
+        Some(menu)
+    }
+
+    fn menu_rows(
+        &self,
+        palette: &Palette,
+        items: PaletteItems<'_>,
+        files: Vec<Arc<str>>,
+        selected_index: Option<usize>,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let ui = self.settings.ui();
+        let prompt = palette.action_prompt(&self.settings.config);
+        let pick = match prompt {
+            Some(Prompt::Choice { pick, .. }) => Some(pick),
+            _ => None,
+        };
+
+        let item_count = items.len().max(files.len());
+        let has_items = item_count > 0;
+        let status = |message: &str| selector_status(message, ui.muted);
+        let machine_form = palette.machine_form();
+        let notice = if !items.is_empty() && selected_index.is_none() {
+            Some("Selection unavailable. Use ↑ or ↓ to choose again.")
+        } else {
+            palette
+                .notice
+                .as_deref()
+                .filter(|_| has_items && !machine_form)
+        };
+
+        let size = MenuSize::new(palette, w, pick.map(AsRef::as_ref), item_count);
+        let mut submit = None;
+        let list = if machine_form {
+            self.machine_footer(palette, has_items, cx)
+                .into_any_element()
+        } else if has_items {
+            match (&palette.page, pick) {
+                (Page::ActionPrompt(state), Some(pick)) => {
+                    let indices: Vec<_> = items
+                        .into_iter()
+                        .filter_map(|(command, ..)| match command {
+                            Command::AnswerPrompt(index) => Some(index),
+                            _ => None,
+                        })
+                        .collect();
+                    submit = selected_index.and_then(|index| indices.get(index).copied());
+
+                    Self::prompt_list(
+                        ui,
+                        Arc::clone(pick),
+                        indices,
+                        palette,
+                        state,
+                        size.rows.height(),
+                        cx,
+                    )
+                }
+                (Page::FileLinks(_), _) => Self::file_link_list(ui, files, palette, cx),
+                (Page::SidebarOptions { entries, .. }, _) => menu::list(
+                    Arc::clone(entries),
+                    palette,
+                    selected_index,
+                    size.rows.height(),
+                    cx,
+                ),
+                _ => palette.command_list(items, selected_index, size.rows, cx),
+            }
+            .h(size.height)
+            .into_any_element()
+        } else {
+            let error = match palette.page {
+                Page::Entry(NameEntry::Session(id)) => self
+                    .workspace
+                    .checked_session_save(id, palette.query.as_str().trim())
+                    .err(),
+                _ => None,
+            };
+            let message =
+                error.map_or_else(|| palette.empty_status(&self.activity), |e| e.to_string());
+            status(&message).text_center().py_3().into_any_element()
+        };
+
+        let footer = match (&palette.page, pick) {
+            (Page::ActionPrompt(state), Some(pick)) if pick.multiple || pick.confirm.is_some() => {
+                Some(self.choice_footer(pick, state.checked.len(), submit, cx))
+            }
+            (Page::Activity, _) if has_items => self
+                .activity
+                .unavailable_notice()
+                .map(|message| caption(message, ui.muted).text_xs()),
+            _ => None,
+        };
+
+        let panel = self
+            .menu_panel(palette, prompt, &size, w, cx)
+            .when_some(notice, |panel, notice| panel.child(status(notice)))
+            .child(div().p(px(5.)).child(list))
+            .when_some(footer, ParentElement::child);
+        self.menu_overlay(palette.anchor().is_some(), w, cx)
+            .child(panel)
+    }
+
     fn palette_input(
         &self,
         palette: &Palette,
