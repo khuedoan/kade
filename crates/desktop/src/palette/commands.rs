@@ -6,11 +6,13 @@ use crate::actions::{
     Command, ForwardAction, HostAction, NameEntry, Page, Palette, PaletteItems, PaneTarget,
     SessionAction, TabAction,
 };
+use crate::blocks::preview::FileDrag;
 use crate::components::buttons;
 use crate::components::chrome::{ActivityIndicator, metrics};
 use crate::tabs::drag::{TabDrag, TabTarget};
 use crate::theme::Ui;
 use crate::window::Desktop;
+use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
 use gpui::{
     App, Div, ElementId, FontWeight, OperatingSystem, SharedString, Stateful, UniformList,
@@ -20,6 +22,7 @@ use kade_config::commands::Builtin;
 use kade_protocol::WindowId;
 use kade_protocol::api::window::SplitDirection;
 use std::borrow::Cow;
+use std::ops::Range;
 
 fn command_icon(command: &Command) -> &'static str {
     match command {
@@ -346,6 +349,41 @@ impl Desktop {
     }
 }
 
+impl WorkspaceView {
+    fn matches_session_filter(&self, command: &Command) -> bool {
+        let scope = self.preferences().session_scope.as_ref();
+        match command {
+            Command::BrowseSession(id) => scope == Some(id),
+            Command::ShowAllTabs => scope.is_none(),
+            _ => false,
+        }
+    }
+}
+
+impl Palette {
+    pub(super) fn command_list(
+        &self,
+        items: PaletteItems<'_>,
+        selected_index: Option<usize>,
+        rows: PickerRows,
+        cx: &Context<Desktop>,
+    ) -> UniformList {
+        let results = Results::new(self, items, selected_index);
+
+        gpui::uniform_list(
+            "commands-list",
+            results.entries.len(),
+            cx.processor(move |app, range: Range<usize>, _, cx| {
+                range
+                    .map(|index| results.row(index, rows, app, cx))
+                    .collect()
+            }),
+        )
+        .w_full()
+        .track_scroll(&self.scroll)
+    }
+}
+
 impl Entry {
     fn detail(&self, kind: Option<&str>, name: Option<&str>, os: OperatingSystem) -> SharedString {
         let mut detail = match self.command {
@@ -399,6 +437,122 @@ impl Entry {
             _ => fallback
                 .filter(|name| *name != self.label.as_ref())
                 .map(Cow::Borrowed),
+        }
+    }
+}
+
+impl Results {
+    fn row(
+        &self,
+        index: usize,
+        rows: PickerRows,
+        app: &Desktop,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        use crate::components::chrome::Pressable as _;
+
+        let entry = &self.entries[index];
+        let Entry { command, label, .. } = entry;
+        let ui = app.settings.ui();
+        let selected = self.selected == Some(index);
+        let stacked = rows.kind == RowKind::Stacked;
+        let show_icon = rows.kind == RowKind::Action;
+
+        let tab = command.picker_tab(app, cx);
+        let owner = tab.as_ref().map_or(app, |tab| tab.owner);
+        let workspace = tab
+            .as_ref()
+            .and_then(|tab| owner.workspace.tabs().position(tab.target.id))
+            .map(|i| &owner.workspace.tabs()[i]);
+        let hosted = tab
+            .as_ref()
+            .and_then(|tab| owner.workspace.catalog().tab(tab.target.id));
+
+        let stable_name = workspace
+            .map(|tab| tab.name.as_str())
+            .or_else(|| hosted.map(|tab| tab.layout.name.as_str()));
+        let name = entry.distinct_name(app, stable_name);
+        let kind = self.search_kind(command);
+        let detail = entry.detail(kind, name.as_deref(), cx.platform_info().os);
+
+        let drop_target = tab.filter(|_| self.accepts_drops()).map(|tab| tab.target);
+        let file = FileDrag::picked(app, command);
+        let reorder = hosted.is_some() && self.reorderable();
+
+        let tab_activity = workspace
+            .map(|tab| owner.workspace.tab_activity(&owner.settings, tab))
+            .or_else(|| {
+                hosted.map(|tab| owner.workspace.hosted_tab_activity(&owner.settings, tab))
+            });
+        let (dot, description) = if !rows.anchored
+            && let Some((dot, status)) = app.session_indicator(command, cx)
+        {
+            (Some(dot), format!("{detail} · {status}").into())
+        } else {
+            let dot = tab_activity
+                .and_then(|report| app.settings.tab_activity_indicator(ui, report.state));
+            (dot, detail.clone())
+        };
+
+        let action = command.clone();
+        let color = if selected { ui.accent } else { ui.muted };
+        let icon = show_icon.then(|| (command_icon(command), color));
+        let row = buttons::picker_row(ui, command.row_id(index), label, rows.height(), selected);
+        let row = PickerTooltip::attach(row, command, cx)
+            .when(!description.is_empty(), |row| {
+                row.aria_description(description)
+            })
+            .justify_between()
+            .when(stacked, |row| {
+                row.flex_col().items_start().justify_center().gap(px(3.))
+            })
+            .text_size(px(metrics::LABEL))
+            .when(selected, |d| d.text_color(rgb(ui.title)))
+            .when_some(drop_target, |row, target| {
+                let row = row.debug_selector(move || format!("picker-tab-{index}"));
+                let drag = if reorder {
+                    TabDrag::Reorder
+                } else {
+                    TabDrag::Fixed
+                };
+                target.bind(row, None, label.clone(), drag, ui, cx)
+            })
+            .on_press_unless(
+                reorder || file.is_some(),
+                cx.listener(move |app, _, w, cx| {
+                    if app.overlay.palette.as_ref().is_some_and(|p| !p.busy()) {
+                        app.run(&action, w, cx);
+                    }
+                }),
+            )
+            .when_some(file, |row, file| file.attach(row, ui, cx))
+            .child(
+                command_label(label, icon, reorder.then_some(ui.muted))
+                    .when(stacked, Styled::w_full)
+                    .when_some(dot, |row, indicator| row.child(indicator.dot())),
+            );
+
+        if let Command::OpenSavedHost(key) = command
+            && matches!(
+                app.overlay.palette.as_ref().map(|p| &p.page),
+                Some(Page::Hosts(HostAction::Open, _))
+            )
+        {
+            return row.child(app.machine_controls(key, index, cx));
+        }
+        match rows.kind {
+            RowKind::Session => {
+                let current = app.workspace.matches_session_filter(command);
+                row.aria_selected(current)
+                    .child(session_detail(ui, detail, current))
+            }
+            _ if detail.is_empty() => row,
+            RowKind::Stacked => row.child(buttons::picker_detail(ui, detail).w_full()),
+            RowKind::Inline => row.child(buttons::picker_hint(ui, detail)),
+            RowKind::Action => row.child(
+                buttons::picker_hint(ui, detail)
+                    .when(selected, |hint| hint.text_color(rgb(ui.title))),
+            ),
         }
     }
 }

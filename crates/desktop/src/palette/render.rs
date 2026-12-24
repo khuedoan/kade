@@ -31,6 +31,16 @@ pub(super) struct PickerRows {
     extra_height: f32,
 }
 
+impl PickerRows {
+    pub(super) const fn height(self) -> f32 {
+        match (self.anchored, self.kind) {
+            (true, _) => 28.,
+            (false, RowKind::Stacked) => 50.,
+            (false, _) => 34.,
+        }
+    }
+}
+
 struct MenuSize {
     width: Pixels,
     height: Pixels,
