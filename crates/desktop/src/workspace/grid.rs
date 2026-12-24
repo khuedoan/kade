@@ -62,6 +62,7 @@ impl Grid {
         )
     }
 }
+
 const CURSOR_BLINK_MS: u64 = 500;
 
 #[derive(Default)]
@@ -739,5 +740,182 @@ impl WorkspaceView {
         let layout = self.display_layout();
         preview_layers(&layout, workspace, input.drag.pane.as_ref())
             .unwrap_or_else(|| transition::settled_layers(&layout, workspace))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CursorBlink, PaneViewport, Surface, joined_edges};
+    use crate::components::navigation::{PaneBounds, WORKSPACE_GUTTER};
+    use crate::layout::Layout;
+    use crate::theme::CursorStyle;
+    use kade_config::SidebarPosition;
+    use kade_protocol::api::window::SplitAxis;
+    use kade_terminal::ViewportCursor;
+
+    #[test]
+    fn a_file_split_uses_the_focused_leaf_even_on_a_single_surface() {
+        let viewport = PaneViewport {
+            size: (1120, 720),
+            ..PaneViewport::default()
+        };
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut base = Layout::new();
+        let terminal = base.add(&mut pane_ids);
+        let plain = viewport.grid(&base, None);
+        assert_eq!(plain.focus, Some(terminal));
+
+        let mut branch = base.clone();
+        let file = branch.add(&mut pane_ids);
+        base.expand(terminal, &branch);
+        let split = viewport.grid(&base, None);
+        assert_eq!(split.focus, Some(file));
+        assert_eq!(split.layers[0].dividers.len(), 1);
+
+        let compact = PaneViewport {
+            single_surface: true,
+            ..viewport
+        };
+        let grid = compact.grid(&base, None);
+        let tiles = &grid.layers[0].tiles;
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].id, file);
+        assert_eq!(tiles[0].bounds(), compact.bounds());
+    }
+
+    #[test]
+    fn top_headers_align_with_the_mac_window_controls_without_moving_other_rows() {
+        use crate::components::chrome::{PANE_HEADER_HEIGHT, metrics};
+
+        for surface in [
+            Surface::Plain,
+            Surface::Outline,
+            Surface::Card,
+            Surface::Floating,
+        ] {
+            assert_eq!(surface.title_height(300), PANE_HEADER_HEIGHT);
+            if matches!(surface, Surface::Plain | Surface::Outline) {
+                let center = surface.border() + surface.title_height(0) - PANE_HEADER_HEIGHT / 2.;
+                assert_eq!(center, metrics::HEADER_CENTER);
+            } else {
+                assert_eq!(surface.title_height(0), PANE_HEADER_HEIGHT);
+            }
+        }
+    }
+
+    #[test]
+    fn only_siblings_in_a_floating_group_share_edges() {
+        let group = PaneBounds {
+            left: 85,
+            top: 120,
+            right: 685,
+            bottom: 520,
+        };
+        let first = PaneBounds {
+            right: 385,
+            ..group
+        };
+        let second = PaneBounds {
+            left: 385,
+            top: 320,
+            ..group
+        };
+
+        assert_eq!(joined_edges(first, None), gpui::Edges::default());
+        assert_eq!(joined_edges(group, Some(group)), gpui::Edges::default());
+
+        let left = joined_edges(first, Some(group));
+        assert!(left.right && !left.left && !left.top && !left.bottom);
+
+        let corner = joined_edges(second, Some(group));
+        assert!(corner.left && corner.top && !corner.right && !corner.bottom);
+    }
+
+    #[test]
+    fn best_fit_uses_the_longer_side_of_the_resized_pane_and_splits_a_square_right() {
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        let left = layout.add(&mut pane_ids);
+        layout.add(&mut pane_ids);
+        layout.focus_pane(left);
+        let bounds = PaneBounds::new(1304, 934);
+
+        for (width, axis) in [
+            (917, SplitAxis::Vertical),
+            (918, SplitAxis::Horizontal),
+            (919, SplitAxis::Horizontal),
+        ] {
+            let divider = layout.layers(bounds, None, None)[0].dividers[0];
+            layout
+                .resize_divider(divider, width + WORKSPACE_GUTTER / 2)
+                .unwrap();
+
+            assert_eq!(
+                Surface::Card.best_fit_axis(&layout, bounds, Some(SidebarPosition::Left)),
+                axis
+            );
+        }
+    }
+
+    #[test]
+    fn best_fit_splits_the_restored_tile_when_zoomed() {
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        layout.add(&mut pane_ids);
+        let anchor = layout.add(&mut pane_ids);
+        layout.toggle_zoom();
+        assert_eq!(layout.tile(anchor, 1600, 900).unwrap().width, 1600);
+
+        layout.add_pane_along(
+            crate::test_pane(3),
+            Surface::Card.best_fit_axis(&layout, PaneBounds::new(1600, 900), None),
+        );
+
+        let tile = layout.tile(crate::test_pane(3), 1600, 900).unwrap();
+        assert_eq!(
+            (tile.x, tile.y, tile.width, tile.height),
+            (800, 450, 800, 450)
+        );
+    }
+
+    #[test]
+    fn repeated_best_fit_splits_follow_the_focused_tile() {
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        layout.add(&mut pane_ids);
+
+        for (id, x, y) in [(2, 650, 0), (3, 650, 460), (4, 975, 460)] {
+            let id = crate::test_pane(id);
+            layout.add_pane_along(
+                id,
+                Surface::Card.best_fit_axis(&layout, PaneBounds::new(1300, 920), None),
+            );
+
+            let tile = layout.tile(id, 1300, 920).unwrap();
+            assert_eq!((tile.x, tile.y), (x, y));
+        }
+    }
+
+    #[test]
+    fn blinking_starts_visible_after_typing_or_moving() {
+        let mut blink = CursorBlink::default();
+        let mut cursor = ViewportCursor {
+            column: 0,
+            row: 0,
+            visible: true,
+            style: CursorStyle::Bar,
+            blinking: true,
+            password_input: false,
+        };
+
+        assert_eq!(blink.phase(cursor, 701), (true, 1201));
+        assert_eq!(blink.phase(cursor, 1201), (false, 1701));
+
+        cursor.column = 1;
+        assert_eq!(blink.phase(cursor, 1250), (true, 1750));
+        assert_eq!(blink.phase(cursor, 1750), (false, 2250));
+
+        blink.reset();
+        assert_eq!(blink.phase(cursor, 1900), (true, 2400));
     }
 }

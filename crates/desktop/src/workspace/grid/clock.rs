@@ -106,3 +106,21 @@ pub(super) fn timer_deadline(now: Instant, requested: Instant, layout: Option<In
     let animation = requested.max(now + Duration::from_millis(16));
     layout.map_or(animation, |deadline| deadline.min(animation))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::timer_deadline;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn animation_throttling_does_not_postpone_a_silent_editor() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let deadline = Some(at(20));
+
+        assert_eq!(timer_deadline(at(12), at(13), None), at(28));
+        assert_eq!(timer_deadline(at(12), at(13), deadline), at(20));
+        assert_eq!(timer_deadline(at(12), at(500), deadline), at(20));
+        assert_eq!(timer_deadline(at(0), at(17), deadline), at(17));
+    }
+}

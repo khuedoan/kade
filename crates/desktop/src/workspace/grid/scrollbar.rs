@@ -210,3 +210,49 @@ impl Cell {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumb_tracks_subrows_and_can_reach_both_ends_of_long_history() {
+        assert!(Thumb::new(200., 10, 0., 0.).is_none());
+
+        let short = Thumb::new(200., 10, 2.5, 10.).unwrap();
+        assert_eq!(short.height, 100.);
+        assert_eq!(short.position, 0.25);
+        assert_eq!(short.dragged(25.), 0.5);
+
+        let long = Thumb::new(200., 10, 75_000., 100_000.).unwrap();
+        assert_eq!(long.height, 24.);
+        assert_eq!(long.dragged(-150.), 0.);
+        assert_eq!(long.dragged(50.), 1.);
+    }
+
+    #[test]
+    fn hidden_thumb_stops_requesting_frames() {
+        let mut frame = Frame::new(0, true);
+        let bar = ScrollBar { shown: Some(0) };
+
+        assert_eq!(bar.opacity(&mut frame, false, true), 1.);
+        assert_eq!(frame.next_ms, Some(HOLD_MS));
+        assert!(!frame.animating);
+
+        frame.now_ms = HOLD_MS + u64::from(FADE_MS) / 2;
+        frame.next_ms = None;
+        assert_eq!(bar.opacity(&mut frame, false, true), 0.);
+        assert!(!frame.animating);
+
+        assert_eq!(bar.opacity(&mut frame, false, false), 0.5);
+        assert!(frame.animating);
+        assert_eq!(frame.next_ms, None);
+
+        frame.now_ms += u64::from(FADE_MS) / 2;
+        frame.animating = false;
+        assert_eq!(bar.opacity(&mut frame, false, false), 0.);
+        assert_eq!(bar.opacity(&mut frame, true, true), 1.);
+        assert!(!frame.animating);
+        assert_eq!(frame.next_ms, None);
+    }
+}

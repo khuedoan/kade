@@ -284,3 +284,45 @@ impl Cell {
         (view, pane_ui)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{column_padding, row_padding};
+
+    #[test]
+    fn a_narrow_pane_gives_padding_back_to_the_last_column() {
+        let inside = 220. - 2.;
+        assert_eq!(column_padding(120., inside - 8.5), 104.);
+        assert_eq!(column_padding(5.5, 11.), 5.5);
+
+        for (cell, requested) in [(5., 0.), (5., 5.5), (8.5, 8.), (8.5, 12.), (24., 120.)] {
+            for width in 0_u16..=280 {
+                let room = f32::from(width) - cell;
+                let padding = column_padding(requested, room);
+
+                assert!((0.0..=requested).contains(&padding));
+                assert!(2. * padding <= room.max(0.));
+                if 2. * requested <= room {
+                    assert_eq!(padding, requested);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_pane_gives_padding_back_to_the_last_row() {
+        assert_eq!(row_padding(5., 5., 2.), (1., 1.));
+        assert_eq!(row_padding(5., 8., 12.), (5., 7.));
+        assert_eq!(row_padding(5., 8., 13.), (5., 8.));
+        assert_eq!(row_padding(5., 8., -1.), (0., 0.));
+
+        for height in 0_u16..140 {
+            let available = f32::from(height);
+            for (top, bottom) in [(5., 8.), (8., 8.), (0., 0.), (64., 64.)] {
+                let (a, b) = row_padding(top, bottom, available);
+                assert!((0.0..=top).contains(&a) && (0.0..=bottom).contains(&b));
+                assert_eq!(a + b, available.min(top + bottom));
+            }
+        }
+    }
+}
