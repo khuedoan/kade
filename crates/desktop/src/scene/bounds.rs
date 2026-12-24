@@ -17,6 +17,7 @@ mod pointer;
 mod rename;
 mod shortcuts;
 mod sidebar;
+mod split;
 
 use super::{self as scene, Builtin, Driver, HostEvent, State, TerminalEvent};
 use crate::session::Event;
