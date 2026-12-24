@@ -215,3 +215,241 @@ fn pane_drag_handles_do_not_advertise_a_click_action(cx: &mut TestAppContext) {
     );
     assert!(titles.len() > 1, "missing terminal title: {titles:?}");
 }
+
+#[gpui::test]
+fn file_pane_routes_keys_and_releases_the_same_terminal(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.cx.simulate_accessibility_activation();
+    let start = desk.state();
+    let shell = start.focus.expect("shell");
+    desk.reply(
+        shell,
+        HostEvent::Terminal(TerminalEvent::Output(b"\x1b[?1004h".to_vec())),
+    );
+    desk.refresh(REFRESH);
+    let id = open_file(&mut desk);
+    let visible = desk.state();
+    assert_eq!(visible.panes.len(), 1);
+    assert!(visible.panes[0].tile.width() < start.panes[0].tile.width());
+    let labels = accessible_labels(&mut desk, false);
+    assert!(labels.iter().any(|label| label == "File pane report.txt"));
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert!(!app.accepts_composition(shell));
+        assert_eq!(
+            app.workspace.reported_focus(),
+            None,
+            "terminal claimed file focus"
+        );
+        assert_eq!(app.workspace.layout().pane_ids(), [shell].into());
+    });
+
+    desk.cx.update(|window, cx| {
+        desk.driver.mark_text(shell, "composition", window, cx);
+        desk.driver.desktop.update(cx, |app, cx| {
+            assert!(app.input.composition(shell).is_none());
+            app.commit_terminal_text("commit", cx);
+            assert!(
+                !app.workspace
+                    .send_text_bytes(&app.settings, b"paste".to_vec(), cx)
+            );
+        });
+    });
+    desk.cx.simulate_keystrokes("s down enter");
+    desk.refresh(REFRESH);
+    assert!(file_offset(&mut desk, id) < px(0.));
+    desk.cx.update(|_, cx| {
+        for event in desk.driver.drain(shell, cx).expect("shell input") {
+            assert!(
+                !matches!(
+                    event,
+                    scene::Input::UserBytes(_) | scene::Input::Bytes(_) | scene::Input::Intent(_)
+                ),
+                "file keys reached the shell"
+            );
+        }
+    });
+
+    desk.act(Builtin::ZoomOrRestorePane);
+    assert!(desk.state().zoomed);
+    assert!(
+        desk.state().panes.is_empty(),
+        "terminal painted under the zoomed file"
+    );
+    desk.act(Builtin::ZoomOrRestorePane);
+    assert_eq!(desk.state().panes[0].tile, visible.panes[0].tile);
+    desk.act(Builtin::ClosePane);
+    let restored = desk.state();
+    assert_eq!(restored.focus, Some(shell));
+    assert_eq!(restored.panes[0].grid, start.panes[0].grid);
+    desk.cx.simulate_keystrokes("k");
+    desk.cx.update(|_, cx| {
+        let sent = desk.driver.drain(shell, cx).expect("shell input");
+        assert!(sent.iter().any(|event| {
+            event.key_event().is_some_and(|key| {
+                key.text.as_deref() == Some("k") && key.action == KeyAction::Press
+            })
+        }));
+    });
+}
+
+#[gpui::test]
+fn tab_switching_preserves_local_files_until_the_terminal_exits(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let shell = desk.state().focus.expect("shell");
+    let id = open_file(&mut desk);
+    desk.cx.simulate_keystrokes("pagedown");
+    desk.refresh(REFRESH);
+    let offset = file_offset(&mut desk, id);
+    assert!(offset < px(0.));
+    desk.act(Builtin::NextPane);
+    assert_eq!(desk.state().focus, Some(shell));
+    desk.act(Builtin::NextPane);
+    assert!(
+        desk.state().focus.is_none(),
+        "document focus reported as a terminal"
+    );
+    desk.act(Builtin::NewTab);
+    let other = desk.state().focus.expect("new shell");
+    assert_ne!(other, shell);
+    desk.act(Builtin::PreviousTab);
+    assert_eq!(file_offset(&mut desk, id), offset);
+    desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            assert_eq!(app.workspace.pane_target(), Some(Target::File(id)));
+            app.prune_pane(shell, cx);
+            assert!(
+                app.workspace.file_panes().get(id).is_none(),
+                "orphaned file"
+            );
+        });
+    });
+    desk.refresh(REFRESH);
+    assert_eq!(desk.state().focus, Some(other));
+}
+
+#[gpui::test]
+fn dragging_a_file_and_its_divider_preserves_the_shell_layout(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let shell = desk.state().focus.expect("shell");
+    let file = open_file(&mut desk);
+    let before = desk.state().panes[0].tile;
+    let grip = desk.bounds("file-title-2").center();
+    let target = desk.bounds("pane-header-1").center();
+    let center = point(target.x, px(363.));
+    desk.grab(grip);
+    desk.drag_to(point(grip.x - px(24.), grip.y), Modifiers::none());
+    assert!(
+        desk.cx.update(|_, cx| cx.has_active_drag()),
+        "title did not start a drag"
+    );
+    desk.drag_to(center, Modifiers::none());
+    desk.release(center, Modifiers::none());
+    let swapped = desk.state().panes[0].tile;
+    assert_eq!(swapped.left, before.right, "file did not swap sides");
+
+    let left = desk.bounds("file-tile-2");
+    let right = desk.bounds("pane-header-1");
+    let divider = point((left.right() + right.left()) * 0.5, px(280.));
+    let destination = point(divider.x + px(72.), divider.y);
+    desk.grab(divider);
+    desk.drag_to(destination, Modifiers::none());
+    let live = desk.state().panes[0].tile;
+    assert!(live.left > swapped.left, "file divider did not resize live");
+    desk.release(destination, Modifiers::none());
+    assert_eq!(
+        desk.state().panes[0].tile,
+        live,
+        "divider jumped on release"
+    );
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert_eq!(app.workspace.pane_target(), Some(Target::File(file)));
+        assert_eq!(app.workspace.layout().ordered_panes(), [shell]);
+        assert_eq!(app.workspace.shared_layout(0).blocks.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn compact_buttons_and_pane_picker_can_switch_between_files_and_shells(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let shell = desk.state().focus.expect("shell");
+    let id = open_file(&mut desk);
+    desk.cx.simulate_resize(size(px(360.), px(780.)));
+    desk.refresh(REFRESH);
+
+    let terminal = desk.bounds("compact-pane-1");
+    desk.cx.simulate_click(terminal.center(), Modifiers::none());
+    desk.refresh(REFRESH);
+    assert_eq!(desk.state().focus, Some(shell));
+    assert!(desk.cx.debug_bounds("file-tile-2").is_none());
+    let document = desk.bounds("compact-pane-2");
+    desk.cx.simulate_click(document.center(), Modifiers::none());
+    desk.refresh(REFRESH);
+    assert!(desk.state().panes.is_empty());
+    assert!(desk.cx.debug_bounds("file-tile-2").is_some());
+
+    desk.act(Builtin::NextPane);
+    assert_eq!(desk.state().focus, Some(shell));
+    desk.act(Builtin::FindPane);
+    desk.cx.simulate_keystrokes("r e p o r t enter");
+    desk.refresh(REFRESH);
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert_eq!(app.workspace.pane_target(), Some(Target::File(id)));
+    });
+
+    desk.cx.simulate_resize(size(px(1300.), px(720.)));
+    desk.refresh(REFRESH);
+    desk.act(Builtin::ToggleFocusMode);
+    desk.act(Builtin::ToggleSidebar);
+    desk.cx.simulate_keystrokes("down enter");
+    desk.refresh(REFRESH);
+    assert_eq!(desk.state().focus, Some(shell));
+}
+
+#[gpui::test]
+fn promoting_a_preview_keeps_its_read_until_the_pane_closes(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let pending = desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            let (view, pending) = FileView::pending("/report.txt", cx);
+            app.previews.preview =
+                Selection::open(Arc::from([Arc::from("/report.txt")]), 0, |_| view);
+            cx.notify();
+            pending
+        })
+    });
+    desk.refresh(REFRESH);
+    let read = pending.try_recv().expect("preview started loading");
+    let id = promote_preview(&mut desk);
+    read.try_send(39).expect("pane kept the same read");
+    desk.refresh(REFRESH);
+    desk.act(Builtin::NextPane);
+    let shell = desk.state().focus.expect("other terminal");
+    let tile = desk.bounds("file-tile-2");
+    show_preview(&mut desk);
+    desk.cx.simulate_keystrokes("down escape");
+    desk.refresh(REFRESH);
+    assert_eq!(desk.state().focus, Some(shell));
+    assert_eq!(tile, desk.bounds("file-tile-2"));
+    read.try_send(73)
+        .expect("closing another preview cancelled the read");
+    desk.refresh(REFRESH);
+    desk.act(Builtin::NextPane);
+    desk.act(Builtin::ClosePane);
+    desk.refresh(REFRESH);
+    assert!(read.is_closed(), "closed pane retained its read");
+    assert_eq!(desk.state().focus, Some(shell));
+    desk.cx.update(|_, cx| {
+        assert!(
+            desk.driver
+                .desktop
+                .read(cx)
+                .workspace
+                .file_panes()
+                .get(id)
+                .is_none()
+        );
+    });
+}
