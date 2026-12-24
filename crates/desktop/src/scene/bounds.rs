@@ -7,8 +7,12 @@ mod file_panes;
 mod file_playback;
 mod files;
 mod groups;
+#[cfg(target_os = "macos")]
+mod handoff;
 mod host;
 mod keyboard;
+#[cfg(target_os = "macos")]
+mod menus;
 mod pointer;
 mod shortcuts;
 mod sidebar;
