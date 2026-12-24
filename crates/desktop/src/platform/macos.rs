@@ -283,6 +283,7 @@ pub(crate) fn install(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
 }
+
 const WINDOW_SHORTCUTS: [(&str, &str); 5] = [
     ("cmd+q", "Quit Kade"),
     ("cmd+alt+h", "Hide Others"),
@@ -489,4 +490,115 @@ fn set_dock_menu(cx: &App) {
         launch("Add a Machine…", Builtin::ConnectToHost),
         launch("Manage Machines…", Builtin::RemoteHosts),
     ]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::actions::{Command, shortcuts as desktop_shortcuts};
+    use gpui::Keystroke;
+
+    #[test]
+    fn custom_shortcuts_can_replace_or_disable_window_actions() {
+        let shortcuts = desktop_shortcuts::configured(
+            r#"bindings = { ["cmd+shift+w"] = "window.new", ["cmd+q"] = false }"#,
+        )
+        .unwrap();
+
+        let bindings: Vec<_> = window_bindings(&shortcuts).collect();
+        let lookup = |chord| {
+            let keys = [Keystroke::parse(chord).unwrap()];
+            bindings
+                .iter()
+                .find(|binding| binding.match_keystrokes(&keys) == Some(false))
+                .map(KeyBinding::action)
+        };
+
+        assert!(lookup("cmd-q").is_none());
+        assert!(lookup("cmd-shift-w").is_none());
+        assert!(lookup("cmd-h").is_none());
+        assert!(lookup("cmd-alt-h").unwrap().partial_eq(&HideOthers));
+        assert!(lookup("cmd-m").unwrap().partial_eq(&Minimize));
+        assert!(lookup("cmd-ctrl-f").unwrap().partial_eq(&FullScreen));
+    }
+
+    #[cfg(feature = "visual-tests")]
+    #[gpui::test]
+    fn menu_labels_find_the_same_commands_in_the_palette(cx: &gpui::TestAppContext) {
+        use crate::actions;
+
+        let menus = cx.update(|cx| {
+            set_menus(cx, &Shortcuts::default());
+            cx.get_menus().expect("application menu")
+        });
+        assert!(menus.iter().any(|menu| menu.name.as_str() == "View"));
+        let mut missing = Vec::new();
+
+        for item in menus.into_iter().flat_map(|menu| menu.items) {
+            let gpui::OwnedMenuItem::Action { name, action, .. } = item else {
+                continue;
+            };
+            let Some(MenuCommand(command)) = action.as_any().downcast_ref() else {
+                continue;
+            };
+            let query = name.trim_end_matches('…').to_lowercase();
+            if *command != Builtin::OpenCommandPalette
+                && !actions::matching_builtins(&query).any(|item| item == *command)
+            {
+                missing.push(name);
+            }
+        }
+        assert!(missing.is_empty(), "unsearchable menu actions {missing:?}");
+    }
+
+    #[test]
+    fn mac_default_shortcuts_cover_aliases_and_unbound_keys() {
+        let lookup = |key| desktop_shortcuts::default_command(&Keystroke::parse(key).unwrap());
+        assert!(matches!(
+            lookup("cmd-d"),
+            Some(Command::Action(Builtin::Split(SplitDirection::Right)))
+        ));
+        assert!(matches!(
+            lookup("cmd-shift-d"),
+            Some(Command::Action(Builtin::Split(SplitDirection::Down)))
+        ));
+
+        assert!(matches!(
+            lookup("cmd-/"),
+            Some(Command::Action(Builtin::ToggleSidebar))
+        ));
+        assert!(matches!(
+            lookup("cmd-{"),
+            Some(Command::Action(Builtin::MovePanePreviousTab))
+        ));
+        assert!(matches!(
+            lookup("cmd-}"),
+            Some(Command::Action(Builtin::MovePaneNextTab))
+        ));
+        assert!(matches!(lookup("cmd-3"), Some(Command::JumpToTab(2))));
+        assert!(matches!(
+            lookup("cmd-["),
+            Some(Command::Action(Builtin::PreviousTab))
+        ));
+        assert!(matches!(
+            lookup("cmd-]"),
+            Some(Command::Action(Builtin::NextTab))
+        ));
+        assert!(matches!(
+            lookup("ctrl-tab"),
+            Some(Command::Action(Builtin::NextTab))
+        ));
+        assert!(matches!(
+            lookup("ctrl-shift-tab"),
+            Some(Command::Action(Builtin::PreviousTab))
+        ));
+
+        assert!(matches!(
+            lookup("cmd-alt-enter"),
+            Some(Command::Action(Builtin::FloatOrDockPane))
+        ));
+
+        assert!(lookup("ctrl-d").is_none());
+        assert!(lookup("cmd-alt-t").is_none());
+    }
 }

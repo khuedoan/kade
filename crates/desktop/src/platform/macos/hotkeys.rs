@@ -107,3 +107,43 @@ pub(super) fn install(cx: &mut App) {
     })
     .detach();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kade_config::Config;
+
+    #[test]
+    fn registering_global_shortcuts_requires_explicit_distinct_chords() {
+        assert_eq!(parse(&Workspace::default()).unwrap(), vec![]);
+        let config = |shortcut| {
+            Config::parse(&format!(
+                r#"return {{ workspace = {{ toggle_visibility_shortcut = "{shortcut}", quick_terminal_shortcut = "cmd+alt+t" }} }}"#
+            ))
+        };
+        for shortcut in [
+            "a",
+            "shift+a",
+            "ctrl+ctrl+a",
+            "cmd+a>cmd+t",
+            "cmd+physical:1",
+        ] {
+            assert!(config(shortcut).is_err(), "unexpected chord {shortcut}");
+        }
+        parse(&config("alt+cmd+t").unwrap().workspace).unwrap_err();
+        let settings = config("ctrl+cmd+k").unwrap().workspace;
+        let keys = Hotkeys {
+            manager: None,
+            bindings: parse(&settings).unwrap(),
+        };
+        assert_eq!(
+            keys.trigger("cmd+ctrl+k".parse::<HotKey>().unwrap().id()),
+            Some(Trigger::Visibility)
+        );
+        assert_eq!(
+            keys.trigger("alt+cmd+t".parse::<HotKey>().unwrap().id()),
+            Some(Trigger::QuickTerminal)
+        );
+        assert_eq!(keys.trigger(0), None);
+    }
+}

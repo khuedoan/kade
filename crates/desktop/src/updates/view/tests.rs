@@ -343,4 +343,7 @@ fn exercise_startup(cx: &TestAppContext) -> Result<()> {
 
 mod personal;
 
+#[cfg(target_os = "macos")]
+mod mac;
+
 mod prebuilt;
