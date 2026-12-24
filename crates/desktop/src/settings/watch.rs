@@ -96,6 +96,11 @@ fn inputs(file: &Path) -> BTreeSet<PathBuf> {
     inputs
 }
 
+#[cfg(test)]
+fn observe(file: &Path, wake: impl Fn() + Send + 'static) -> notify::Result<RecommendedWatcher> {
+    observe_files(&[file.to_owned()], wake)
+}
+
 fn observe_files(
     paths: &[PathBuf],
     wake: impl Fn() + Send + 'static,
@@ -125,3 +130,6 @@ fn observe_files(
     paths.commit()?;
     Ok(watcher)
 }
+
+#[cfg(test)]
+mod tests;
