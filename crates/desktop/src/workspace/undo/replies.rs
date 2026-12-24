@@ -230,3 +230,206 @@ fn only_the_active_undo_reply_can_finish_a_retry(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+fn undo_wakes_the_restored_pane_in_either_order(cx: &mut TestAppContext) {
+    use kade_client::terminal::ScreenStatus as Status;
+
+    for reply_first in [true, false] {
+        desktop(cx, |app, cx| {
+            let layout = app.workspace.shared_layout(0);
+            let mut names = layout.blocks.clone();
+            names.push("tasks".into());
+            let current = session::scene_window(app.workspace.tabs[0].id, layout);
+            let mut restored = current.clone();
+            restored.id = "b".repeat(32).parse().unwrap();
+            restored.layout.name = "Tasks".into();
+            let block = session::scene_process("tasks").block;
+            restored.layout.blocks = vec![block];
+            restored.focus.focused_block_id = block;
+            restored.focus.is_active = false;
+
+            let id = app.workspace.add_known_pane(
+                &app.settings,
+                "tasks".into(),
+                "Tasks".into(),
+                session::scene_process("tasks"),
+            );
+            let pane = app.workspace.panes.get_mut(&id).expect("new pane");
+            pane.tx = None;
+            pane.status = Status::Dormant;
+            pane.process = Some(session::scene_process("tasks"));
+
+            let now = Instant::now();
+            let target = UndoTarget::Tabs {
+                close: close_id(),
+                focus: vec![(restored.id, block)],
+            };
+            let version = app.workspace.catalog.live().unwrap().version;
+            let boot = version.epoch;
+            app.update_event(
+                Event::Close(
+                    boot,
+                    Ok(CloseEvent {
+                        target,
+                        name: "Tasks".into(),
+                        version,
+                        expires: Some(now + Duration::from_secs(60)),
+                    }),
+                ),
+                cx,
+            );
+            let request = app.workspace.catalog.begin_undo(now).unwrap();
+            app.workspace.undo = Some(PendingUndo::Request {
+                origin: app.workspace.layout().focused(),
+                input: PendingInput::default(),
+            });
+            let confirmed = vec![restored.clone(), current];
+            let reply = Event::UndoFinished(
+                request,
+                Ok(RestoreReceipt {
+                    version: CatalogVersion {
+                        epoch: boot,
+                        revision: 2,
+                    },
+                    windows: vec![restored],
+                }),
+            );
+            if reply_first {
+                app.update_event(reply, cx);
+                assert!(app.workspace.tabs.position(confirmed[0].id).is_none());
+                publish(app, cx, boot, 2, confirmed, &names);
+            } else {
+                publish(app, cx, boot, 2, confirmed, &names);
+                app.update_event(reply, cx);
+            }
+            assert_eq!(app.workspace.tabs[0].layout.focused(), Some(id));
+            assert!(
+                app.workspace.panes[&id].tx.is_some(),
+                "Undo left the restored viewer asleep"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn failed_undo_keeps_text_composed_on_the_new_focus(cx: &mut TestAppContext) {
+    use gpui::VisualTestContext;
+
+    cx.update(scene::prepare);
+    let root = cx.open_window(size(px(1100.), px(720.)), scene::new);
+    let (app, driver) = cx.update(|cx| {
+        let workspace = root.read(cx).expect("test window");
+        (workspace.active(cx), workspace.driver(cx))
+    });
+    let mut window = VisualTestContext::from_window(root.into(), cx);
+    window.update(|window, cx| {
+        let pane = driver.state(window, cx).focus.expect("current pane");
+        driver.mark_text(pane, "kan", window, cx);
+        app.update(cx, |app, cx| {
+            let current = app
+                .workspace
+                .catalog
+                .live()
+                .expect("current catalog")
+                .version;
+            app.update_event(closed(current), cx);
+            let run = app
+                .workspace
+                .catalog
+                .begin_undo(Instant::now())
+                .expect("closed tab");
+            app.workspace.undo = Some(PendingUndo::Request {
+                origin: Some(app.workspace.allocate_pane_id()),
+                input: PendingInput::default(),
+            });
+            assert!(app.input.keyboard.composition.is_some());
+            app.update_event(Event::UndoFinished(run, Err(refused("refused"))), cx);
+            assert_eq!(
+                app.input
+                    .keyboard
+                    .composition
+                    .as_ref()
+                    .unwrap()
+                    .text
+                    .as_ref(),
+                "kan"
+            );
+            assert_eq!(
+                app.workspace
+                    .undo_offer()
+                    .map(|offer| offer.name)
+                    .as_deref(),
+                Some("Tasks")
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn undo_keeps_held_input_when_the_host_focuses_the_restored_pane(cx: &mut TestAppContext) {
+    for reply_first in [true, false] {
+        desktop(cx, |app, cx| {
+            let before =
+                session::scene_window(app.workspace.tabs[0].id, app.workspace.shared_layout(0));
+            let mut names = app.workspace.shared_layout(0).blocks;
+            names.push("tasks".into());
+
+            let block = session::scene_process("tasks").block;
+            let mut restored = before.clone();
+            restored.layout.tree = TiledLayout::join(
+                SplitAxis::Horizontal,
+                SplitRatio::HALF,
+                false,
+                TiledLayout::Pane { pane: 0 },
+                TiledLayout::Pane { pane: 1 },
+            );
+            restored.layout.blocks.push(block);
+            restored.focus.focused_block_id = block;
+
+            let version = app.workspace.catalog.live().unwrap().version;
+            let boot = version.epoch;
+            let close = CloseEvent {
+                target: UndoTarget::Panes {
+                    id: before.id,
+                    panes: vec![block],
+                    close: close_id(),
+                },
+                name: "Tasks".into(),
+                version,
+                expires: Some(Instant::now() + Duration::from_secs(60)),
+            };
+            app.update_event(Event::Close(boot, Ok(close)), cx);
+            let request = app.workspace.catalog.begin_undo(Instant::now()).unwrap();
+            app.workspace.undo = Some(PendingUndo::Request {
+                origin: app.workspace.layout().focused(),
+                input: PendingInput::Recording(vec![PendingEvent::Commit("ls".into())]),
+            });
+
+            let version = CatalogVersion {
+                epoch: boot,
+                revision: 2,
+            };
+            let reply = Event::UndoFinished(
+                request,
+                Ok(RestoreReceipt {
+                    version,
+                    windows: vec![restored.clone()],
+                }),
+            );
+            if reply_first {
+                app.update_event(reply, cx);
+                publish(app, cx, boot, 2, vec![restored], &names);
+            } else {
+                publish(app, cx, boot, 2, vec![restored], &names);
+                app.update_event(reply, cx);
+            }
+
+            let Some(PendingUndo::Attaching { pane, input, .. }) = &app.workspace.undo else {
+                panic!("Undo discarded the held input");
+            };
+            assert_eq!(app.workspace.panes[pane].process.unwrap().block, block);
+            assert!(!input.is_empty());
+        });
+    }
+}
