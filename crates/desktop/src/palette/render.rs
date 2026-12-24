@@ -36,3 +36,11 @@ struct MenuSize {
     height: Pixels,
     rows: PickerRows,
 }
+
+fn qr_size(w: &Window) -> Option<Pixels> {
+    let viewport = w.viewport_size();
+    let side = (viewport.height - px(245.))
+        .min(viewport.width - px(64.))
+        .min(px(260.));
+    (side >= px(120.)).then_some(side)
+}
