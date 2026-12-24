@@ -16,6 +16,22 @@ use kade_config::Prompt;
 use kade_protocol::api::client::prompt::{Choice, Pick};
 use std::sync::Arc;
 
+fn selector_status(message: &str, color: u32) -> gpui::Stateful<Div> {
+    caption(message.to_owned(), color)
+        .id("picker-status")
+        .role(Role::Status)
+        .aria_label(message.to_owned())
+}
+
+fn caption(text: String, color: u32) -> Div {
+    div()
+        .px_3()
+        .py_2()
+        .text_sm()
+        .text_color(rgb(color))
+        .child(text)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RowKind {
     Inline,
@@ -32,6 +48,34 @@ pub(super) struct PickerRows {
 }
 
 impl PickerRows {
+    pub(super) fn new(palette: &Palette, pick: Option<&Pick>) -> Self {
+        let kind = match &palette.page {
+            Page::Sessions(_) => RowKind::Session,
+            Page::Commands(_)
+            | Page::PaneActions(_)
+            | Page::SidebarActions { .. }
+            | Page::TabActions { .. } => RowKind::Action,
+            Page::Devices(_)
+            | Page::Activity
+            | Page::Hosts(HostAction::Forget, _)
+            | Page::PortForwards(None)
+            | Page::SessionForwards(_)
+            | Page::Services { .. } => RowKind::Stacked,
+            _ if pick.is_some_and(has_subtitle) => RowKind::Stacked,
+            _ => RowKind::Inline,
+        };
+        Self {
+            kind,
+            anchored: palette.anchor().is_some(),
+            extra_height: if pick.is_some() { 94. } else { 0. },
+        }
+    }
+
+    pub(super) fn page_size(self, w: &Window) -> usize {
+        let available = f32::from(w.viewport_size().height) - 137. - self.extra_height;
+        navigation::slots(available, self.height()).clamp(1, 9)
+    }
+
     pub(super) const fn height(self) -> f32 {
         match (self.anchored, self.kind) {
             (true, _) => 28.,
@@ -41,10 +85,52 @@ impl PickerRows {
     }
 }
 
+fn has_subtitle(pick: &Pick) -> bool {
+    pick.items.iter().any(|item| {
+        matches!(
+            item,
+            Choice::Item {
+                subtitle: Some(_),
+                ..
+            }
+        )
+    })
+}
+
 struct MenuSize {
     width: Pixels,
     height: Pixels,
     rows: PickerRows,
+}
+
+impl MenuSize {
+    fn new(palette: &Palette, w: &Window, pick: Option<&Pick>, count: usize) -> Self {
+        let rows = PickerRows::new(palette, pick);
+
+        let width = match (rows.anchored, rows.kind) {
+            (true, _) if matches!(palette.page, Page::SidebarOptions { .. }) => 200.,
+            (true, _) => 238.,
+            (false, _) if matches!(palette.page, Page::Entry(_)) => 330.,
+            (false, _)
+                if matches!(
+                    palette.page,
+                    Page::Hosts(HostAction::Open, _)
+                        | Page::Devices(_)
+                        | Page::Answer(Confirmation::Revoke(_))
+                ) =>
+            {
+                610.
+            }
+            (false, _) if palette.machine_form() => 386.,
+            (false, RowKind::Stacked) => 520.,
+            (false, _) => 478.,
+        };
+        Self {
+            width: (w.viewport_size().width - px(24.)).clamp(px(1.), px(width)),
+            height: px(rows.height()) * rows.page_size(w).min(count),
+            rows,
+        }
+    }
 }
 
 fn qr_size(w: &Window) -> Option<Pixels> {
