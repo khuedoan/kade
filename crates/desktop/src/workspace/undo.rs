@@ -2,6 +2,9 @@
 
 use crate::components::feedback::ErrorDisplay;
 use crate::hosts::HostViewId;
+#[cfg(test)]
+#[cfg(feature = "visual-tests")]
+mod replies;
 
 use super::MAX_LOCAL_TABS;
 use crate::window::Desktop;
