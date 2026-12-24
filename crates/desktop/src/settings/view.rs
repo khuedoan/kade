@@ -77,6 +77,7 @@ pub(crate) fn open_settings(cx: &mut Context<Desktop>) -> Result<()> {
     .detach();
     Ok(())
 }
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
     General,
@@ -398,3 +399,6 @@ fn matches(query: &str, labels: &[&str]) -> bool {
             .any(|label| label.to_lowercase().contains(word))
     })
 }
+
+#[cfg(all(test, feature = "visual-tests", debug_assertions))]
+mod tests;
