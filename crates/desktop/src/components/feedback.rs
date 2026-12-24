@@ -122,6 +122,11 @@ impl Feedback {
         cx.notify();
     }
 
+    #[cfg(all(test, feature = "visual-tests", debug_assertions))]
+    pub(crate) fn current_message(&self) -> Option<&str> {
+        self.active.as_ref().map(|notice| notice.message.as_ref())
+    }
+
     pub(crate) fn dismiss(&mut self) {
         self.active = None;
     }

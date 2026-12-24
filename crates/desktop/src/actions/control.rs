@@ -27,6 +27,15 @@ impl Control {
         self.owns_host_events
     }
 
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) fn follow_scene_host_events(&mut self, workspace: &WorkspaceView) {
+        assert!(
+            !workspace.view().native_io(),
+            "host event simulation requires a scene"
+        );
+        self.owns_host_events = true;
+    }
+
     pub(crate) fn report_interaction(
         &mut self,
         workspace: &WorkspaceView,
@@ -283,4 +292,18 @@ pub(crate) fn allowed_command(id: &str) -> Option<Command> {
     Invocation::parse(id)
         .filter(|action| action.allows(Origin::Client))
         .map(Command::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_commands_cannot_paste_or_cross_hosts() {
+        assert!(allowed_command("sidebar.toggle").is_some());
+
+        for name in ["terminal.paste", "history.back", "host.add", "block.close"] {
+            assert!(allowed_command(name).is_none());
+        }
+    }
 }

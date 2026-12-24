@@ -207,6 +207,13 @@ impl WorkspaceView {
         (confirmed, automatic)
     }
 
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) fn hold_tab_reply(&mut self) -> Arc<TabEdit> {
+        let edit = self.tab_edits.pending.front().expect("pending scene edit");
+        self.tab_edits.phase = Phase::Sending(*self.catalog.live_version().expect("live scene"));
+        Arc::clone(edit)
+    }
+
     pub(crate) fn edit_tab(&mut self, feedback: &mut Feedback, edit: TabEdit) {
         if self.tab_edits.pending.len() >= MAX_HOSTED_WINDOWS {
             feedback.defer_host_error(Rejection::Full.to_string());

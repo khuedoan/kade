@@ -5,6 +5,8 @@
 //! Send keyboard and pointer events through GPUI's `Window` as in the application.
 
 mod host;
+#[cfg(all(test, feature = "visual-tests"))]
+mod isolation;
 #[cfg(all(target_os = "macos", feature = "frame-trace"))]
 pub mod metal;
 mod paints;
@@ -28,6 +30,13 @@ use gpui::{App, Context, Entity, Window};
 use kade_client::PaneId;
 pub use kade_config::commands::Builtin;
 pub use kade_protocol::terminal::GridSize;
+
+#[cfg(all(test, feature = "visual-tests"))]
+pub(crate) const PALETTE_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-shift-p"
+} else {
+    "alt-p"
+};
 
 /// Install the desktop's bundled fonts and defaults without starting a file watcher.
 ///

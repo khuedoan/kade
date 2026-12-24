@@ -36,6 +36,8 @@ use crate::components::chrome;
 use crate::connection;
 use crate::connection::Host;
 use crate::hosts::{Feed, Machines};
+#[cfg(all(test, feature = "visual-tests"))]
+use crate::layout::Divider;
 use crate::layout::Layout;
 use crate::resume::{HostViews, TabMarks, ViewPreferences};
 #[cfg(feature = "scene")]
@@ -49,6 +51,8 @@ use gpui::{Context, Entity};
 use kade_client::PaneId;
 use kade_client::api::window_id;
 use kade_client::workspace::Workspace;
+#[cfg(all(test, feature = "visual-tests"))]
+use kade_protocol::api::window::SplitRatio;
 use kade_protocol::api::window::{MAX_HOSTED_WINDOWS, SplitAxis, WindowView};
 use kade_protocol::names::next_tab_name;
 use kade_protocol::terminal::Input;
@@ -190,6 +194,11 @@ impl WorkspaceView {
             .is_some_and(|tab| self.marks(tab.id).muted)
     }
 
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) const fn reported_focus(&self) -> Option<PaneId> {
+        self.reported_focus
+    }
+
     pub(crate) fn host_display_name(&self) -> String {
         self.host_name
             .clone()
@@ -302,6 +311,15 @@ impl WorkspaceView {
         self.focus_on_input = None;
         self.file_panes.select(anchor, pane);
         self.layout_mut().focus_visible_pane(anchor);
+    }
+
+    #[cfg(all(test, feature = "visual-tests"))]
+    pub(crate) fn resize_local_divider(
+        &mut self,
+        divider: Divider,
+        offset: i32,
+    ) -> Option<SplitRatio> {
+        self.layout_mut().resize_divider(divider, offset)
     }
 
     pub(crate) fn report_terminal_focus(&mut self, next: Option<PaneId>) {
@@ -463,6 +481,7 @@ impl IndexMut<usize> for Tabs {
         &mut self.tabs[index]
     }
 }
+
 impl TabMark {
     pub(crate) const fn choices(tab: TabMarks) -> [Self; 2] {
         [

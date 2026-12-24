@@ -53,6 +53,14 @@ pub(crate) struct Services {
 }
 
 impl Services {
+    #[cfg(all(test, feature = "visual-tests", debug_assertions))]
+    pub(crate) fn without_catalog() -> Self {
+        Self {
+            delay_catalog: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) const fn connects_immediately(&self) -> bool {
         !self.delay_catalog
     }
