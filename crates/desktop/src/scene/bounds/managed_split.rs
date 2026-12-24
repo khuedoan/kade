@@ -313,3 +313,294 @@ fn rejecting_an_earlier_resize_keeps_the_last_divider_target(cx: &mut TestAppCon
         );
     });
 }
+
+#[gpui::test(iterations = 3)]
+fn adding_a_sibling_cannot_revert_a_pending_divider(cx: &mut TestAppContext) {
+    let host = tempfile::tempdir().expect("isolated host");
+    let mut desk = host::with_hosts(
+        cx,
+        [Host::directory(host.path()).expect("workspace directory")],
+        false,
+    );
+    let policy = "anchor_only";
+    let mut old = managed_pair(&mut desk, policy);
+    desk.refresh(REFRESH);
+    let original = desk.state().panes[0].tile;
+    desk.act(Builtin::Resize(SplitStep::Grow));
+    let target = desk.state().panes[0].tile;
+    assert_ne!(target, original, "resize had no effect");
+    let (request, mut updated) = desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        (
+            app.workspace
+                .catalog()
+                .write_in_flight(TAB)
+                .expect("an active request")
+                .clone(),
+            app.workspace.shared_layout(0),
+        )
+    });
+
+    for tab in [&mut old, &mut updated] {
+        tab.blocks.push("additional".into());
+        let tree = &mut tab.tree;
+        assert!(
+            tree.insert_split(1, 2, SplitAxis::Vertical.into(), SplitPolicy::AnchorOnly),
+            "second column"
+        );
+    }
+
+    let receipt = CatalogVersion {
+        epoch: RUN,
+        revision: 3,
+    };
+    for event in [
+        Event::Catalog(snapshot(old, 2, policy)),
+        Event::Catalog(snapshot(updated, 3, policy)),
+        Event::Structure(Reply::Edited(request, Ok(receipt))),
+    ] {
+        apply(&mut desk, event);
+        assert_eq!(
+            desk.state().panes[0].tile,
+            target,
+            "host reset the committed divider"
+        );
+    }
+    assert_eq!(desk.state().panes.len(), 3, "lost peer split");
+}
+
+#[gpui::test]
+fn a_blocked_input_fence_rejects_edits_before_geometry_or_focus_changes(cx: &mut TestAppContext) {
+    use kade_client::terminal::InputError;
+    use std::sync::Arc;
+
+    let host = tempfile::tempdir().expect("isolated host");
+    let mut desk = host::with_hosts(
+        cx,
+        [Host::directory(host.path()).expect("workspace directory")],
+        false,
+    );
+    managed_pair(&mut desk, "auto_balance");
+    desk.refresh(REFRESH);
+    let before = desk.state();
+    let order = desk.cx.update(|_, cx| {
+        Arc::clone(
+            desk.driver
+                .desktop
+                .read(cx)
+                .workspace
+                .catalog()
+                .input_order()
+                .unwrap(),
+        )
+    });
+    let _input = order
+        .input(&Arc::new(()), |_| Err(InputError::Full))
+        .expect("start input before the resize");
+
+    for command in [
+        Builtin::Resize(SplitStep::Grow),
+        Builtin::Split(SplitDirection::Down),
+        Builtin::NewTab,
+    ] {
+        desk.act(command);
+        let after = desk.state();
+        assert_eq!(
+            after.panes.len(),
+            before.panes.len(),
+            "created a rejected pane"
+        );
+        assert_eq!(
+            after.panes[0].tile, before.panes[0].tile,
+            "saved a rejected edit"
+        );
+        assert_eq!(after.focus, before.focus, "moved focus on rejection");
+    }
+    desk.cx.update(|_, cx| {
+        assert!(
+            !desk
+                .driver
+                .desktop
+                .read(cx)
+                .workspace
+                .catalog()
+                .pending_write(TAB),
+            "queued a rejected resize"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_full_queue_leaves_geometry_and_focus_unchanged(cx: &mut TestAppContext) {
+    use crate::layout;
+    use gpui::{Modifiers, point, px};
+    use kade_protocol::api::window::{LayoutEdit, MAX_PANES_PER_WINDOW, SplitResize};
+
+    let host = tempfile::tempdir().expect("isolated host");
+    let mut desk = host::with_hosts(
+        cx,
+        [Host::directory(host.path()).expect("workspace directory")],
+        false,
+    );
+    managed_pair(&mut desk, "auto_balance");
+    desk.refresh(REFRESH);
+    desk.act(Builtin::Resize(SplitStep::Grow));
+    desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, _| {
+            for _ in 0..MAX_PANES_PER_WINDOW {
+                assert!(
+                    app.edit_layout(TAB, LayoutEdit::Split(SplitResize::Balance)),
+                    "queue filled early"
+                );
+            }
+        });
+    });
+    let before = desk.state();
+
+    for command in [
+        Builtin::Resize(SplitStep::Grow),
+        Builtin::BalanceSplits,
+        Builtin::Split(SplitDirection::Down),
+    ] {
+        desk.act(command);
+        let now = desk.state();
+        assert_eq!(now.panes.len(), before.panes.len(), "saved an unsent split");
+        assert_eq!(now.focus, before.focus, "focused an unsent pane");
+        for (pane, earlier) in now.panes.iter().zip(&before.panes) {
+            assert_eq!(pane.id, earlier.id, "reordered a pane");
+            assert_eq!(pane.tile, earlier.tile, "saved an unsent position");
+        }
+    }
+
+    let center = before.sidebar_width + before.panes[0].tile.right;
+    let grip = point(px(layout::logical_pixels(center)), px(220.));
+    let end = point(grip.x + px(60.), grip.y);
+    desk.grab(grip);
+    desk.drag_to(end, Modifiers::none());
+    assert_eq!(
+        desk.state().panes[0].tile,
+        before.panes[0].tile,
+        "previewed an unsendable resize"
+    );
+    desk.release(end, Modifiers::none());
+
+    desk.act(Builtin::FloatOrDockPane);
+    let now = desk.state();
+    assert!(!now.panes.iter().any(|pane| pane.floating));
+    assert_eq!(
+        now.panes[0].tile, before.panes[0].tile,
+        "saved an unsent float"
+    );
+}
+
+#[gpui::test(iterations = 3)]
+fn a_managed_launch_uses_the_first_visible_grid(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    #[derive(Clone, Copy, Debug)]
+    enum View {
+        Tiled,
+        Focused,
+        PaneList,
+        Compact,
+    }
+
+    for action in [
+        Builtin::Split(SplitDirection::Right),
+        Builtin::NewTab,
+        Builtin::NewFloatingTerminal,
+    ] {
+        for view in [View::Tiled, View::Focused, View::PaneList, View::Compact] {
+            let directory = tempfile::tempdir().expect("isolated host");
+            let remote = Host::directory(directory.path()).expect("workspace directory");
+            let mut desk = host::with_hosts(cx, [remote], false);
+            managed_pair(&mut desk, "auto_balance");
+            match view {
+                View::Tiled => {}
+                View::Focused => desk.act(Builtin::ToggleFocusMode),
+                View::PaneList => {
+                    desk.act(Builtin::ToggleFocusMode);
+                    desk.act(Builtin::ToggleSidebar);
+                }
+                View::Compact => {
+                    desk.cx.simulate_resize(size(px(650.), px(720.)));
+                    desk.refresh(REFRESH);
+                }
+            }
+
+            let before = desk.state().focus;
+            desk.act(action);
+            let state = desk.state();
+            if matches!(action, Builtin::NewFloatingTerminal) && !matches!(view, View::Tiled) {
+                assert_eq!(state.focus, before, "floats are disabled in {view:?}");
+                continue;
+            }
+
+            assert_ne!(state.focus, before, "{action:?} in {view:?}");
+            let id = state.focus.expect("selected pane");
+            let sent = desk.cx.update(|_, cx| desk.driver.take_launch_size(id, cx));
+            let visible = state
+                .panes
+                .iter()
+                .find(|p| p.id == id)
+                .expect("visible pane");
+            assert_eq!(sent, Some(visible.grid), "{action:?} in {view:?}");
+        }
+    }
+}
+
+#[gpui::test(iterations = 3)]
+fn a_swap_follows_the_latest_published_order(cx: &mut TestAppContext) {
+    use kade_protocol::api::window::PanePlacement;
+
+    for order in [First::Receipt, First::Catalog] {
+        let directory = tempfile::tempdir().expect("isolated host");
+        let remote = Host::directory(directory.path()).expect("workspace directory");
+        let mut desk = host::with_hosts(cx, [remote], false);
+        let mut swapped = managed_pair(&mut desk, "auto_balance");
+        desk.refresh(REFRESH);
+        let before = desk.state();
+        let pane = before.panes[0].id;
+        let target = before.panes[1].id;
+        let request = desk.cx.update(|_, cx| {
+            desk.driver.desktop.update(cx, |app, cx| {
+                app.place_pane(pane, target, PanePlacement::Swap, cx);
+                app.workspace
+                    .catalog()
+                    .write_in_flight(TAB)
+                    .expect("an active request")
+                    .clone()
+            })
+        });
+        swapped.tree.swap_panes(0, 1);
+
+        let revision = CatalogVersion {
+            epoch: RUN,
+            revision: 2,
+        };
+        let receipt = Event::Structure(Reply::Edited(request, Ok(revision)));
+        let mut update = snapshot(swapped, 3, "auto_balance");
+        let window = &mut update.windows[0];
+        window.focus.focused_block_id = window.layout.blocks[0];
+        let catalog = Event::Catalog(update);
+        let events = match order {
+            First::Receipt => [receipt, catalog],
+            First::Catalog => [catalog, receipt],
+        };
+        for event in events {
+            apply(&mut desk, event);
+        }
+
+        let after = desk.state();
+        let moved = after
+            .panes
+            .iter()
+            .find(|p| p.id == pane)
+            .expect("source pane");
+        assert_eq!(
+            moved.tile, before.panes[1].tile,
+            "missed the confirmed swap"
+        );
+        assert_eq!(after.focus, Some(pane), "lost the dragged pane");
+    }
+}
