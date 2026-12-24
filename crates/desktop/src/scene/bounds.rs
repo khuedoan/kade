@@ -2,6 +2,7 @@
 
 mod compact;
 mod pointer;
+mod sidebar;
 
 use super::{self as scene, Builtin, Driver, HostEvent, State, TerminalEvent};
 use crate::session::Event;
