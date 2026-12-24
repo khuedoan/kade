@@ -14,6 +14,7 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 mod menus;
 mod pointer;
+mod rename;
 mod shortcuts;
 mod sidebar;
 
