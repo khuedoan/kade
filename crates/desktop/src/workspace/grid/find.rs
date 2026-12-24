@@ -281,3 +281,105 @@ fn bar(
                 })),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Controls, FIND_INSET, Header, MAX_WIDTH, MIN_INLINE, WINDOW_CONTROLS_HEIGHT,
+        floating_bounds,
+    };
+
+    #[test]
+    fn compact_counts_keep_the_full_accessible_label() {
+        use super::{FindStatus, Notice};
+
+        for (count, expected) in [(0, "No matches"), (1, "1 match"), (237, "237 matches")] {
+            let label = Notice::for_status(&FindStatus::Matches(count)).expect("a match count");
+            assert_eq!(label.full, expected);
+            assert_eq!(label.compact, count.to_string());
+        }
+
+        assert!(Notice::for_status(&FindStatus::Idle).is_none());
+    }
+
+    #[test]
+    fn the_query_has_room_at_the_first_inline_pixel() {
+        let threshold = 420.;
+        assert_eq!(Header::Visible.inline_width(threshold - 1.), None);
+        assert_eq!(Header::Visible.inline_width(threshold), Some(MIN_INLINE));
+        assert_eq!(
+            Header::Visible.inline_width(threshold + 1.),
+            Some(MIN_INLINE + 0.5)
+        );
+        assert_eq!(Header::Visible.inline_width(900.), Some(MAX_WIDTH));
+
+        for header in [Header::Hidden, Header::OnHover] {
+            assert_eq!(header.inline_width(900.), None);
+        }
+    }
+
+    #[test]
+    fn floating_find_can_cross_the_pane_edge_but_stays_in_the_window() {
+        for grid in [228., 340., 728.] {
+            for right in [64., grid / 2., grid, grid + 64.] {
+                let bounds = floating_bounds(64., right, grid);
+                assert!(bounds.left >= FIND_INSET);
+                assert!(bounds.left + bounds.width <= grid - FIND_INSET);
+                assert_eq!(bounds.width, (grid - FIND_INSET - FIND_INSET).min(250.));
+            }
+        }
+    }
+
+    #[test]
+    fn find_stays_below_both_rows_even_before_the_header_appears() {
+        use crate::components::chrome::{PANE_HEADER_HEIGHT, metrics};
+
+        let row = metrics::BORDER + PANE_HEADER_HEIGHT;
+        let stacked = row + PANE_HEADER_HEIGHT;
+
+        for header in [Header::Visible, Header::OnHover] {
+            assert_eq!(
+                header.find_offset(row, Controls::Window),
+                WINDOW_CONTROLS_HEIGHT
+            );
+            assert_eq!(
+                header.find_offset(stacked, Controls::Window),
+                stacked + FIND_INSET
+            );
+            assert_eq!(
+                header.find_offset(stacked, Controls::FocusMode),
+                stacked + FIND_INSET
+            );
+        }
+
+        assert_eq!(Header::Hidden.find_offset(row, Controls::None), FIND_INSET);
+        assert_eq!(
+            Header::Hidden.find_offset(row, Controls::Window),
+            WINDOW_CONTROLS_HEIGHT
+        );
+        assert_eq!(
+            Header::Hidden.find_offset(row, Controls::FocusMode),
+            WINDOW_CONTROLS_HEIGHT + FIND_INSET
+        );
+    }
+
+    #[test]
+    fn find_moves_above_a_short_bottom_pane_instead_of_covering_its_menu() {
+        use crate::components::chrome::metrics;
+
+        for header in [Header::Visible, Header::OnHover] {
+            for height in 168_u16..800 {
+                let bottom = f32::from(height);
+                let top = bottom - 50.;
+                let y = header.find_y(top, WINDOW_CONTROLS_HEIGHT, bottom);
+                assert_eq!(y + metrics::BUTTON + FIND_INSET, top);
+                assert_eq!(
+                    header.find_y(top - 60., WINDOW_CONTROLS_HEIGHT, bottom),
+                    top - 60. + WINDOW_CONTROLS_HEIGHT
+                );
+            }
+        }
+
+        assert_eq!(Header::Hidden.find_y(486., FIND_INSET, 536.), 494.);
+    }
+}

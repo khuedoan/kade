@@ -57,6 +57,11 @@ fn requested_placement(
 }
 
 impl DropTarget {
+    #[cfg(all(test, feature = "visual-tests", debug_assertions))]
+    pub(crate) const fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
     pub(crate) const fn label(&self) -> &'static str {
         match self.placement {
             PanePlacement::Swap => "Swap panes",
@@ -158,5 +163,100 @@ impl Desktop {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::size;
+    use kade_protocol::api::window::SplitPolicy::AutoBalance;
+
+    #[test]
+    fn drop_corners_follow_the_destination_layer_after_placement() {
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        let source = layout.add(&mut pane_ids);
+        layout.add(&mut pane_ids);
+        let target = layout.add(&mut pane_ids);
+        let workspace = PaneBounds::new(1100, 700);
+        layout.toggle_floating(workspace.width(), workspace.height());
+
+        let joins = |layout: &Layout, id, compact| {
+            let tile = layout
+                .tile(id, workspace.width(), workspace.height())
+                .unwrap();
+            target_style(layout, tile, workspace, compact).1
+        };
+
+        assert!(!layout.can_swap(source, target));
+        assert_eq!(joins(&layout, source, false), Edges::default());
+        assert_eq!(joins(&layout, source, true), Edges::all(true));
+        assert_eq!(joins(&layout, target, true), Edges::default());
+
+        let right = Edges {
+            right: true,
+            ..Edges::default()
+        };
+        let left = Edges {
+            left: true,
+            ..Edges::default()
+        };
+        let bottom = Edges {
+            bottom: true,
+            ..Edges::default()
+        };
+        let top = Edges {
+            top: true,
+            ..Edges::default()
+        };
+
+        for (placement, moved, sibling) in [
+            (PanePlacement::Left, right, left),
+            (PanePlacement::Right, left, right),
+            (PanePlacement::Above, bottom, top),
+            (PanePlacement::Below, top, bottom),
+        ] {
+            let mut preview = layout.clone();
+            assert_eq!(
+                preview.place(source, target, placement, AutoBalance),
+                Some(placement)
+            );
+            assert!(preview.can_swap(source, target));
+            assert_eq!(joins(&preview, source, false), moved);
+            assert_eq!(joins(&preview, target, false), sibling);
+
+            assert_eq!(
+                preview.place(source, target, PanePlacement::Swap, AutoBalance),
+                Some(PanePlacement::Swap)
+            );
+            assert_eq!(joins(&preview, source, true), sibling);
+        }
+    }
+
+    #[test]
+    fn drop_edges_follow_the_target_in_both_orientations() {
+        for (width, height) in [(700., 180.), (190., 690.)] {
+            let bounds = Bounds::new(point(px(245.), px(120.)), size(px(width), px(height)));
+            let at = |x: f32, y: f32| bounds.origin + point(px(width * x), px(height * y));
+
+            for (x, y, side) in [
+                (0.05, 0.3, PanePlacement::Left),
+                (0.95, 0.7, PanePlacement::Right),
+                (0.65, 0.1, PanePlacement::Above),
+                (0.45, 0.9, PanePlacement::Below),
+                (0.43, 0.59, PanePlacement::Swap),
+            ] {
+                assert_eq!(
+                    requested_placement(bounds, at(x, y), DropZones::EdgesAndCenter),
+                    side
+                );
+            }
+
+            assert_eq!(
+                requested_placement(bounds, at(0.5, 0.55), DropZones::Edges),
+                PanePlacement::Below
+            );
+        }
     }
 }
