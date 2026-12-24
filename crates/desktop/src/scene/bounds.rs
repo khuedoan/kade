@@ -2,6 +2,7 @@
 
 mod close;
 mod compact;
+mod host;
 mod pointer;
 mod sidebar;
 
