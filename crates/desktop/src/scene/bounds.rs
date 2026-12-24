@@ -6,6 +6,7 @@ mod groups;
 mod host;
 mod keyboard;
 mod pointer;
+mod shortcuts;
 mod sidebar;
 
 use super::{self as scene, Builtin, Driver, HostEvent, State, TerminalEvent};
