@@ -198,3 +198,51 @@ impl InputState {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PendingEvent, PendingInput};
+    use gpui::Keystroke;
+    use kade_protocol::terminal::KeyAction;
+
+    #[test]
+    fn lean_paste_traces() {
+        for line in include_str!("../../../tests/fixtures/paste.tsv").lines() {
+            let [paste, count, expected]: [&str; 3] =
+                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let mut input = PendingInput::default();
+            let mut errors = 0;
+
+            for index in 0..count.parse::<usize>().unwrap() {
+                let pushed = input.push(|| {
+                    if index == 0 {
+                        PendingEvent::Key {
+                            key: Keystroke::parse("enter").unwrap(),
+                            action: KeyAction::Press,
+                        }
+                    } else {
+                        PendingEvent::Commit(index.to_string())
+                    }
+                });
+                errors += usize::from(pushed.is_err());
+            }
+
+            assert_eq!(errors, usize::from(expected == "[overflow]"));
+
+            let path = paste.parse::<bool>().unwrap().then(|| "path".to_owned());
+            let Some(events) = input.events(path) else {
+                assert_eq!(expected, "[overflow]");
+                continue;
+            };
+
+            let words = events
+                .map(|event| match event {
+                    PendingEvent::Paste(text) | PendingEvent::Commit(text) => text,
+                    PendingEvent::Key { key, .. } => key.key,
+                    PendingEvent::Clipboard(_) => panic!("unexpected clipboard action"),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(format!("[{}]", words.join(",")), expected);
+        }
+    }
+}

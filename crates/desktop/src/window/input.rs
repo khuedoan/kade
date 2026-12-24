@@ -788,3 +788,102 @@ impl Overlay {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Modifiers;
+
+    #[test]
+    fn lean_key_releases() {
+        let expected = |label: &str| match label {
+            "pending" => Release::Pending,
+            "ignore" => Release::Ignore,
+            id => Release::Pane(crate::test_pane(id.parse().unwrap())),
+        };
+
+        let key = Keystroke::parse("a").unwrap();
+
+        for line in include_str!("../../tests/fixtures/releases.tsv").lines() {
+            let [owner, closed, suppressed, captured, first, again, other]: [&str; 7] =
+                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+
+            let mut keys = HeldKeys::default();
+            keys.owners.insert("b".into(), crate::test_pane(11));
+            if owner != "0" {
+                keys.owners
+                    .insert(key.key.clone(), crate::test_pane(owner.parse().unwrap()));
+            }
+
+            if suppressed.parse().unwrap() {
+                keys.suppress(&key);
+            }
+
+            if closed != "0" {
+                keys.forget_pane(crate::test_pane(closed.parse().unwrap()));
+            }
+
+            assert_eq!(
+                keys.release("a", captured.parse().unwrap()),
+                expected(first),
+                "{line}"
+            );
+            assert_eq!(keys.release("a", false), expected(again), "{line}");
+            assert_eq!(keys.release("b", false), expected(other), "{line}");
+            assert!(!keys.has_owner());
+        }
+    }
+
+    #[test]
+    fn extra_modifiers_do_not_take_clipboard_or_search_keys_from_the_pty() {
+        for key in ["ctrl-shift-c", "ctrl-shift-v", "ctrl-shift-f"] {
+            let mut chord = Keystroke::parse(key).unwrap();
+            assert!(shortcuts::default_command(&chord).is_some());
+
+            chord.modifiers.alt = true;
+            assert!(shortcuts::default_command(&chord).is_none());
+
+            chord.modifiers.alt = false;
+            chord.modifiers.function = true;
+            assert!(shortcuts::default_command(&chord).is_none());
+        }
+    }
+
+    #[test]
+    fn font_keys_keep_other_modifiers_available_to_the_terminal() {
+        let mut key = Keystroke::parse(if cfg!(target_os = "macos") {
+            "cmd-="
+        } else {
+            "ctrl-="
+        })
+        .unwrap();
+
+        for (symbol, expected) in [
+            ("=", Builtin::IncreaseFontSize),
+            ("+", Builtin::IncreaseFontSize),
+            ("-", Builtin::DecreaseFontSize),
+            ("0", Builtin::ResetFontSize),
+        ] {
+            key.key = symbol.into();
+            assert!(
+                matches!(shortcuts::default_command(&key), Some(Command::Action(action)) if action == expected)
+            );
+        }
+
+        key.key = "a".into();
+        key.modifiers.shift = !cfg!(target_os = "macos");
+        assert!(matches!(
+            shortcuts::default_command(&key),
+            Some(Command::Action(Builtin::SelectAllScrollback))
+        ));
+
+        key.modifiers.shift = !key.modifiers.shift;
+        assert!(shortcuts::default_command(&key).is_none());
+
+        key.modifiers.alt = true;
+        assert!(shortcuts::default_command(&key).is_none());
+
+        key.modifiers = Modifiers::none();
+        assert!(shortcuts::default_command(&key).is_none());
+    }
+}

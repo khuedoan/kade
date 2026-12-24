@@ -229,3 +229,44 @@ impl WorkspaceView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Recovery, Status, recover};
+    use gpui::Keystroke;
+    use kade_protocol::terminal::KeyAction;
+
+    #[test]
+    fn lean_keyboard_traces() {
+        for line in include_str!("../../tests/fixtures/keyboard.tsv").lines() {
+            let fields: [&str; 4] = line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let [status, action, chord, result] = fields;
+
+            let status = match status {
+                "live" => Status::Live,
+                "busy" => Status::Backpressure,
+                "connecting" => Status::Connecting,
+                "disconnected" => Status::Disconnected,
+                "closed" => Status::Closed("closed".into()),
+                _ => panic!("{line}"),
+            };
+
+            let action = match action {
+                "press" => KeyAction::Press,
+                "repeat" => KeyAction::Repeat,
+                "release" => KeyAction::Release,
+                _ => panic!("{line}"),
+            };
+
+            let expected = match result {
+                "wait" => Recovery::Wait,
+                "resume" => Recovery::Resume,
+                "interrupt" => Recovery::Interrupt,
+                _ => panic!("{line}"),
+            };
+
+            let key = Keystroke::parse(chord).unwrap();
+            assert_eq!(recover(&status, &key, action), expected, "{line}");
+        }
+    }
+}
