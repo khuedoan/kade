@@ -564,3 +564,232 @@ fn a_private_notice_stays_on_its_machine_when_a_reorder_fails(cx: &mut TestAppCo
             .any(|label| label.contains("Stale reply"))
     );
 }
+
+#[gpui::test]
+fn open_from_another_machines_menu_selects_the_requested_shell(cx: &mut TestAppContext) {
+    for tab in [0, 1] {
+        let (mut desk, other) = pair(cx);
+        let expected = snapshot(&mut desk).windows[tab].id;
+        let row = rows(&mut desk)[1][tab];
+        menu(&mut desk, row);
+        assert_eq!(visible(&mut desk).desktop, desk.driver.desktop);
+        choose(&mut desk, "Open tab");
+        assert_eq!(visible(&mut desk).desktop, other.desktop);
+        let first = mem::replace(&mut desk.driver, other.clone());
+        let state = desk.state();
+        assert_eq!(state.tab, expected);
+        desk.reply(state.focus.expect("opened shell"), HostEvent::Ready);
+        desk.cx.simulate_keystrokes("y");
+        assert_eq!(shell_bytes(&mut desk, &other), b"y");
+        assert_eq!(shell_bytes(&mut desk, &first), b"");
+    }
+}
+
+#[gpui::test]
+fn rename_from_the_picker_changes_only_the_other_machines_listed_tab(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    desk.act(Builtin::SwitchTab);
+    let row = desk.bounds("picker-tab-5").center();
+    menu(&mut desk, row);
+    choose(&mut desk, "Rename tab");
+    assert_eq!(visible(&mut desk).desktop, other.desktop);
+    desk.cx.simulate_keystrokes("ctrl-a z enter");
+    desk.refresh(REFRESH);
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    desk.driver = other;
+    assert_eq!(orders(&mut desk), ("AzCD".into(), "ABCD".into()));
+    assert_eq!(desk.state().tabs, 1);
+    desk.catalog(|_, next| next.windows[1].layout.name = "z".into());
+    assert_eq!(orders(&mut desk), ("AzCD".into(), "AzCD".into()));
+}
+
+#[gpui::test]
+fn move_to_session_uses_the_other_machines_tab_and_sessions(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    let expected = snapshot(&mut desk).windows[2].id;
+    let row = rows(&mut desk)[1][2];
+    menu(&mut desk, row);
+    choose(&mut desk, "Move to session…");
+    assert_eq!(visible(&mut desk).desktop, other.desktop);
+    desk.cx.update(|_, cx| {
+        let menu = other
+            .desktop
+            .read(cx)
+            .overlay
+            .palette
+            .as_ref()
+            .expect("sessions");
+        assert!(
+            matches!(&menu.page, Page::TabSession(SessionTabs::Marked(tabs)) if tabs == &[expected])
+        );
+    });
+    choose(&mut desk, "Development");
+    desk.cx.update(|_, cx| {
+        for machine in [&desk.driver, &other] {
+            let view = machine.desktop.read(cx).workspace.view();
+            assert_eq!(
+                matches!(view, View::Scene(services) if services.edit.is_some()),
+                machine.desktop == other.desktop
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn close_reviews_the_exact_remote_tab_and_rejects_a_changed_selection(cx: &mut TestAppContext) {
+    review_remote_close(cx, true, |desk, row| {
+        menu(desk, row);
+        choose(desk, "Close tab");
+    });
+}
+
+#[gpui::test]
+fn row_close_button_reviews_the_unopened_tab(cx: &mut TestAppContext) {
+    for icons in [true, false] {
+        review_remote_close(cx, icons, |desk, row| {
+            let button = point(desk.bounds("tab-close").center().x, row.y);
+            desk.grab(button);
+            assert_eq!(visible(desk).desktop, desk.driver.desktop);
+            assert!(desk.cx.debug_bounds("close-review").is_none());
+            desk.release(button, Modifiers::none());
+        });
+    }
+}
+
+#[gpui::test]
+fn row_close_middle_click_reviews_the_unopened_sidebar_tab(cx: &mut TestAppContext) {
+    review_remote_close(cx, true, middle_click);
+}
+
+#[gpui::test]
+fn row_close_middle_click_reviews_the_unopened_picker_tab(cx: &mut TestAppContext) {
+    review_remote_close(cx, false, |desk, _| {
+        desk.act(Builtin::SwitchTab);
+        let target = desk.bounds("picker-tab-5").center();
+        middle_click(desk, target);
+    });
+}
+
+fn middle_click(desk: &mut Workspace, row: Point<Pixels>) {
+    desk.cx
+        .simulate_mouse_down(row, MouseButton::Middle, Modifiers::none());
+    desk.refresh(REFRESH);
+    assert_eq!(
+        visible(desk).desktop,
+        desk.driver.desktop,
+        "a press must keep the current machine"
+    );
+    assert!(
+        desk.cx.debug_bounds("close-review").is_none(),
+        "wait for release before review"
+    );
+    desk.cx
+        .simulate_mouse_up(row, MouseButton::Middle, Modifiers::none());
+    desk.refresh(REFRESH);
+}
+
+fn review_remote_close(
+    cx: &mut TestAppContext,
+    icons: bool,
+    close: impl Fn(&mut Workspace, Point<Pixels>),
+) {
+    for changed in [false, true] {
+        let (mut desk, other) = pair_with_icons(cx, icons);
+        desk.cx.update(|_, cx| {
+            other.desktop.update(cx, |app, _| {
+                app.settings.config.workspace.close_confirmation =
+                    kade_config::CloseConfirmation::Always;
+            });
+        });
+        let row = rows(&mut desk)[1][1];
+        close(&mut desk, row);
+        assert_eq!(
+            visible(&mut desk).desktop,
+            desk.driver.desktop,
+            "review should not switch machines"
+        );
+        desk.bounds("close-review");
+        let first = mem::replace(&mut desk.driver, other);
+        assert_eq!(desk.state().tabs, 1, "the requested tab must stay unopened");
+        if changed {
+            desk.catalog(|_, next| drop(next.windows.remove(1)));
+        }
+
+        let other = mem::replace(&mut desk.driver, first);
+        let rx = watch_commands(&mut desk, &other);
+        let confirm = desk.bounds("close-review-confirm").center();
+        desk.cx.simulate_click(confirm, Modifiers::none());
+        desk.refresh(REFRESH);
+        assert!(
+            desk.cx.debug_bounds("close-review").is_none(),
+            "confirmation should dismiss the review"
+        );
+        assert_eq!(
+            rx.try_recv().ok(),
+            (!changed).then(|| other.desktop.entity_id()),
+            "only an unchanged tab on the second machine can close"
+        );
+        assert_eq!(
+            rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "no second machine can receive a close"
+        );
+        desk.cx.update(|_, cx| {
+            let message = desk.driver.desktop.read(cx).feedback.current_message();
+            if changed {
+                assert!(
+                    message.is_some_and(|text| text.contains("selection changed")),
+                    "a missing tab must stop the close"
+                );
+            } else {
+                assert_eq!(message, None, "the reviewed close should succeed");
+            }
+        });
+        type_on_first(&mut desk, &other);
+        assert_eq!(
+            orders(&mut desk).0,
+            "ABCD",
+            "the first machine must keep its tabs"
+        );
+    }
+}
+
+fn watch_commands(desk: &mut Workspace, other: &Driver) -> mpsc::Receiver<gpui::EntityId> {
+    let (tx, rx) = mpsc::channel();
+    desk.cx.update(|_, cx| {
+        for machine in [other, &desk.driver] {
+            let tx = tx.clone();
+            let id = machine.desktop.entity_id();
+            let view = &machine.desktop.read(cx).workspace;
+            view.catalog()
+                .input_order()
+                .expect("connected machine")
+                .input(&Arc::new(()), move |_| {
+                    tx.send(id).expect("close request");
+                    Ok(())
+                })
+                .expect("input before the close");
+        }
+    });
+    rx
+}
+
+#[gpui::test]
+fn canceling_a_remote_close_keeps_the_typing_shell(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.update(|_, cx| {
+        other.desktop.update(cx, |app, _| {
+            app.settings.config.workspace.close_confirmation =
+                kade_config::CloseConfirmation::Always;
+        });
+    });
+    let row = rows(&mut desk)[1][1];
+    let rx = watch_commands(&mut desk, &other);
+    middle_click(&mut desk, row);
+    desk.bounds("close-review");
+    desk.cx.simulate_keystrokes("escape");
+    desk.refresh(REFRESH);
+    assert!(desk.cx.debug_bounds("close-review").is_none());
+    assert_eq!(rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    type_on_first(&mut desk, &other);
+}
