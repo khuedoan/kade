@@ -7,6 +7,8 @@ use crate::components::chrome::Pressable as _;
 use crate::components::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
 #[cfg(feature = "frame-trace")]
 use crate::frame_recorder;
+#[cfg(target_os = "macos")]
+use crate::platform::macos::{CloseWindow, FullScreen, Minimize, SHORTCUT_CONTEXT, Zoom, handoff};
 use crate::settings::Settings;
 use crate::sidebar::{FocusMode, Sidebar};
 use crate::{components, layout};
@@ -293,8 +295,19 @@ impl Desktop {
     fn window_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let ui = self.settings.ui();
         self.workspace.remember_focus(&self.machines, w, cx);
+        #[cfg(target_os = "macos")]
+        handoff::advertise(self, w, cx);
+        if self
+            .input
+            .keyboard
+            .composition
+            .as_ref()
+            .is_some_and(|state| !w.is_window_active() || !self.accepts_composition(state.pane))
+        {
+            self.input.keyboard.composition = None;
+        }
 
-        div()
+        let root = pointer::mouse_releases(div(), cx)
             .relative()
             .size_full()
             .flex()
@@ -302,7 +315,85 @@ impl Desktop {
             .bg(rgb(ui.canvas))
             .text_color(rgb(ui.text))
             .track_focus(&self.focus)
-            .on_key_up(cx.listener(Self::key_up))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up));
+
+        #[cfg(target_os = "macos")]
+        let root = root
+            .when(self.handles_shortcuts(), |root| {
+                root.key_context(SHORTCUT_CONTEXT)
+            })
+            .on_action(cx.listener(Self::menu_command))
+            .on_action(|_: &Minimize, w, _| w.minimize_window())
+            .on_action(|_: &Zoom, w, _| w.zoom_window())
+            .on_action(|_: &FullScreen, w, _| w.toggle_fullscreen())
+            .on_action(|_: &CloseWindow, w, _| w.remove_window());
+
+        if self.overlay.palette.is_some() || self.previews.file_dialog_open(&self.input) {
+            self.overlay.tab_overview = None;
+        }
+
+        let window_width = Self::window_width(w);
+        let compact = self.sidebar.compact_layout(window_width);
+        if !self.sidebar.can_dock_sidebar(window_width) {
+            self.cancel_sidebar_resize();
+        }
+        let sidebar_width = self.docked_sidebar_width(window_width, cx);
+
+        #[cfg(target_os = "macos")]
+        let native_controls = {
+            let auto_hide = !w.is_fullscreen()
+                && self.overlay.tab_overview.is_none()
+                && !compact
+                && match self.sidebar.focus_mode() {
+                    Some(FocusMode::Terminal) => true,
+                    Some(FocusMode::Sidebar) => {
+                        self.settings.sidebar_on_right() || !self.workspace.active_tab_in_scope()
+                    }
+                    None => {
+                        (sidebar_width == 0 || self.settings.sidebar_on_right())
+                            && !self.sidebar.show_pane_headers(&self.settings)
+                    }
+                };
+
+            titlebar::native_controls(w, cx, auto_hide, ui)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let native_controls = None::<Div>;
+
+        if self.overlay.tab_overview.is_some() {
+            let overview = self
+                .render_tab_overview(w, cx)
+                .children(self.feedback.render(ui, window_width, None, cx));
+            let review = self.render_close_review(w, cx);
+            return root
+                .child(components::ModalBackground::new(overview, review.is_some()))
+                .children(review);
+        }
+
+        self.sync_activity(cx);
+        self.update_find_status(w, cx);
+
+        let size = self.dims(w, cx);
+        let workspace = self
+            .workspace_content(window_width, sidebar_width, size, w, cx)
+            .children(native_controls)
+            .when(
+                self.settings.config.workspace.sidebar_swipe && !compact,
+                |root| root.on_scroll(cx.listener(Self::swipe_sidebar)),
+            )
+            .children(self.command_menu(w, cx));
+
+        let workspace = self.notices(workspace, window_width, size.1, cx);
+        let dialog = self
+            .render_close_review(w, cx)
+            .or_else(|| self.file_dialog(cx));
+
+        root.child(components::ModalBackground::new(
+            workspace,
+            dialog.is_some(),
+        ))
+        .children(dialog)
     }
 }
 
