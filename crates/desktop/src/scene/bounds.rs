@@ -293,3 +293,249 @@ fn check_overlay(desk: &mut Workspace) {
         "clicking Close must dismiss Find"
     );
 }
+
+#[gpui::test(iterations = 3)]
+fn revealing_a_header_leaves_find_clickable_in_focus_mode(cx: &mut TestAppContext) {
+    let mut desk = Workspace::with_settings(
+        cx,
+        "return { workspace = { pane_headers = false, reveal_header_on_hover = true } }",
+    );
+    desk.split();
+    check_overlay(&mut desk);
+
+    desk.act(Builtin::ToggleFocusMode);
+    check_overlay(&mut desk);
+}
+
+#[gpui::test(iterations = 3)]
+fn find_clears_the_controls_on_a_short_bottom_split(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.act(Builtin::Split(SplitDirection::Down));
+    let pane = desk.state().focus.unwrap();
+    desk.reply(pane, HostEvent::Ready);
+
+    desk.cx.simulate_resize(size(px(1200.), px(126.)));
+    desk.refresh(Duration::ZERO);
+    check_overlay(&mut desk);
+}
+
+#[gpui::test(iterations = 4)]
+fn editor_text_changes_on_a_complete_reply_or_the_deadline(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.open_editors();
+    let editor = desk.state().focus.unwrap();
+
+    for delay in [19, 20, 21] {
+        let previous = desk.state().panes.last().unwrap().grid;
+        desk.cx
+            .update(|_, cx| desk.driver.drain(editor, cx).unwrap());
+        desk.act(Builtin::ZoomOrRestorePane);
+
+        let target = desk.take_resize(editor);
+        assert_ne!(previous, target);
+
+        desk.reply(
+            editor,
+            HostEvent::Terminal(TerminalEvent::Resized(target.try_into().unwrap())),
+        );
+        desk.refresh(Duration::ZERO);
+        for elapsed in 0..=22 {
+            if elapsed == delay {
+                let update = TerminalEvent::Output(b"\x1b[Hredrawn".to_vec());
+                desk.reply(editor, HostEvent::Terminal(update));
+                desk.refresh(Duration::ZERO);
+            }
+            let frame = desk.state().panes.last().unwrap().frame_grid;
+            let expected = if elapsed < delay.min(20) {
+                previous
+            } else {
+                target
+            };
+            assert_eq!(frame, Some(expected), "reply {delay}, elapsed {elapsed}");
+            desk.refresh(Duration::from_millis(1));
+        }
+    }
+}
+
+#[gpui::test(iterations = 3)]
+fn float_and_dock_change_surface_without_waiting_for_the_host(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.open_editors();
+    let before = desk.bounds("pane-header-2");
+
+    desk.act(Builtin::FloatOrDockPane);
+    assert!(desk.state().panes.iter().any(|pane| pane.floating));
+    let floated = desk.bounds("pane-header-2");
+    assert_ne!(floated, before);
+
+    for _ in 0..7 {
+        desk.refresh(REFRESH);
+        assert_eq!(desk.bounds("pane-header-2"), floated);
+    }
+
+    desk.act(Builtin::FloatOrDockPane);
+    assert!(!desk.state().panes.iter().any(|pane| pane.floating));
+    assert_eq!(desk.bounds("pane-header-2"), before);
+    for _ in 0..7 {
+        desk.refresh(REFRESH);
+        assert_eq!(desk.bounds("pane-header-2"), before);
+    }
+}
+
+#[gpui::test(iterations = 3)]
+fn the_header_stays_open_above_its_own_hitbox(cx: &mut TestAppContext) {
+    let mut desk = Workspace::with_settings(
+        cx,
+        "return { workspace = { pane_headers = false, reveal_header_on_hover = true } }",
+    );
+    desk.split();
+
+    for x in [920., 1090., 840.] {
+        let pointer = gpui::point(px(x), px(19.));
+        desk.cx
+            .simulate_mouse_move(pointer, None, gpui::Modifiers::default());
+        for _ in 0..3 {
+            desk.refresh(REFRESH);
+            assert!(desk.bounds("pane-header-2").contains(&pointer));
+        }
+    }
+
+    desk.cx.simulate_mouse_move(
+        gpui::point(px(430.), px(90.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    desk.refresh(REFRESH);
+    assert!(desk.cx.debug_bounds("pane-header-2").is_none());
+    assert!(desk.cx.debug_bounds("pane-header-1").is_some());
+}
+
+#[gpui::test]
+fn the_tab_list_replays_until_accessibility_is_active(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.cx.update(|window, cx| {
+        assert!(!window.is_a11y_active());
+        let root = window
+            .root::<scene::Workspace>()
+            .flatten()
+            .expect("workspace");
+        drop(root.read(cx).take_surface_paints(cx));
+
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(root.read(cx).take_surface_paints(cx).tab_lists > 0);
+
+        window.draw(cx).clear(cx);
+        assert_eq!(root.read(cx).take_surface_paints(cx).tab_lists, 0);
+    });
+}
+
+fn accessible_nodes(desk: &mut Workspace, repaint: bool) -> serde_json::Value {
+    let tree = desk.cx.update(|window, cx| {
+        if repaint {
+            window.refresh();
+        }
+
+        window.draw(cx).clear(cx);
+        window
+            .debug_a11y_tree_json()
+            .expect("accessibility enabled")
+    });
+
+    serde_json::from_str(&tree).expect("GPUI accessibility tree")
+}
+
+fn accessible_labels(desk: &mut Workspace, repaint: bool) -> Vec<String> {
+    accessible_nodes(desk, repaint)["nodes"]
+        .as_object()
+        .expect("accessibility nodes")
+        .values()
+        .filter_map(|node| node["aria"]["label"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[gpui::test]
+fn cached_rows_retain_accessible_names(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.cx.simulate_accessibility_activation();
+
+    for repaint in [false, true, false, false] {
+        let labels = accessible_labels(&mut desk, repaint);
+        for label in ["Development", "New tab in Development", "Main"] {
+            assert!(
+                labels.iter().any(|text| text == label),
+                "missing {label} after repaint={repaint}: {labels:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn reported_paths_update_live_tab_labels(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.cx.simulate_accessibility_activation();
+    let id = desk.state().focus.expect("initial terminal");
+
+    for (report, expected) in [
+        ("file:///tmp/project%20one", "project one"),
+        ("file:///tmp/two", "two"),
+        ("file://foreign/tmp/stale", "Main"),
+    ] {
+        let event = TerminalEvent::Output(format!("\x1b]7;{report}\x07").into_bytes());
+        desk.reply(id, HostEvent::Terminal(event));
+        desk.refresh(Duration::ZERO);
+
+        let labels = accessible_labels(&mut desk, false);
+        assert!(
+            labels.iter().any(|text| text == expected),
+            "expected {expected} in {labels:?}"
+        );
+        assert!(!labels.iter().any(|text| text.contains("stale")));
+    }
+
+    desk.act(Builtin::RenameTab);
+    desk.cx.simulate_keystrokes("ctrl-a p i n enter");
+    desk.catalog(|_, snapshot| {
+        let tab = &mut snapshot.windows[0].layout;
+        tab.name = "pin".into();
+        tab.automatic_name = false;
+    });
+    let event = TerminalEvent::Output(b"\x1b]7;file:///tmp/other\x07".to_vec());
+    desk.reply(id, HostEvent::Terminal(event));
+    desk.refresh(REFRESH);
+    let labels = accessible_labels(&mut desk, false);
+    assert!(
+        labels.iter().any(|label| label == "pin /tmp/other"),
+        "{labels:?}"
+    );
+
+    desk.act(Builtin::RenameTab);
+    desk.refresh(REFRESH);
+    assert!(
+        accessible_labels(&mut desk, false)
+            .iter()
+            .any(|label| label == "Restore Default Title")
+    );
+    desk.cx.simulate_keystrokes("enter");
+    desk.catalog(|_, snapshot| {
+        let tab = &mut snapshot.windows[0].layout;
+        tab.name = "Main".into();
+        tab.automatic_name = true;
+    });
+    desk.refresh(REFRESH);
+    let automatic = desk.cx.update(|_, cx| {
+        let tab = desk.driver.desktop.read(cx).workspace.tabs().current();
+        assert!(tab.automatic_name);
+        tab.name.clone()
+    });
+    desk.act(Builtin::RenameTab);
+    desk.cx.simulate_keystrokes("enter");
+    desk.refresh(REFRESH);
+    desk.cx.update(|_, cx| {
+        assert_eq!(
+            desk.driver.desktop.read(cx).workspace.tabs().current().name,
+            automatic
+        );
+    });
+}
