@@ -476,3 +476,78 @@ fn tracks_mouse(app: &mut Desktop, id: PaneId) -> bool {
             .screen_mut(id)
             .is_some_and(|screen| screen.mouse_tracking().unwrap_or(false))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Gesture, HitTarget, Modifiers, MouseButton};
+
+    #[test]
+    fn repositioning_a_float_takes_precedence_over_a_tab_drag() {
+        let floating = HitTarget {
+            id: crate::test_pane(1),
+            draggable: true,
+            floating: true,
+        };
+        let tile = HitTarget {
+            floating: false,
+            ..floating
+        };
+        let platform = Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        };
+        let control = Modifiers {
+            control: true,
+            ..platform
+        };
+
+        assert_eq!(
+            floating.gesture(MouseButton::Left, platform),
+            Gesture::DragPane
+        );
+        assert_eq!(
+            floating.gesture(MouseButton::Left, control),
+            Gesture::MoveFloat
+        );
+        assert_eq!(tile.gesture(MouseButton::Left, control), Gesture::DragPane);
+        assert_eq!(tile.gesture(MouseButton::Right, control), Gesture::Terminal);
+        assert_eq!(
+            floating.gesture(MouseButton::Middle, control),
+            Gesture::Terminal
+        );
+
+        let shifted = Modifiers {
+            shift: true,
+            ..control
+        };
+        assert_eq!(
+            floating.gesture(MouseButton::Left, shifted),
+            Gesture::Terminal
+        );
+        assert_eq!(tile.gesture(MouseButton::Left, shifted), Gesture::Terminal);
+
+        let only_float = HitTarget {
+            draggable: false,
+            ..floating
+        };
+        assert_eq!(
+            only_float.gesture(MouseButton::Left, platform),
+            Gesture::Terminal
+        );
+        assert_eq!(
+            only_float.gesture(MouseButton::Left, control),
+            Gesture::MoveFloat
+        );
+        assert_eq!(
+            only_float.gesture(MouseButton::Left, Modifiers::default()),
+            Gesture::Terminal
+        );
+
+        let secondary = if cfg!(target_os = "macos") {
+            Gesture::MoveFloat
+        } else {
+            Gesture::Terminal
+        };
+        assert_eq!(floating.gesture(MouseButton::Right, platform), secondary);
+    }
+}

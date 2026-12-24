@@ -338,3 +338,259 @@ impl InputState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px};
+
+    fn drag(tile: Tile, gesture: Gesture) -> FloatingDrag {
+        FloatingDrag {
+            tile,
+            preview: tile,
+            start: Point::default(),
+            gesture,
+            button: MouseButton::Left,
+        }
+    }
+
+    #[test]
+    fn lean_floating_edges() {
+        for line in include_str!("../../tests/fixtures/floating-edges.tsv").lines() {
+            let [span, start, size, delta, x, y, width, height, right, bottom]: [i32; 10] = line
+                .split('\t')
+                .map(|n| n.parse().unwrap())
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+
+            let tile = Tile {
+                id: crate::test_pane(1),
+                x: start,
+                y: start,
+                width: size,
+                height: size,
+            };
+
+            let pixels = px(layout::logical_pixels(delta));
+            let resize = |edge| {
+                drag(tile, Gesture::Resize(edge))
+                    .tile_at(point(pixels, pixels), PaneBounds::new(span, span))
+            };
+
+            assert_eq!(
+                resize(ResizeEdge::TopLeft),
+                Tile {
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..tile
+                },
+                "{line}"
+            );
+
+            assert_eq!(
+                resize(ResizeEdge::BottomRight),
+                Tile {
+                    width: right,
+                    height: bottom,
+                    ..tile
+                },
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_clear_motion_along_or_across_a_float_edge_locks_the_gesture() {
+        let small = point(px(1.), px(2.));
+        let down = point(px(1.), px(12.));
+        let right = point(px(14.), px(1.));
+
+        for edge in [
+            ResizeEdge::Left,
+            ResizeEdge::Right,
+            ResizeEdge::Top,
+            ResizeEdge::Bottom,
+        ] {
+            let (along, across) = if matches!(edge, ResizeEdge::Top | ResizeEdge::Bottom) {
+                (right, down)
+            } else {
+                (down, right)
+            };
+
+            let waiting = Gesture::Edge(edge).resolve(small);
+            assert!(matches!(waiting, Gesture::Edge(_)));
+            assert!(matches!(
+                waiting.resolve(along).resolve(across),
+                Gesture::Move
+            ));
+            assert!(matches!(
+                waiting.resolve(across).resolve(along),
+                Gesture::Resize(_)
+            ));
+        }
+
+        assert!(matches!(
+            Gesture::Edge(ResizeEdge::TopLeft).resolve(down),
+            Gesture::Resize(_)
+        ));
+    }
+
+    #[test]
+    fn resizing_a_float_keeps_the_opposite_edges_fixed() {
+        let tile = Tile {
+            id: crate::test_pane(1),
+            x: 100,
+            y: 70,
+            width: 380,
+            height: 260,
+        };
+
+        for (edge, expected) in [
+            (ResizeEdge::Left, (130, 70, 350, 260)),
+            (ResizeEdge::Right, (100, 70, 410, 260)),
+            (ResizeEdge::Top, (100, 90, 380, 240)),
+            (ResizeEdge::Bottom, (100, 70, 380, 280)),
+            (ResizeEdge::TopLeft, (130, 90, 350, 240)),
+            (ResizeEdge::TopRight, (100, 90, 410, 240)),
+            (ResizeEdge::BottomLeft, (130, 70, 350, 280)),
+            (ResizeEdge::BottomRight, (100, 70, 410, 280)),
+        ] {
+            let resized = drag(tile, Gesture::Edge(edge))
+                .tile_at(point(px(30.), px(20.)), PaneBounds::new(800, 600));
+            assert_eq!(
+                (resized.x, resized.y, resized.width, resized.height),
+                expected,
+                "{edge:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn moving_and_restoring_a_float_use_the_same_space_below_the_window_buttons() {
+        use crate::components::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
+        use crate::layout::Layout;
+
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        layout.add(&mut pane_ids);
+        let id = layout.add(&mut pane_ids);
+        layout.toggle_floating(912, 536);
+
+        let tile = Tile {
+            id,
+            x: 182,
+            y: 76,
+            width: 220,
+            height: 384,
+        };
+        layout.set_floating_bounds(tile.id, tile.floating_bounds());
+
+        let area = Tile::floating_area((912, 536));
+        let top = if cfg!(target_os = "macos") {
+            layout::whole_units(WINDOW_CONTROLS_HEIGHT)
+        } else {
+            0
+        };
+
+        let delta = point(px(-150.), px(-100.));
+        let moved = drag(tile, Gesture::Move).tile_at(delta, area);
+        assert_eq!(
+            moved,
+            Tile {
+                x: 32,
+                y: top,
+                ..tile
+            }
+        );
+
+        let grown = drag(tile, Gesture::Resize(ResizeEdge::Top)).tile_at(delta, area);
+        assert_eq!(grown.y, top);
+        assert_eq!(grown.bounds().bottom, tile.bounds().bottom);
+
+        layout.set_floating_bounds(moved.id, Tile { y: 0, ..moved }.floating_bounds());
+        assert_eq!(layout.floating_tile(id, 912, 536), Some(moved));
+        assert_eq!(
+            layout.layers(PaneBounds::new(912, 536), None, None)[1].tiles,
+            [moved]
+        );
+
+        for h in 1..=256 {
+            let short = layout.floating_tile(id, 912, h).unwrap();
+            assert!(short.y >= 0 && short.bounds().bottom <= h);
+            assert!(short.height >= Tile::MIN_FLOAT_HEIGHT.min(h));
+        }
+    }
+
+    #[test]
+    fn a_drag_only_saves_the_axes_that_changed_on_this_display() {
+        let saved = Tile {
+            id: crate::test_pane(1),
+            x: 410,
+            y: 0,
+            width: 510,
+            height: 680,
+        };
+        let visible = Tile {
+            x: 290,
+            y: 44,
+            height: 556,
+            ..saved
+        };
+
+        let horizontal = Tile { x: 190, ..visible };
+        let vertical = Tile {
+            y: 60,
+            height: 540,
+            ..visible
+        };
+        let both = Tile {
+            width: 440,
+            ..vertical
+        };
+
+        let commit = |tile: Tile| tile.keep_untouched_axes(visible, saved.floating_bounds());
+        assert_eq!(commit(horizontal), Tile { x: 190, ..saved });
+        assert_eq!(
+            commit(vertical),
+            Tile {
+                x: saved.x,
+                ..vertical
+            }
+        );
+        assert_eq!(commit(both), both);
+        assert_eq!(commit(visible), saved);
+    }
+
+    #[test]
+    fn extreme_drag_distances_stop_at_the_window_edges() {
+        let tile = Tile {
+            id: crate::test_pane(1),
+            x: 10,
+            y: 20,
+            width: 300,
+            height: 200,
+        };
+        let mut drag = drag(tile, Gesture::Move);
+        let far = point(px(f32::MAX), px(f32::MAX));
+        let near = point(px(f32::MIN), px(f32::MIN));
+        let window = PaneBounds::new(800, 600);
+
+        let mut moved = tile;
+        moved.x = 500;
+        moved.y = 400;
+        assert_eq!(drag.tile_at(far, window), moved);
+        assert_eq!(drag.tile_at(near, window), Tile { x: 0, y: 0, ..tile });
+
+        drag.gesture = Gesture::Edge(ResizeEdge::BottomRight);
+        let mut dimensions = |point| {
+            let resized = drag.tile_at(point, window);
+            assert_eq!((resized.x, resized.y), (tile.x, tile.y));
+            (resized.width, resized.height)
+        };
+        assert_eq!(dimensions(far), (790, 580));
+        assert_eq!(dimensions(near), (220, 120));
+    }
+}
