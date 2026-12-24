@@ -280,3 +280,47 @@ impl Graphics {
             .chain(details)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Adapter, CatalogStatus, Graphics, HostStatus, Route, Snapshot, TerminalStatus};
+
+    #[test]
+    fn redacted_report_omits_device_and_driver_text() {
+        let snapshot = Snapshot {
+            host: HostStatus::Reconnecting,
+            route: Route::Relayed,
+            catalog: CatalogStatus::Behind(2),
+            activity: None,
+            pending_tabs: 3,
+            terminal: Some(TerminalStatus::Closed),
+            graphics: Graphics {
+                renderer: Some("wgpu"),
+                scale: 2.,
+                adapter: Some(Adapter {
+                    software: true,
+                    name: "Private device name".into(),
+                    driver: "/private/example".into(),
+                    version: "token=SECRET".into(),
+                }),
+            },
+        };
+        let expected = "Kade diagnostics\n\
+            Host status: Reconnecting\n\
+            Connection path: Relayed\n\
+            Workspace view: 2 revisions behind host feed\n\
+            Tabs with pending edits: 3\n\
+            Program activity: Offline\n\
+            Focused terminal: Closed\n\
+            Renderer: wgpu\n\
+            Display scale: 2×\n\
+            Software emulation: Yes\n";
+        assert_eq!(snapshot.redacted_report(), expected);
+        assert!(
+            snapshot
+                .graphics
+                .rows()
+                .any(|(_, value)| value == "token=SECRET")
+        );
+    }
+}

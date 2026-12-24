@@ -3,6 +3,8 @@
 pub(crate) mod network;
 mod requests;
 mod snapshot;
+#[cfg(all(test, feature = "visual-tests"))]
+mod tests;
 
 use crate::window::{APP_ID, Desktop, titlebar};
 use crate::workspace::WorkspaceView;
