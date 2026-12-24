@@ -341,4 +341,6 @@ fn exercise_startup(cx: &TestAppContext) -> Result<()> {
     fixture.selected("build-a")
 }
 
+mod personal;
+
 mod prebuilt;
