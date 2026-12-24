@@ -1,5 +1,8 @@
 //! Inspect real layout bounds after input, at each refresh and after a late reply.
 
+mod compact;
+mod pointer;
+
 use super::{self as scene, Builtin, Driver, HostEvent, State, TerminalEvent};
 use crate::session::Event;
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, px, size};
