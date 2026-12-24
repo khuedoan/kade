@@ -257,6 +257,201 @@ fn record_key(
     Ok(())
 }
 
+#[gpui::test]
+fn settings_import_preview_cancel_save_and_reuse_use_native_controls(cx: &mut TestAppContext) {
+    exercise_theme_import(cx).expect("settings theme import controls work");
+}
+
+fn exercise_theme_import(app: &mut TestAppContext) -> Result<()> {
+    app.update(scene::prepare);
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Blue hour");
+    fs::write(&path, "background = #193865\npalette = 15=#99ccff")?;
+    let directory = dir.path().to_owned();
+    let root = app.open_window(size(px(880.), px(676.)), |window, cx| {
+        SettingsView::new(
+            directory,
+            Err(anyhow::anyhow!("Test registration unavailable.")),
+            window,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), app);
+    refresh(&mut cx);
+
+    click(&mut cx, "settings-theme-mode-system")?;
+    click(&mut cx, "settings-scheme-Light")?;
+    reject_and_cancel_file_selection(app, &mut cx, dir.path())?;
+
+    click(&mut cx, "settings-import-theme")?;
+    app.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    refresh(&mut cx);
+    let shown = root.update(app, |view, _, _| view.preview_appearance().0)?;
+    let clean = Input::read(dir.path())?.parse()?.0.theme;
+    assert_eq!(
+        shown.scheme(Appearance::Light).terminal.background,
+        0x19_38_65,
+        "preview the imported background in the light palette"
+    );
+    assert_eq!(
+        shown.scheme(Appearance::Light).terminal.palette[&15],
+        0x99_cc_ff,
+        "preview the imported ANSI color"
+    );
+    assert_eq!(
+        shown.scheme(Appearance::Dark).terminal,
+        clean.scheme(Appearance::Dark).terminal,
+        "keep the dark palette during light preview"
+    );
+    assert!(
+        !dir.path().join("desktop-settings.json").exists(),
+        "preview does not write settings"
+    );
+
+    cx.simulate_resize(size(px(430.), px(480.)));
+    refresh(&mut cx);
+    let preview = cx
+        .debug_bounds("settings-terminal-preview")
+        .context("narrow theme preview")?;
+    let cancel = cx
+        .debug_bounds("settings-cancel-theme")
+        .context("narrow theme cancel")?;
+    let save = cx
+        .debug_bounds("settings-save")
+        .context("narrow theme save")?;
+    assert!(
+        preview.bottom() < save.top() && cancel.right() <= save.left(),
+        "both controls fit below the narrow preview"
+    );
+
+    click(&mut cx, "settings-cancel-theme")?;
+    let shown = root.update(app, |view, _, _| view.preview_appearance().0)?;
+    assert_eq!(
+        shown.scheme(Appearance::Light).terminal,
+        clean.scheme(Appearance::Light).terminal,
+        "cancel restores the prior palette"
+    );
+    assert_eq!(
+        shown.selection(),
+        ThemeMode::System,
+        "cancel preserves the prior draft edit"
+    );
+    assert!(
+        !dir.path().join("desktop-settings.json").exists(),
+        "cancel does not write settings"
+    );
+    cx.simulate_resize(size(px(880.), px(676.)));
+    refresh(&mut cx);
+
+    click(&mut cx, "settings-import-theme")?;
+    app.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    refresh(&mut cx);
+    click(&mut cx, "settings-save")?;
+    fs::remove_file(path)?;
+    let (saved, _) = Input::read(dir.path())?.parse()?;
+    assert_eq!(
+        saved.theme.scheme(Appearance::Light).terminal.background,
+        0x19_38_65,
+        "Save applies the theme to the light palette"
+    );
+    assert_eq!(
+        saved.theme.scheme(Appearance::Dark).terminal,
+        clean.scheme(Appearance::Dark).terminal,
+        "Save preserves the dark palette when light is selected"
+    );
+
+    assert_eq!(
+        saved.theme.selection(),
+        ThemeMode::System,
+        "Save applies the prior edit too"
+    );
+    reuse_saved_theme(app, dir.path(), &clean)
+}
+
+fn reject_and_cancel_file_selection(
+    app: &TestAppContext,
+    cx: &mut VisualTestContext,
+    directory: &Path,
+) -> Result<()> {
+    click(cx, "settings-import-theme")?;
+    app.simulate_path_prompt_response(|options| {
+        assert!(
+            options.files && !options.directories && !options.multiple,
+            "pick one theme file"
+        );
+        None
+    });
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("settings-cancel-theme").is_none(),
+        "cancel returns to Appearance"
+    );
+
+    let broken = directory.join("Broken");
+    fs::write(&broken, "background = blue")?;
+    click(cx, "settings-import-theme")?;
+    app.simulate_path_prompt_response(|_| Some(vec![broken]));
+    refresh(cx);
+    assert!(
+        cx.debug_bounds("settings-status").is_some(),
+        "show the import error in Settings"
+    );
+    assert!(
+        cx.debug_bounds("settings-cancel-theme").is_none(),
+        "a broken file cannot enter preview"
+    );
+
+    Ok(())
+}
+
+fn reuse_saved_theme(app: &mut TestAppContext, directory: &Path, clean: &Theme) -> Result<()> {
+    let directory = directory.to_owned();
+    let config = directory.clone();
+    let root = app.open_window(size(px(880.), px(676.)), |window, cx| {
+        SettingsView::new(
+            directory,
+            Err(anyhow::anyhow!("Test registration unavailable.")),
+            window,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), app);
+    refresh(&mut cx);
+    click(&mut cx, "settings-scheme-Dark")?;
+    click(&mut cx, "settings-saved-theme-Blue hour")?;
+    cx.simulate_keystrokes("escape");
+    refresh(&mut cx);
+    assert!(
+        cx.debug_bounds("settings-cancel-theme").is_none(),
+        "Escape cancels reuse"
+    );
+    assert_eq!(
+        Input::read(&config)?
+            .parse()?
+            .0
+            .theme
+            .scheme(Appearance::Dark)
+            .terminal,
+        clean.scheme(Appearance::Dark).terminal,
+        "Escape preserves the stored dark palette"
+    );
+
+    click(&mut cx, "settings-saved-theme-Blue hour")?;
+    click(&mut cx, "settings-save")?;
+    let (saved, _) = Input::read(&config)?.parse()?;
+    assert_eq!(
+        saved.theme.scheme(Appearance::Dark).terminal.background,
+        0x19_38_65,
+        "the stored theme applies without the source file"
+    );
+    assert_eq!(
+        saved.theme.scheme(Appearance::Light).terminal.background,
+        0x19_38_65,
+        "reuse leaves the previously saved light palette in place"
+    );
+    Ok(())
+}
+
 fn click(cx: &mut VisualTestContext, selector: &'static str) -> Result<()> {
     let bounds = cx
         .debug_bounds(selector)
