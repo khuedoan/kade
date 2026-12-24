@@ -316,6 +316,84 @@ fn a_refusal_keeps_the_new_selection_and_cancels_dependent_moves(cx: &mut TestAp
     assert_eq!(orders(&mut desk).0, "ABDC");
 }
 
+#[gpui::test]
+fn an_unrelated_catalog_keeps_a_move_and_its_reverse(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    desk.act(Builtin::MoveTabLater);
+    desk.act(Builtin::MoveTabEarlier);
+    desk.catalog(|_, next| next.windows[3].layout.name = "X".into());
+    assert_eq!(orders(&mut desk).0, "ABCX");
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk), ("ABCX".into(), "BACX".into()));
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk), ("ABCX".into(), "ABCX".into()));
+}
+
+fn transfer_third_tab(desk: &mut Workspace) {
+    desk.catalog(|_, next| {
+        let scope = Some(next.catalog.sessions[0].id);
+        let target = &mut next.windows[2];
+        target.session = scope;
+        target.focus.is_active = true;
+        for pane in &mut next.catalog.terminals {
+            if target.layout.blocks.contains(&pane.block_id) {
+                pane.session = scope;
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn a_queued_move_cannot_follow_its_target_into_another_session(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    desk.act(Builtin::MoveTabLater);
+    desk.act(Builtin::MoveTabLater);
+    transfer_third_tab(&mut desk);
+    assert_eq!(orders(&mut desk).0, "BACD");
+    desk.catalog(|_, next| {
+        next.windows[2].session = None;
+        next.windows[2].focus.is_active = false;
+        for pane in &mut next.catalog.terminals {
+            pane.session = None;
+        }
+    });
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk), ("BACD".into(), "BACD".into()));
+}
+
+#[gpui::test]
+fn a_queued_rename_cannot_follow_a_tab_into_another_session(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    let third = snapshot(&mut desk).windows[2].id;
+    desk.act(Builtin::MoveTabLater);
+    open(&mut desk, third);
+    desk.act(Builtin::RenameTab);
+    desk.cx.simulate_keystrokes("ctrl-a z enter");
+    desk.refresh(REFRESH);
+    assert_eq!(orders(&mut desk).0, "BAzD");
+    transfer_third_tab(&mut desk);
+    assert_eq!(orders(&mut desk).0, "BACD");
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk), ("BACD".into(), "BACD".into()));
+}
+
+#[gpui::test]
+fn a_rename_stays_visible_during_a_move_and_rolls_back_on_refusal(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    let first = desk.state();
+    desk.act(Builtin::MoveTabLater);
+    desk.act(Builtin::RenameTab);
+    desk.cx.simulate_keystrokes("ctrl-a z enter");
+    desk.refresh(REFRESH);
+    assert_eq!(orders(&mut desk), ("BzCD".into(), "ABCD".into()));
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk), ("BzCD".into(), "BACD".into()));
+    let rename = hold_reply(&mut desk);
+    reply(&mut desk, &rename, Err(refused("denied")));
+    assert_eq!(orders(&mut desk).0, "BACD");
+    assert_eq!(desk.state().focus, first.focus);
+}
+
 fn snapshot(desk: &mut Workspace) -> WorkspaceSnapshot {
     desk.cx.update(|_, cx| {
         let app = desk.driver.desktop.read(cx);
@@ -326,4 +404,189 @@ fn snapshot(desk: &mut Workspace) -> WorkspaceSnapshot {
                 .expect("connected scene"),
         )
     })
+}
+
+fn listed_tabs(cx: &mut TestAppContext) -> Workspace {
+    let mut owner = four_tabs(cx);
+    let published = snapshot(&mut owner);
+    let mut desk = Workspace::with_settings(cx, "return {workspace={close_confirmation='always'}}");
+    desk.catalog(|_, next| *next = published);
+    assert_eq!(desk.state().tabs, 1, "one attached terminal");
+    assert_eq!(orders(&mut desk).0, "ABCD", "four listed tabs");
+    desk
+}
+
+#[gpui::test]
+fn exiting_the_only_attached_shell_keeps_other_listed_tabs_available(cx: &mut TestAppContext) {
+    let published = snapshot(&mut four_tabs(cx));
+    let next = published.windows[1].id;
+    let mut desk = Workspace::with_settings(cx, "return {workspace={last_tab_action='close'}}");
+    desk.catalog(|_, catalog| *catalog = published);
+    let pane = desk.state().focus.expect("only open terminal");
+    assert_eq!(desk.state().tabs, 1);
+    desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            app.remove_exited_pane(pane, cx);
+        });
+    });
+    desk.refresh(REFRESH);
+    desk.catalog(|_, catalog| {
+        let old = catalog.windows.remove(0);
+        catalog
+            .catalog
+            .terminals
+            .retain(|terminal| !old.layout.blocks.contains(&terminal.block_id));
+        catalog.windows[0].focus.is_active = true;
+    });
+    assert_eq!(desk.state().tab, next);
+    assert_eq!(desk.state().tabs, 1);
+}
+
+#[gpui::test]
+fn a_listed_tab_can_be_renamed_without_opening_its_terminal(cx: &mut TestAppContext) {
+    let mut desk = listed_tabs(cx);
+    let target = snapshot(&mut desk).windows[2].id;
+    let active = desk.state();
+    desk.cx.update(|w, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            assert!(app.try_run(&Command::OpenTabRename(target), w, cx));
+        });
+    });
+    desk.cx.simulate_keystrokes("ctrl-a z enter");
+    desk.refresh(REFRESH);
+    assert_eq!(orders(&mut desk), ("ABzD".into(), "ABCD".into()));
+    assert_eq!(desk.state().tabs, 1);
+    assert_eq!(desk.state().focus, active.focus);
+    let rename = hold_reply(&mut desk);
+    reply(&mut desk, &rename, Err(refused("denied")));
+    assert_eq!(orders(&mut desk).0, "ABCD");
+}
+
+#[gpui::test]
+fn a_listed_tab_accepts_a_move_to_a_session_and_rejects_a_stale_menu(cx: &mut TestAppContext) {
+    use crate::actions::SessionTabs;
+
+    let mut desk = listed_tabs(cx);
+    let host = snapshot(&mut desk);
+    let third = host.windows[2].id;
+    let selection = SessionTabs::Marked(vec![third]);
+    let command = Command::AssignTabSession(selection, Some(host.catalog.sessions[0].id));
+    desk.cx.update(|w, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert!(app.can_run(&command, w));
+        assert!(app.can_run(&Command::CloseListedTab(third), w));
+    });
+    desk.cx.update(|w, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            app.update_event(Event::CatalogUnavailable, cx);
+            for stale in [
+                command,
+                Command::CloseListedTab(third),
+                Command::OpenTabRename(third),
+                Command::SetTabName(third, Some("Lost".into())),
+            ] {
+                assert!(!app.try_run(&stale, w, cx));
+            }
+        });
+    });
+    assert_eq!(desk.state().tabs, 1);
+}
+
+#[gpui::test]
+fn closing_other_listed_tabs_reviews_only_the_current_session(cx: &mut TestAppContext) {
+    let mut desk = listed_tabs(cx);
+    transfer_third_tab(&mut desk);
+    desk.act(Builtin::CloseOtherTabs);
+    desk.bounds("close-review");
+    desk.cx.simulate_keystrokes("escape");
+    desk.refresh(REFRESH);
+    assert_eq!(desk.state().tabs, 1);
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    let host = snapshot(&mut desk);
+    desk.cx.update(|_, cx| {
+        let view = &desk.driver.desktop.read(cx).workspace;
+        let targets: Vec<_> = view.sibling_tabs(OtherTabs::All).collect();
+        assert_eq!(targets, [host.windows[1].id, host.windows[3].id]);
+    });
+}
+
+#[gpui::test]
+fn the_overview_moves_and_reviews_listed_tabs_without_opening_their_terminals(
+    cx: &mut TestAppContext,
+) {
+    let mut desk = listed_tabs(cx);
+    let active = desk.state().focus;
+    desk.act(Builtin::TabOverview);
+    desk.bounds("overview-mark-3");
+    desk.cx
+        .simulate_keystrokes("right space right space alt-right");
+    desk.refresh(REFRESH);
+    assert_eq!(orders(&mut desk).0, "ADBC");
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "ADBC");
+    desk.cx.simulate_keystrokes("delete");
+    desk.refresh(REFRESH);
+    desk.bounds("close-review");
+    desk.cx.simulate_keystrokes("escape");
+    desk.refresh(REFRESH);
+    desk.bounds("overview-remove");
+    assert_eq!(desk.state().tabs, 1);
+    assert_eq!(desk.state().focus, active);
+}
+
+#[gpui::test]
+fn the_picker_starts_on_the_active_tab_after_an_unopened_tab_moves_ahead(cx: &mut TestAppContext) {
+    let mut desk = listed_tabs(cx);
+    let active = desk.state();
+    desk.catalog(|_, snapshot| snapshot.windows.rotate_left(1));
+    assert_eq!(orders(&mut desk).0, "BCDA");
+    desk.act(Builtin::SwitchTab);
+    desk.cx.simulate_keystrokes("enter");
+    desk.refresh(REFRESH);
+    assert_eq!(desk.state().tab, active.tab);
+    assert_eq!(desk.state().focus, active.focus);
+    assert_eq!(desk.state().tabs, 1);
+}
+
+#[gpui::test]
+fn the_picker_reorders_two_unopened_tabs_without_attaching_a_terminal(cx: &mut TestAppContext) {
+    let mut desk = listed_tabs(cx);
+    let active = desk.state();
+    desk.act(Builtin::SwitchTab);
+    let center = desk
+        .cx
+        .update(|window, _| window.viewport_size().width / 2.);
+    let row = |index: f32| point(center, px(34_f32.mul_add(index, 116.)));
+    let start = row(1.);
+    let end = row(3.);
+    desk.grab(start);
+    desk.drag_to(start + point(px(18.), px(0.)), Modifiers::none());
+    desk.drag_to(end, Modifiers::none());
+    desk.release(end, Modifiers::none());
+    assert_eq!(orders(&mut desk).0, "ACDB");
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "ACDB");
+    assert_eq!(desk.state().tabs, 1);
+    assert_eq!(desk.state().focus, active.focus);
+}
+
+#[gpui::test]
+fn dropping_one_listed_tab_on_another_keeps_the_active_terminal(cx: &mut TestAppContext) {
+    let mut desk = listed_tabs(cx);
+    let active = desk.state().focus;
+    let current = desk.bounds("tab-options").center();
+    let (start, end) = desk.cx.update(|_, cx| {
+        let mut rows = (0..).map_while(|index| desk.driver.sidebar_row(index, cx));
+        rows.find(|bounds| bounds.contains(&current)).unwrap();
+        (rows.next().unwrap().center(), rows.nth(1).unwrap().center())
+    });
+    desk.grab(start);
+    desk.drag_to(start + point(px(18.), px(0.)), Modifiers::none());
+    desk.drag_to(end, Modifiers::none());
+    desk.release(end, Modifiers::none());
+    assert_eq!(orders(&mut desk).0, "ACDB");
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "ACDB");
+    assert_eq!(desk.state().focus, active);
+    assert_eq!(desk.state().tabs, 1);
 }
