@@ -4,6 +4,7 @@ mod close;
 mod compact;
 mod groups;
 mod host;
+mod keyboard;
 mod pointer;
 mod sidebar;
 
