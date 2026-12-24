@@ -184,3 +184,28 @@ pub(super) fn control(
         )
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Width;
+    use crate::components::WORKSPACE_SIDEBAR_WIDTH;
+    use crate::components::chrome::metrics;
+    use crate::layout;
+    use kade_config::Workspace;
+
+    #[test]
+    fn the_smallest_sidebar_still_fits_a_query_and_its_clear_button() {
+        let width = layout::logical_pixels(Workspace::MIN_SIDEBAR_WIDTH);
+        let available = width
+            - metrics::TEXT_INSET
+            - metrics::BUTTON_INSET
+            - metrics::SIDEBAR_PITCH
+            - metrics::SIDEBAR_PITCH
+            - metrics::FIELD_INSET
+            - metrics::BUTTON;
+
+        assert!(available >= 2. * metrics::LABEL);
+        assert!(Width::for_footer(width) == Width::Compact);
+        assert!(Width::for_footer(layout::logical_pixels(WORKSPACE_SIDEBAR_WIDTH)) == Width::Full);
+    }
+}

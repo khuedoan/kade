@@ -244,3 +244,32 @@ impl WorkspaceView {
             .filter(|activity| *activity >= Activity::Error)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{TabPresentation, TerminalPresentation};
+    use kade_config::TabTitle;
+
+    #[test]
+    fn title_modes_share_one_focused_process_and_preserve_explicit_names() {
+        let display = TerminalPresentation {
+            title: Some("Cargo.toml"),
+            program: Some("nvim"),
+            directory: Some("/projects/kade"),
+            ..TerminalPresentation::default()
+        };
+        let tab = |mode, automatic| {
+            TabPresentation::new(mode, "Editor", automatic, Some("shell"), display)
+        };
+        assert_eq!(tab(TabTitle::Automatic, true).label, "Cargo.toml");
+        assert_eq!(tab(TabTitle::Pane, true).label, "Cargo.toml");
+        assert_eq!(tab(TabTitle::Program, true).label, "nvim");
+        assert_eq!(tab(TabTitle::Name, true).label, "Editor");
+        for mode in [TabTitle::Automatic, TabTitle::Pane, TabTitle::Program] {
+            let manual = tab(mode, false);
+            assert_eq!(manual.label, "Editor");
+            assert_eq!(manual.program, Some("nvim"));
+            assert_eq!(manual.directory, Some("/projects/kade"));
+        }
+    }
+}

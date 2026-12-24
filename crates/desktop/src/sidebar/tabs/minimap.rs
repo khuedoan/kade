@@ -88,3 +88,62 @@ impl<'a> PaneMinimap<'a> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PaneMinimap, WindowView};
+    use kade_protocol::api::window::{FloatingBounds, FloatingPane};
+    use serde_json::json;
+
+    fn split() -> WindowView {
+        serde_json::from_value(json!({
+            "id": "1".repeat(32), "focused_block_id": "3".repeat(32), "is_active": true,
+            "layout": {
+                "name":"Editor", "blocks":["2".repeat(32), "3".repeat(32)],
+                "tree":{"k":"s","d":"x","r":0.25,"a":{"k":"p","i":0},"b":{"k":"p","i":1}}
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn local_focus_and_floating_layers_invalidate_the_cached_map() {
+        let mut tab = split();
+        let map = PaneMinimap::new(&tab, None).unwrap().into_owned();
+        assert_eq!(map.description(), "Pane 2 of 2");
+        let tiles = map.tiles(800, 600).unwrap();
+        assert_eq!(tiles.len(), 2);
+        assert_eq!(
+            (tiles[0].width, tiles[1].x, tiles[1].width),
+            (200, 200, 600)
+        );
+        let local = PaneMinimap::new(&tab, Some(tab.layout.blocks[0])).unwrap();
+        assert_eq!(local.description(), "Pane 1 of 2");
+        assert!(local != map);
+        tab.layout.floating.push(FloatingPane {
+            pane: 1,
+            splits: Vec::new(),
+            bounds: FloatingBounds {
+                x: 100,
+                y: 120,
+                width: 300,
+                height: 200,
+            },
+            minimized: false,
+        });
+        let floating = PaneMinimap::new(&tab, None).unwrap();
+        assert!(floating != map);
+        let tiles = floating.tiles(800, 600).unwrap();
+        assert_eq!(tiles[0].width, 800);
+        assert_eq!((tiles[1].x, tiles[1].y, tiles[1].width), (100, 120, 300));
+        tab.layout.floating[0].minimized = true;
+        assert_eq!(
+            PaneMinimap::new(&tab, None)
+                .unwrap()
+                .tiles(800, 600)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
