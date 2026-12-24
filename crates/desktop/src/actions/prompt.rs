@@ -408,3 +408,80 @@ impl Desktop {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kade_config::{ActionContext, Effect};
+
+    #[test]
+    fn answers_validate_then_run_only_after_confirmation() -> anyhow::Result<()> {
+        let config = Config::parse(
+            r#"
+            return {actions={demo={
+                args={
+                    count={type="integer"},
+                    kind={type="string",choices={"short", "long"}},
+                    text={type="string",default="sample",prompt="Enter text"},
+                    use_color={type="boolean",default=false},
+                },
+                confirm="Send?",
+                run=function(ctx)
+                    local a = ctx.args
+                    return {send = a.text .. (a.count + 1) .. a.kind .. (a.use_color and "color" or "")}
+                end
+            }}}
+        "#,
+        )?;
+
+        let action = PendingAction {
+            name: "demo".into(),
+            pane: Some(crate::test_pane(1)),
+            args: BTreeMap::new(),
+        };
+        let mut palette = Palette::for_prompt(PromptSource::Action(action), &config);
+
+        palette.insert_query_text("invalid");
+        assert_eq!(palette.answer(&config, 0), Answer::Retry);
+        assert!(palette.notice.is_some());
+
+        palette.query.select_all();
+        palette.insert_query_text("9");
+        assert_eq!(palette.answer(&config, 0), Answer::Retry);
+
+        assert!(matches!(
+            palette.prompt_items(&config, "lo")[0].0,
+            Command::AnswerPrompt(1)
+        ));
+        assert_eq!(palette.answer(&config, 1), Answer::Retry);
+        assert_eq!(palette.query.selected_text(), "sample");
+
+        palette.insert_query_text("test");
+        assert_eq!(palette.answer(&config, 0), Answer::Retry);
+
+        assert_eq!(palette.answer(&config, 0), Answer::Cancel);
+        assert_eq!(palette.answer(&config, 1), Answer::Run);
+
+        let Page::ActionPrompt(PromptState {
+            source: PromptSource::Action(action),
+            ..
+        }) = palette.page
+        else {
+            panic!("expected a local action")
+        };
+
+        assert_eq!(
+            config.run_action(
+                "demo",
+                ActionContext {
+                    pane: None,
+                    host: None
+                },
+                action.args
+            )?,
+            Some(Effect::Send(b"test10long".to_vec()))
+        );
+
+        Ok(())
+    }
+}

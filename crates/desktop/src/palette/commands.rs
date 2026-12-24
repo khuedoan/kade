@@ -556,3 +556,50 @@ impl Results {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Entry};
+    use crate::hosts::preferences::test_host;
+    use crate::session::{test_session, test_tab};
+    use gpui::OperatingSystem::Linux;
+    use std::sync::Arc;
+
+    #[test]
+    fn only_command_shortcuts_change_spelling() {
+        let row = |command, hint: &str| Entry {
+            command,
+            label: "Build".into(),
+            hint: hint.to_owned(),
+            duplicate: false,
+        };
+        let binding = "ctrl+b > t";
+        let action = row(Command::CustomAction("Build".into()), binding);
+        assert_eq!(action.detail(None, None, Linux).as_ref(), "Ctrl+B → T");
+        assert_eq!(action.hint, binding);
+
+        for hint in [binding, "~/Projects/Build", "Current tab", "Alt X"] {
+            let tab = row(Command::OpenTab(test_tab("build")), hint);
+            assert_eq!(tab.detail(None, None, Linux).as_ref(), hint);
+            assert_eq!(
+                tab.detail(Some("Tab"), Some("Local"), Linux).as_ref(),
+                format!("Tab · Local · {hint}")
+            );
+        }
+    }
+
+    #[test]
+    fn remote_rows_are_stable_and_separate_even_when_names_and_sessions_match() {
+        let command = |id| Command::BrowseRemoteSession {
+            host: Arc::new(test_host(id, "Build host")),
+            session: test_session("same-session-id"),
+        };
+
+        let a = command(0);
+        let b = command(1);
+
+        assert_ne!(a.row_id(0), b.row_id(1));
+        assert_eq!(a.row_id(0), a.row_id(2));
+        assert_eq!(b.row_id(1), b.row_id(0));
+    }
+}

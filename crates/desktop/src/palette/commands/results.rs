@@ -91,3 +91,67 @@ fn duplicate_names<'a>(items: &[(Command, &'a str, &str)]) -> HashSet<&'a str> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Page, Palette, Results};
+
+    use crate::session::{test_session, test_tab};
+
+    #[test]
+    fn filtered_and_scoped_lists_accept_drops_without_reordering_the_whole_tab_list() {
+        let palette = |session| {
+            Palette::new(Page::Tabs {
+                other: Vec::new(),
+                session,
+            })
+        };
+        let mut all = palette(None);
+        let tabs = vec![
+            (Command::OpenTab(test_tab("first")), "First", ""),
+            (Command::OpenTab(test_tab("second")), "Second", ""),
+        ];
+        let results = Results::new(&all, tabs.clone(), None);
+        assert!(results.accepts_drops());
+        assert!(results.reorderable());
+
+        let one = Results::new(&all, tabs[..1].to_vec(), None);
+        assert!(one.accepts_drops());
+        assert!(!one.reorderable());
+
+        all.insert_query_text("partial");
+        let session = palette(Some(test_session("session")));
+        for filtered in [all, session] {
+            let results = Results::new(&filtered, tabs.clone(), None);
+            assert!(results.accepts_drops());
+            assert!(!results.reorderable());
+        }
+    }
+
+    #[test]
+    fn search_marks_both_duplicate_labels_and_keeps_the_command_identity() {
+        let tab = |id: u32| Command::OpenTab(test_tab(&id.to_string()));
+        let items = vec![
+            (tab(1), "Build", ""),
+            (tab(2), "Run", ""),
+            (tab(3), "Build", ""),
+        ];
+        let mut palette = Palette::default();
+        palette.insert_query_text("b");
+        let results = Results::new(&palette, items, Some(2));
+
+        assert_eq!(
+            results
+                .entries
+                .iter()
+                .map(|entry| entry.duplicate)
+                .collect::<Vec<_>>(),
+            [true, false, true]
+        );
+        let selected = &results.entries[results.selected.unwrap()];
+        assert!(matches!(selected.command.local_tab(), Some(id) if *id == test_tab("3")));
+        assert_eq!(results.search_kind(&selected.command), Some("Tab"));
+        assert!(!results.accepts_drops());
+        assert!(!results.reorderable());
+    }
+}
