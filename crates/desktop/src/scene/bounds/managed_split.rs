@@ -1,6 +1,7 @@
 //! A split must keep its first bounds when the host publishes the same edit.
 
 mod geometry;
+mod recovery;
 
 use super::{Builtin, REFRESH, Workspace, host};
 use crate::connection::Host;
