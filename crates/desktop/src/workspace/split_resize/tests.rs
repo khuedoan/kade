@@ -422,3 +422,265 @@ fn when_three_prompts_do_not_fit_the_outer_drag_still_reserves_two() {
 
     assert_eq!(drag.limits, (440 / 3, 440 - 150));
 }
+
+#[test]
+fn dragging_resizes_both_sides_without_committing_the_preview() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    layout.add(&mut pane_ids);
+    layout.add(&mut pane_ids);
+    layout.add_pane_along(crate::test_pane(3), SplitAxis::Vertical);
+    let bounds = PaneBounds::new(1000, 600);
+    let original = layout.display_tiles(1000, 600);
+
+    let divider = layout.layers(bounds, None, None)[0].dividers[1];
+    let mut drag = SplitDrag::new(divider, point(px(800.), px(300.)), 120, 120);
+
+    for (y, height) in [
+        (301., 301),
+        (360., 360),
+        (180., 180),
+        (-20., 120),
+        (640., 480),
+    ] {
+        assert!(drag.update(point(px(750.), px(y)), Modifiers::none()));
+        let tiles = &layout.layers(bounds, None, Some(drag.preview()))[0].tiles;
+        assert_eq!(tiles[0], original[0]);
+        assert_eq!(tiles[1].height, height);
+        assert_eq!(tiles[2].y, height);
+        assert_eq!(tiles[2].height, 600 - height);
+        assert_eq!(layout.display_tiles(1000, 600), original);
+    }
+}
+
+#[test]
+fn center_snap_is_local_stable_and_optional() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    layout.add(&mut pane_ids);
+    layout.add(&mut pane_ids);
+    layout.add_pane_along(crate::test_pane(3), SplitAxis::Vertical);
+    let bounds = PaneBounds::new(1101, 703);
+
+    for divider in layout.layers(bounds, None, None)[0].dividers.clone() {
+        let center = divider.span() / 2;
+        let mut drag = SplitDrag::new(divider, point(px(411.), px(184.)), 120, 120);
+        let point_at = |distance: f32| match divider.axis {
+            SplitAxis::Horizontal => point(px(411. + distance), px(600.)),
+            SplitAxis::Vertical => point(px(40.), px(184. + distance)),
+        };
+        assert!(!drag.update(point_at(0.), Modifiers::none()));
+
+        let snap = Modifiers::none();
+        let exact = Modifiers::alt();
+        for (distance, modifiers, expected, latched) in [
+            (1., snap, 1, false),
+            (56., snap, 56, false),
+            (6., snap, 0, true),
+            (-7., snap, 0, true),
+            (-8., snap, -2, true),
+            (-7., snap, 0, true),
+            (-10., snap, -5, true),
+            (-15., snap, -12, true),
+            (-21., snap, -21, false),
+            (-4., snap, 0, true),
+            (-4., exact, -4, false),
+            (2., exact, 2, false),
+        ] {
+            let previous = drag.offset;
+            let changed = drag.update(point_at(distance), modifiers);
+            assert_eq!(drag.offset, center + expected);
+            assert_eq!(drag.center_latched, latched);
+            assert_eq!(changed, previous != drag.offset);
+        }
+    }
+}
+
+#[test]
+fn slow_drags_cross_the_snap_zone_without_a_jump_in_either_direction() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    layout.add(&mut pane_ids);
+    layout.add(&mut pane_ids);
+    let divider = layout.layers(PaneBounds::new(801, 600), None, None)[0].dividers[0];
+    let mut drag = SplitDrag::new(divider, Point::default(), 120, 120);
+    assert_eq!(
+        drag.accessible_offset(SetValue, Some(&NumericValue(0.5))),
+        Some(400)
+    );
+
+    for x in (0_i16..=35).chain((-35..35).rev()).chain(-34..=35) {
+        let previous = drag.offset;
+        let position = point(px(f32::from(x)), px(0.));
+        drag.update(position, Modifiers::none());
+        assert!(previous.abs_diff(drag.offset) <= 2, "x = {x}");
+        assert!(!drag.update(position, Modifiers::none()));
+
+        if x.abs() >= 21 {
+            assert_eq!(drag.offset, 400 + i32::from(x));
+        }
+    }
+}
+
+#[test]
+fn dragging_back_to_the_grab_point_does_not_reset_an_uneven_split() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    layout.add(&mut pane_ids);
+    layout.add(&mut pane_ids);
+    let bounds = PaneBounds::new(800, 600);
+    let divider = layout.layers(bounds, None, None)[0].dividers[0];
+    assert_eq!(
+        layout.resize_divider(divider, 480).map(SplitRatio::percent),
+        Some(60)
+    );
+
+    let divider = layout.layers(bounds, None, None)[0].dividers[0];
+    let origin = point(px(480.), px(64.));
+    let drag = SplitDrag::new(divider, origin, 120, 120);
+    let double_click = MouseUpEvent {
+        click_count: 2,
+        ..mouse_up(origin)
+    };
+    assert_eq!(drag.release(&double_click), 400);
+
+    for excursion in [point(px(515.), px(64.)), point(px(480.), px(100.))] {
+        let mut second = drag;
+        second.update(excursion, Modifiers::none());
+        second.update(origin, Modifiers::none());
+        assert_eq!(second.release(&double_click), 480);
+    }
+}
+
+#[test]
+fn release_can_snap_without_a_move_and_bisects_after_a_resize() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    layout.add(&mut pane_ids);
+    layout.add(&mut pane_ids);
+    let bounds = PaneBounds::new(801, 600);
+    let divider = layout.layers(bounds, None, None)[0].dividers[0];
+    assert_eq!(
+        layout.resize_divider(divider, 474).map(SplitRatio::percent),
+        Some(59)
+    );
+
+    let divider = layout.layers(bounds, None, None)[0].dividers[0];
+    let mut drag = SplitDrag::new(divider, Point::default(), 150, 160);
+    let pointer = point(px(-71.), px(0.));
+
+    let exact = MouseUpEvent {
+        modifiers: Modifiers::alt(),
+        ..mouse_up(pointer)
+    };
+    assert_eq!(drag.release(&exact), 403);
+    let snapped = drag.release(&mouse_up(pointer));
+    assert_eq!(snapped, 400);
+
+    assert!(drag.update(pointer, Modifiers::none()));
+    assert_eq!(drag.offset, snapped);
+    assert_eq!(
+        layout
+            .resize_divider(divider, snapped)
+            .map(SplitRatio::percent),
+        Some(50)
+    );
+
+    for width in [801, 1600, 1901] {
+        assert_eq!(layout.display_tiles(width, 600)[0].width, width / 2);
+    }
+
+    assert_eq!(
+        layout.resize_divider(divider, 403).map(SplitRatio::percent),
+        Some(50)
+    );
+    assert_eq!(layout.display_tiles(801, 600)[0].width, 403);
+
+    let mut drag = SplitDrag::new(divider, Point::default(), 404, 100);
+    drag.update(point(px(-74.), px(0.)), Modifiers::none());
+    assert_eq!(drag.offset, 404);
+    assert!(!drag.center_latched);
+}
+
+#[test]
+fn lean_split_positions() {
+    let deltas = [f32::MIN, -17., 0., 39., f32::MAX];
+
+    for trace in include_str!("../../../tests/fixtures/split.tsv").lines() {
+        let fields: Vec<i32> = trace.split('\t').map(|v| v.parse().unwrap()).collect();
+        let [span, share, start, saved, lo, hi, targets @ ..] = fields.as_slice() else {
+            panic!("incomplete split trace {trace}");
+        };
+
+        assert_eq!(targets.len(), deltas.len());
+        let stored = SplitRatio::at(*start, *span);
+        assert_eq!(f64::from(stored), f64::from(*saved) / 1_000_000., "{trace}");
+
+        for axis in [SplitAxis::Horizontal, SplitAxis::Vertical] {
+            let [first, second] = [1, 2].map(crate::test_pane);
+            let mut tree = SplitTree::Pane { pane: first };
+            assert!(tree.split(first, second, axis));
+            assert!(tree.resize_divider(
+                first,
+                second,
+                SplitRatio::try_from(f64::from(*share) / 1_000_000.).unwrap()
+            ));
+
+            let mut divider = None;
+            navigation::visit_layout(
+                &tree,
+                PaneBounds::new(*span, *span),
+                |_, _| {},
+                |split| divider = Some(*split),
+            );
+
+            let drag = SplitDrag::new(divider.unwrap(), Point::default(), 150, 160);
+            assert_eq!(drag.offset, *start, "{trace}");
+            assert_eq!(drag.limits, (*lo, *hi), "{trace}");
+
+            for (delta, target) in deltas.into_iter().zip(targets) {
+                let pointer = match axis {
+                    SplitAxis::Horizontal => point(px(delta), px(5.)),
+                    SplitAxis::Vertical => point(px(5.), px(delta)),
+                };
+                assert_eq!(drag.position(pointer), *target, "{trace} drag {delta}");
+            }
+        }
+    }
+}
+
+#[test]
+fn edge_resize_selects_the_boundary_across_nested_siblings() {
+    let mut pane_ids = kade_client::PaneIds::new();
+    let mut layout = Layout::new();
+    layout.add(&mut pane_ids);
+    layout.add(&mut pane_ids);
+    layout.add_pane_along(crate::test_pane(3), SplitAxis::Vertical);
+    let bounds = PaneBounds::new(1000, 800);
+    let resize = |layout: &Layout, edge, percent| {
+        keyboard_split(
+            layout,
+            bounds,
+            Adjustment::Edge(edge, PanePercent::try_from(percent).unwrap()),
+            |_| size(150, 100),
+        )
+        .map(|(drag, offset)| (drag.divider.axis, offset))
+    };
+    layout.focus_pane(crate::test_pane(3));
+    assert_eq!(
+        resize(&layout, Direction::Left, 60),
+        Some((SplitAxis::Horizontal, 400))
+    );
+    assert_eq!(
+        resize(&layout, Direction::Up, 75),
+        Some((SplitAxis::Vertical, 200))
+    );
+    assert_eq!(resize(&layout, Direction::Right, 70), None);
+    assert_eq!(resize(&layout, Direction::Down, 65), None);
+    layout.focus_pane(crate::test_pane(1));
+    assert_eq!(
+        resize(&layout, Direction::Right, 90),
+        Some((SplitAxis::Horizontal, 850))
+    );
+    assert_eq!(resize(&layout, Direction::Up, 50), None);
+}
