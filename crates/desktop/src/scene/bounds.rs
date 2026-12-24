@@ -3,6 +3,7 @@
 mod close;
 mod compact;
 mod fields;
+mod file_panes;
 mod groups;
 mod host;
 mod keyboard;
