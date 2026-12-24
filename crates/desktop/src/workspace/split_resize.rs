@@ -559,3 +559,6 @@ impl WorkspaceView {
         Some(ResizeTarget::Terminal { divider, hosted })
     }
 }
+
+#[cfg(test)]
+mod tests;
