@@ -36,6 +36,7 @@ mod updates;
 pub use crate::components::chrome::{metrics, sidebar_colors};
 pub use crate::components::navigation::PaneBounds;
 pub use crate::components::{Icons, Screen, WORKSPACE_SIDEBAR_WIDTH, invitation_qr};
+pub use crate::startup::run;
 use kade_config::theme;
 
 #[cfg(test)]
