@@ -435,3 +435,54 @@ impl Desktop {
         }
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "visual-tests")]
+#[gpui::test]
+fn a_removed_pane_still_releases_its_launch_turn(cx: &mut gpui::TestAppContext) {
+    use crate::{scene, session};
+    use gpui::{px, size};
+    use kade_client::session::structure::Reply;
+    use kade_protocol::api::catalog::WorkspaceSnapshot;
+    use kade_protocol::api::window::SplitDirection;
+    use kade_protocol::terminal::Geometry;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    cx.update(scene::prepare);
+    let root = cx.open_window(size(px(1100.), px(720.)), scene::new);
+    cx.update(|cx| {
+        let app = root.read(cx).unwrap().active(cx);
+        app.update(cx, |app, _| {
+            let id = session::test_tab("missing");
+            let mut data = session::catalog(session::TEST_BOOT, 1, &json!([{"name": "main"}]));
+            let block = session::scene_process("main").block;
+            data["windows"] = json!([{"id": id, "is_active":true, "focused_block_id":block,
+            "layout":{"name":"Main", "blocks":[block], "tree":{"k":"p","i":0}}}]);
+            let snapshot: WorkspaceSnapshot = serde_json::from_value(data).unwrap();
+            app.workspace.catalog.disconnect();
+            app.workspace
+                .catalog
+                .update(&Arc::new(snapshot.into()))
+                .unwrap();
+            let anchor = app.workspace.allocate_pane_id();
+            let pane = app.workspace.allocate_pane_id();
+            let target = LaunchTarget::Split {
+                anchor,
+                direction: SplitDirection::Right,
+                bounds: None,
+            };
+            let AdmittedLaunch { worker, submission } =
+                app.workspace.catalog.launch_pane(id, pane, target).unwrap();
+            let Submission::Send(ready) = submission else {
+                panic!("expected launch turn");
+            };
+            let request = ready.request().clone();
+            app.start_edit(ready);
+            assert_eq!(worker.take_grid(), Some(Geometry::INITIAL.into()));
+            let reply = Reply::Edited(request, Err(kade_client::Error::Canceled("Test")));
+            assert!(app.workspace.catalog.complete(reply).is_some());
+            assert!(!app.workspace.catalog.pending_write(id));
+        });
+    });
+}

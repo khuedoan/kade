@@ -288,3 +288,47 @@ impl WorkspaceView {
             })
     }
 }
+
+#[test]
+fn lean_focus_history() {
+    fn visit(key: char) -> Location {
+        let (host, id) = match key.to_ascii_lowercase() {
+            'a' => (1, 1),
+            'b' => (1, 2),
+            'c' => (2, 1),
+            _ => panic!("Unknown pane {key}"),
+        };
+
+        Location {
+            host: HostViewId::fixture(host),
+            pane: PaneFocus {
+                id: crate::test_pane(id),
+                scoped: key.is_ascii_uppercase(),
+            },
+        }
+    }
+
+    for line in include_str!("../../tests/fixtures/focus.tsv").lines() {
+        let [keys, entries, index] = line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+        let mut history = FocusHistory::default();
+
+        for key in keys.chars() {
+            match key {
+                '<' | '>' => {
+                    let step = if key == '<' { -1 } else { 1 };
+                    if let Some((index, _)) = history.adjacent(history.index, step) {
+                        history.index = index;
+                    }
+                }
+                _ => history.remember(visit(key)),
+            }
+        }
+
+        assert_eq!(
+            history.entries,
+            entries.chars().map(visit).collect::<Vec<_>>(),
+            "{line}"
+        );
+        assert_eq!(history.index, index.parse::<usize>().unwrap(), "{line}");
+    }
+}
