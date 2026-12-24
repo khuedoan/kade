@@ -2,6 +2,8 @@
 
 mod project;
 mod request;
+#[cfg(test)]
+mod tests;
 
 use self::project::{Launch, Project};
 use self::request::{Change, FolderArgument, Request};

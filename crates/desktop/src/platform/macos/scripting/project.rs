@@ -1,5 +1,8 @@
 //! Bind one `AppleScript` launch to the workspace that accepted it.
 
+#[cfg(test)]
+mod tests;
+
 use anyhow::{Result, ensure};
 use kade_client::api::{request_id, window_id};
 use kade_client::connection::hosts;
