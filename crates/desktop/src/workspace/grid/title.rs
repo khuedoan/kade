@@ -250,3 +250,112 @@ impl Cell {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Actions, Focus, Layout, Tool, metrics};
+
+    const SELECTED: Focus = Focus::Selected { highlight: true };
+
+    #[test]
+    fn a_new_split_reserves_all_actions_in_their_final_order() {
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        layout.add(&mut pane_ids);
+        let single = Actions::new(&layout).slots(400., SELECTED);
+        assert!(single.close.is_none());
+
+        let pane = layout.add(&mut pane_ids);
+        let slots = Actions::new(&layout).slots(400., SELECTED);
+        assert_eq!(
+            slots.leading,
+            [
+                Some(Tool::SplitRight),
+                Some(Tool::SplitDown),
+                Some(Tool::Float),
+                Some(Tool::Zoom)
+            ]
+        );
+        assert_eq!(slots.close, Some(Tool::ClosePane));
+
+        layout.toggle_floating(1120, 720);
+        assert!(layout.is_floating(pane));
+        let floating = Actions::new(&layout).slots(400., SELECTED);
+        assert_eq!(floating.leading[2], Some(Tool::Dock));
+        assert_eq!(floating.close, Some(Tool::ClosePane));
+    }
+
+    #[test]
+    fn a_zoomed_terminal_keeps_its_file_split_controls() {
+        use crate::workspace::grid::PaneViewport;
+
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        let terminal = layout.add(&mut pane_ids);
+        let mut branch = layout.clone();
+        branch.add(&mut pane_ids);
+        branch.focus_pane(terminal);
+        layout.expand(terminal, &branch);
+        layout.toggle_zoom();
+
+        let viewport = PaneViewport {
+            size: (1120, 720),
+            ..PaneViewport::default()
+        };
+        let grid = viewport.grid(&layout, None);
+        assert_eq!(grid.layers[0].tiles.len(), 1);
+        let actions = grid.title_actions.slots(400., SELECTED);
+        assert_eq!(actions.leading[2], Some(Tool::Float));
+        assert_eq!(actions.leading[3], Some(Tool::Restore));
+        assert_eq!(actions.close, Some(Tool::ClosePane));
+    }
+
+    #[test]
+    fn zoomed_pane_offers_restore() {
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        layout.add(&mut pane_ids);
+        layout.add(&mut pane_ids);
+
+        layout.toggle_zoom();
+
+        let restored = Actions::new(&layout).slots(400., SELECTED);
+        assert_eq!(restored.leading[3], Some(Tool::Restore));
+    }
+
+    #[test]
+    fn pane_actions_fit_and_leave_label_space_at_each_breakpoint() {
+        let mut pane_ids = kade_client::PaneIds::new();
+        let mut layout = Layout::new();
+        layout.add(&mut pane_ids);
+        layout.add(&mut pane_ids);
+
+        for width in 24_u16..=480 {
+            let width = f32::from(width);
+            let slots = Actions::new(&layout).slots(width, SELECTED);
+            assert_eq!(
+                slots.leading[0],
+                (width >= 220.).then_some(Tool::SplitRight)
+            );
+            assert_eq!(slots.leading[1], (width >= 220.).then_some(Tool::SplitDown));
+            assert_eq!(slots.leading[2], (width >= 288.).then_some(Tool::Float));
+            assert_eq!(slots.leading[3], (width >= 144.).then_some(Tool::Zoom));
+            assert_eq!(slots.close, (width >= 168.).then_some(Tool::ClosePane));
+
+            let count = 1
+                + slots.leading.into_iter().flatten().count()
+                + usize::from(slots.close.is_some());
+            let span = f32::from(u8::try_from(count).unwrap()) * metrics::PANE_BUTTON;
+            assert!(span <= width);
+            if width >= 144. {
+                assert!(width - span >= 96.);
+            }
+
+            for focus in [Focus::Normal, Focus::Dimmed] {
+                let inactive = Actions::new(&layout).slots(width, focus);
+                assert_eq!(inactive.leading, [None; 4]);
+                assert!(inactive.close.is_none());
+            }
+        }
+    }
+}
