@@ -460,3 +460,173 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) -> Result<()> {
     refresh(cx);
     Ok(())
 }
+
+#[gpui::test]
+fn settings_cursor_previews_then_saves_discards_and_resets(cx: &mut TestAppContext) {
+    exercise_cursor(cx).expect("cursor settings work through the settings window");
+}
+
+fn exercise_cursor(app: &mut TestAppContext) -> Result<()> {
+    use kade_config::theme::{CursorEffect, CursorEffectMotion};
+
+    app.update(scene::prepare);
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("config.lua"),
+        r#"return {terminal = {cursor_effect = "off", cursor_effect_motion = "animated"}}"#,
+    )?;
+    let directory = dir.path().to_owned();
+    let root = app.open_window(size(px(880.), px(676.)), |window, cx| {
+        SettingsView::new(
+            directory,
+            Err(anyhow::anyhow!("Test registration unavailable.")),
+            window,
+            cx,
+        )
+    });
+    let clock = app.executor();
+    let mut cx = VisualTestContext::from_window(root.into(), app);
+    refresh(&mut cx);
+    click(&mut cx, "settings-search")?;
+    cx.simulate_keystrokes("c u r s o r space e f f e c t");
+    refresh(&mut cx);
+    let before = preview_quads(&mut cx)?;
+    click(&mut cx, "settings-cursor-effect-trail")?;
+    clock.advance_clock(Duration::from_millis(360));
+    refresh(&mut cx);
+    assert!(
+        preview_quads(&mut cx)? > before,
+        "animation paints a trailing cursor"
+    );
+    click(&mut cx, "settings-cursor-motion-static")?;
+    assert_eq!(
+        preview_quads(&mut cx)?,
+        before,
+        "static motion removes the trail"
+    );
+    click(&mut cx, "settings-cursor-effect-gradient")?;
+    click(&mut cx, "settings-cursor-motion-static")?;
+    assert!(
+        preview_quads(&mut cx)? > before,
+        "the unsaved gradient paints in the terminal preview"
+    );
+    assert!(
+        !dir.path().join("desktop-settings.json").exists(),
+        "cursor choices stay in the draft"
+    );
+
+    click(&mut cx, "settings-reload")?;
+    assert_eq!(
+        preview_quads(&mut cx)?,
+        before,
+        "discard removes the preview gradient"
+    );
+    assert!(
+        cx.debug_bounds("settings-reset-cursor").is_none(),
+        "discard clears the cursor overrides"
+    );
+    click(&mut cx, "settings-cursor-effect-gradient")?;
+    click(&mut cx, "settings-cursor-motion-static")?;
+    click(&mut cx, "settings-save")?;
+    let saved = Input::read(dir.path())?.parse()?.0.terminal;
+    assert_eq!(
+        saved.cursor_effect,
+        CursorEffect::Gradient,
+        "save applies the selected effect"
+    );
+    assert_eq!(
+        saved.cursor_effect_motion,
+        CursorEffectMotion::Static,
+        "save applies the selected motion"
+    );
+
+    click(&mut cx, "settings-reset-cursor")?;
+    click(&mut cx, "settings-save")?;
+    let reset = Input::read(dir.path())?.parse()?.0.terminal;
+    assert_eq!(
+        reset.cursor_effect,
+        CursorEffect::Off,
+        "reset restores the Lua effect"
+    );
+    assert_eq!(
+        reset.cursor_effect_motion,
+        CursorEffectMotion::Animated,
+        "reset restores the Lua motion"
+    );
+    assert_eq!(
+        preview_quads(&mut cx)?,
+        before,
+        "the reset cursor paints without a decoration"
+    );
+    Ok(())
+}
+
+fn preview_quads(cx: &mut VisualTestContext) -> Result<usize> {
+    let bounds = cx
+        .debug_bounds("settings-terminal-preview")
+        .context("terminal preview")?;
+    Ok(cx.update(|window, _| {
+        let clip = bounds.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| clip.contains(&quad.bounds.center()))
+            .count()
+    }))
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn option_side_settings_save_and_restore_the_lua_choice(app: &mut TestAppContext) {
+    exercise_option_side_settings(app)
+        .expect("Option settings save the selected side and can restore Lua");
+}
+
+#[cfg(target_os = "macos")]
+fn exercise_option_side_settings(app: &mut TestAppContext) -> Result<()> {
+    use kade_config::key::option::OptionKeyBehavior;
+
+    app.update(scene::prepare);
+    let dir = tempfile::tempdir()?;
+    fs::write(
+        dir.path().join("config.lua"),
+        r#"return {terminal = {option_key = "left_alt"}}"#,
+    )?;
+    let directory = dir.path().to_owned();
+    let root = app.open_window(size(px(880.), px(676.)), |window, cx| {
+        SettingsView::new(
+            directory,
+            Err(anyhow::anyhow!("Test registration unavailable.")),
+            window,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), app);
+    refresh(&mut cx);
+    click(&mut cx, "settings-search")?;
+    cx.simulate_keystrokes("o p t i o n");
+    refresh(&mut cx);
+    click(&mut cx, "settings-option-right-alt")?;
+    click(&mut cx, "settings-save")?;
+    assert_eq!(
+        Input::read(dir.path())?.parse()?.0.terminal.option_key,
+        OptionKeyBehavior::RightAlt,
+        "the saved setting selects the right Option key"
+    );
+    let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(
+        dir.path().join("desktop-settings.json"),
+    )?)?;
+    assert_eq!(
+        saved["option_key"], "right_alt",
+        "the setting uses the Lua spelling"
+    );
+
+    click(&mut cx, "settings-option-reset")?;
+    click(&mut cx, "settings-save")?;
+    assert_eq!(
+        Input::read(dir.path())?.parse()?.0.terminal.option_key,
+        OptionKeyBehavior::LeftAlt,
+        "reset restores the left Option key from Lua"
+    );
+    Ok(())
+}
