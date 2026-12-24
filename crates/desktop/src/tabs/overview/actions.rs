@@ -172,3 +172,74 @@ fn ordered_selection(visible: &[WindowId], keys: &[WindowId]) -> Option<Vec<Wind
         .collect();
     (!selected.is_empty() && selected.len() == keys.len()).then_some(selected)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, DraggedSelection, Keystroke, Rc};
+    use crate::session::test_tab;
+
+    #[test]
+    fn close_marked_tabs_with_the_platform_delete_key() {
+        let closes = |key| {
+            matches!(
+                Action::from_key(&Keystroke::parse(key).unwrap()),
+                Some(Action::Close)
+            )
+        };
+
+        assert!(closes("delete") && closes("x"));
+        assert_eq!(closes("backspace"), cfg!(target_os = "macos"));
+
+        for key in [
+            "alt-backspace",
+            "ctrl-backspace",
+            "cmd-backspace",
+            "shift-delete",
+        ] {
+            assert!(!closes(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn lean_overview_drag() {
+        let ids = ["a", "b", "c"].map(test_tab);
+        let decode = |keys: &str| {
+            keys.trim_start_matches('-')
+                .bytes()
+                .map(|key| ids[usize::from(key - b'0')])
+                .collect::<Vec<_>>()
+        };
+
+        for line in include_str!("../../../tests/fixtures/overview-drag.tsv").lines() {
+            let [first, second, marked, allowed]: [&str; 4] =
+                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let mut current = Rc::new(ids[..2].to_vec());
+            let drag = DraggedSelection {
+                key: ids[0],
+                marked: Rc::clone(&current),
+            };
+
+            for event in [first, second] {
+                match event {
+                    "toggle0" => super::toggle(&mut current, ids[0]),
+                    "toggle1" => super::toggle(&mut current, ids[1]),
+                    "hide1" => {
+                        super::visible_selection(&mut current, |id| *id != ids[1]);
+                    }
+                    "hide2" => {
+                        super::visible_selection(&mut current, |id| *id != ids[2]);
+                    }
+                    "reopen" => current = Rc::default(),
+                    _ => panic!("invalid event {event}"),
+                }
+            }
+
+            let targets = ids
+                .into_iter()
+                .filter(|&id| drag.can_drop(&current, id))
+                .collect::<Vec<_>>();
+            assert_eq!(current.as_ref(), &decode(marked), "{line}");
+            assert_eq!(targets, decode(allowed), "{line}");
+        }
+    }
+}

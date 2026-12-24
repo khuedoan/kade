@@ -209,3 +209,71 @@ fn fit(metrics: &Metrics, grid: GridSize, width: f32, height: f32) -> Metrics {
         ..metrics.clone()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Pane, Viewport};
+    use crate::blocks::terminal;
+    use crate::blocks::terminal::FontSize;
+    use crate::layout::Tile;
+    use kade_protocol::terminal::GridSize;
+
+    #[test]
+    fn a_preview_requires_the_same_tiles_grid_offset_and_immutable_screen() {
+        let tile = Tile {
+            id: crate::test_pane(17),
+            x: 2,
+            y: 3,
+            width: 400,
+            height: 200,
+        };
+        let frame = terminal::Frame {
+            dimensions: GridSize::INITIAL,
+            ..terminal::Frame::default()
+        };
+
+        let previous = Pane {
+            tile,
+            frame: frame.clone(),
+        };
+        let mut next = Pane { tile, frame };
+        assert!(previous == next);
+
+        next.tile.x += 1;
+        assert!(previous != next);
+        next.tile = tile;
+
+        next.frame.dimensions.rows += 1;
+        assert!(previous != next);
+        next.frame.dimensions = GridSize::INITIAL;
+
+        next.frame.scroll_offset = 0.25;
+        assert!(previous != next);
+        next.frame.scroll_offset = 0.;
+
+        next.frame.screen = Viewport::default();
+        assert!(previous != next);
+    }
+
+    #[test]
+    fn preview_fits_the_whole_terminal_without_stretching_cells() {
+        let base = terminal::font_metrics(FontSize::DEFAULT);
+        let frame: terminal::Frame = terminal::Frame {
+            dimensions: GridSize::INITIAL,
+            scroll_offset: 1.,
+            ..terminal::Frame::default()
+        };
+
+        for (width, height) in [(320., 100.), (120., 320.)] {
+            let metrics = super::fit(&base, frame.dimensions, width, height);
+            let grid = frame.grid_pixels(&metrics);
+            assert!(f32::from(grid.width) <= width + 0.01);
+            assert!(f32::from(grid.height) <= height + 0.01);
+            assert_eq!(f32::from(grid.height), 24. * metrics.line_height);
+
+            let scale = metrics.font_size / base.font_size;
+            assert!((scale - metrics.line_height / base.line_height).abs() < 0.001);
+            assert!((scale - metrics.cell_width / base.cell_width).abs() < 0.001);
+        }
+    }
+}
