@@ -267,3 +267,148 @@ fn the_alert_owner_honors_mute_before_it_opens_the_tab(cx: &mut TestAppContext) 
         ["Build", "Program reported an error"]
     );
 }
+
+fn job_alert(cx: &mut TestAppContext, owner: &Entity<Desktop>) -> gpui::SharedString {
+    report(cx, owner, vec![row("job", Working)]);
+    report(cx, owner, vec![row("job", Blocked)]);
+    let shown = cx.shown_system_notifications();
+    assert_eq!(shown.len(), 1, "one alert for the blocked job");
+    shown[0].tag.clone()
+}
+
+fn click_job_alert(cx: &TestAppContext, tag: &str, expected: &Entity<Desktop>) {
+    cx.update(|cx| open_alert(tag, cx));
+    cx.read(|cx| {
+        let app = expected.read(cx);
+        assert_eq!(
+            cx.active_window(),
+            Some(app.machines.host_window(cx).expect("live window").into()),
+            "bring the window showing Job forward"
+        );
+        let pane = app.workspace.focused_pane().expect("focused Job pane");
+        assert_eq!(
+            app.workspace.panes()[&pane].process,
+            Some(scene_process("job")),
+            "focus the process that sent the alert"
+        );
+    });
+}
+
+#[gpui::test]
+fn an_alert_opens_the_window_already_showing_the_reporting_pane(cx: &mut TestAppContext) {
+    let Windows { owner, second, .. } = windows(cx);
+    window(cx, &second).update(|w, cx| w.draw(cx).clear(cx));
+    let tag = job_alert(cx, &owner);
+    window(cx, &owner).update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    click_job_alert(cx, &tag, &second);
+    cx.read(|cx| {
+        let first = &owner.read(cx).workspace;
+        assert_eq!(first.tabs().current().id, MAIN_WINDOW);
+        assert!(first.attached_pane("job").is_none());
+    });
+}
+
+#[gpui::test]
+fn an_alert_prefers_the_front_window_when_both_show_the_pane(cx: &mut TestAppContext) {
+    let Windows { owner, second, .. } = windows(cx);
+    let tag = job_alert(cx, &owner);
+    assert!(run(cx, &owner, Command::OpenTab(test_tab("job"))));
+    for view in [&owner, &second] {
+        window(cx, view).update(|w, cx| {
+            w.draw(cx).clear(cx);
+            w.activate_window();
+        });
+        cx.run_until_parked();
+    }
+    window(cx, &second).deactivate_window();
+    cx.run_until_parked();
+    click_job_alert(cx, &tag, &second);
+    window(cx, &owner).update(|w, _| w.activate_window());
+    click_job_alert(cx, &tag, &owner);
+}
+
+#[gpui::test]
+fn an_alert_skips_an_unrelated_host_feed_with_the_same_ids(cx: &mut TestAppContext) {
+    let Windows { owner, second, .. } = windows(cx);
+    let tag = job_alert(cx, &owner);
+    let unrelated = windows(cx);
+    window(cx, &unrelated.second).update(|w, cx| {
+        w.draw(cx).clear(cx);
+        w.activate_window();
+    });
+    click_job_alert(cx, &tag, &second);
+}
+
+#[gpui::test]
+fn an_alert_uses_the_front_window_if_no_view_shows_the_pane(cx: &mut TestAppContext) {
+    let Windows { owner, second, .. } = windows(cx);
+    window(cx, &second).update(|w, cx| w.draw(cx).clear(cx));
+    let tag = job_alert(cx, &owner);
+    assert!(run(cx, &second, Command::OpenTab(MAIN_WINDOW)));
+    window(cx, &second).update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    click_job_alert(cx, &tag, &second);
+    cx.read(|cx| {
+        let first = &owner.read(cx).workspace;
+        assert_eq!(first.tabs().current().id, MAIN_WINDOW);
+        assert!(first.attached_pane("job").is_none());
+    });
+    assert!(run(cx, &second, Command::OpenTab(MAIN_WINDOW)));
+    window(cx, &owner).update(|w, _| w.activate_window());
+    cx.run_until_parked();
+    click_job_alert(cx, &tag, &owner);
+    cx.read(|cx| {
+        let other = &second.read(cx).workspace;
+        assert_eq!(other.tabs().current().id, MAIN_WINDOW);
+        assert!(other.attached_pane("job").is_some());
+    });
+}
+
+#[gpui::test]
+fn an_alert_uses_the_owner_after_the_other_window_closes(cx: &mut TestAppContext) {
+    let Windows { owner, second, .. } = windows(cx);
+    let tag = job_alert(cx, &owner);
+    window(cx, &second).update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    click_job_alert(cx, &tag, &owner);
+}
+
+#[gpui::test]
+fn a_stale_alert_cannot_activate_a_window_still_showing_the_old_process(cx: &mut TestAppContext) {
+    let Windows { owner, second, .. } = windows(cx);
+    window(cx, &second).update(|w, cx| w.draw(cx).clear(cx));
+    let tag = job_alert(cx, &owner);
+    change_terminals(cx, &owner, |terminals| {
+        let job = terminals
+            .iter_mut()
+            .find(|pane| pane.name == "job")
+            .unwrap();
+        job.process_id = scene_process("replacement").process;
+    });
+    cx.update(|cx| open_alert(&tag, cx));
+    cx.read(|cx| {
+        assert!(cx.active_window().is_none());
+        assert!(owner.read(cx).workspace.attached_pane("job").is_none());
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_dock_follows_mute_without_another_report_or_a_local_screen(cx: &mut TestAppContext) {
+    use crate::platform::macos::badge;
+
+    let Windows { owner, second, .. } = windows(cx);
+    owner.update(cx, |app, cx| {
+        let settings = &mut app.settings.config.workspace;
+        settings.macos_activity_badge = true;
+        badge::configure(cx, settings);
+    });
+    report(cx, &owner, vec![row("job", Blocked), row("main", Error)]);
+    assert_eq!(cx.read(badge::shown), 2);
+    assert!(run(cx, &second, Builtin::MuteTab));
+    assert_eq!(cx.read(badge::shown), 1);
+    assert!(run(cx, &second, Builtin::UnmuteTab));
+    assert_eq!(cx.read(badge::shown), 2);
+}
