@@ -5,6 +5,7 @@ mod compact;
 mod fields;
 mod file_panes;
 mod file_playback;
+mod files;
 mod groups;
 mod host;
 mod keyboard;
