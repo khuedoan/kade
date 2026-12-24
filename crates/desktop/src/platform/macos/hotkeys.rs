@@ -45,6 +45,12 @@ struct Hotkeys {
 impl Global for Hotkeys {}
 
 impl Hotkeys {
+    fn trigger(&self, id: u32) -> Option<Trigger> {
+        self.bindings
+            .iter()
+            .find_map(|(key, trigger)| (key.id() == id).then_some(*trigger))
+    }
+
     fn replace(&mut self, next: Bindings) -> Result<()> {
         if next == self.bindings {
             return Ok(());
@@ -80,4 +86,24 @@ impl Hotkeys {
 
 pub(super) fn apply(settings: &Workspace, cx: &mut App) -> Result<()> {
     cx.global_mut::<Hotkeys>().replace(parse(settings)?)
+}
+
+pub(super) fn install(cx: &mut App) {
+    cx.set_global(Hotkeys::default());
+    let (send, receive) = async_channel::bounded(8);
+    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+        if event.state == HotKeyState::Pressed && send.try_send(event.id).is_err() {
+            tracing::warn!("Cannot deliver global shortcut");
+        }
+    }));
+    cx.spawn(async move |cx| {
+        while let Ok(id) = receive.recv().await {
+            cx.update(|cx| match cx.global::<Hotkeys>().trigger(id) {
+                Some(Trigger::Visibility) => super::toggle_visibility(cx),
+                Some(Trigger::QuickTerminal) => Activate(Some(Builtin::QuickTerminal)).run(cx),
+                None => {}
+            });
+        }
+    })
+    .detach();
 }

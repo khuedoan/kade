@@ -38,6 +38,28 @@ impl Desktop {
         self.show_session(Some(id), cx);
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn show_linked_session(&mut self, id: SessionId, cx: &mut Context<Self>) {
+        self.overlay
+            .dismiss_palette(&mut self.workspace, &mut self.input);
+        self.workspace.reveal_session(id);
+        self.workspace.set_session_scope(&mut self.input, Some(id));
+
+        let workspace = &mut self.workspace;
+        if !workspace.active_tab_in_scope()
+            && let Some(entry) = workspace
+                .catalog
+                .selected_window(workspace.tabs.current().id, Some(id), None)
+                .cloned()
+        {
+            self.show_host_window(entry);
+        }
+
+        self.workspace.focus_on_input = self.workspace.focused_pane();
+        self.sidebar.request_tab_reveal();
+        cx.notify();
+    }
+
     pub(crate) fn show_session(&mut self, session: Option<SessionId>, cx: &Context<Self>) {
         self.workspace.cancel_session_save();
         let was_visible = self.workspace.active_tab_in_scope();

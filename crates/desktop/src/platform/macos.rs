@@ -29,6 +29,7 @@ use raw_window_handle::RawWindowHandle;
 use std::env;
 use std::rc::Rc;
 use std::slice;
+use std::time::Duration;
 
 pub(crate) fn alignment_feedback() {
     use objc2_app_kit::NSHapticFeedbackPerformer as _;
@@ -120,6 +121,92 @@ fn front_window(cx: &App) -> Option<WindowHandle<HostDeck>> {
         .find_map(|window| window.downcast::<HostDeck>())
 }
 
+fn is_active(cx: &App) -> bool {
+    let mtm = MainThreadMarker::new().expect("GPUI runs on the main thread");
+    NSApplication::sharedApplication(mtm).isActive() && cx.active_window().is_some()
+}
+
+pub(crate) fn reopen(cx: &mut App) {
+    Activate(None).run(cx);
+}
+
+fn toggle_visibility(cx: &mut App) {
+    if front_window(cx).is_some() && is_active(cx) {
+        cx.hide();
+    } else {
+        Activate(None).run(cx);
+    }
+}
+
+impl Activate {
+    fn run(&self, cx: &mut App) {
+        if let Some(window) = front_window(cx) {
+            Self::show(window, self.0, cx);
+        } else if cx.has_global::<RemoteConnections>()
+            && let Some(opening) = HostDeck::reopen(cx)
+        {
+            let action = self.0.filter(|action| *action != Builtin::NewWindow);
+            cx.spawn(async move |cx| match opening.await {
+                Ok(window) => cx.update(|cx| Self::after_reopen(window, action, cx)),
+                Err(error) => tracing::warn!(%error, "Cannot reopen Kade"),
+            })
+            .detach();
+        }
+    }
+
+    fn after_reopen(window: WindowHandle<HostDeck>, action: Option<Builtin>, cx: &mut App) {
+        let Some(command @ (Builtin::NewTab | Builtin::NewSession | Builtin::QuickTerminal)) =
+            action
+        else {
+            return Self::show(window, action, cx);
+        };
+        Self::show(window, None, cx);
+        HostDeck::defer(window, cx, move |deck, w, cx| {
+            let view = deck.active(cx);
+            if view.read(cx).workspace.catalog().connected() {
+                view.update(cx, |app, cx| app.menu_command(&MenuCommand(command), w, cx));
+                return;
+            }
+
+            let mut pending = Some(command);
+            let subscription = cx.observe_in(&view, w, move |deck, view, w, cx| {
+                if deck.active(cx) != view {
+                    pending = None;
+                } else if view.read(cx).workspace.catalog().connected()
+                    && let Some(command) = pending.take()
+                {
+                    view.update(cx, |app, cx| app.menu_command(&MenuCommand(command), w, cx));
+                }
+            });
+            let timeout = cx.background_executor().timer(Duration::from_secs(5));
+            cx.spawn(async move |_, _| {
+                timeout.await;
+                drop(subscription);
+            })
+            .detach();
+        });
+    }
+
+    fn show(window: WindowHandle<HostDeck>, action: Option<Builtin>, cx: &mut App) {
+        let active = action == Some(Builtin::QuickTerminal) && is_active(cx);
+        cx.activate(true);
+        HostDeck::defer(window, cx, move |deck, w, cx| {
+            w.activate_window();
+            if let Some(action) = action {
+                deck.active(cx).update(cx, |app, cx| {
+                    if action == Builtin::QuickTerminal
+                        && !active
+                        && app.workspace.quick_terminal_active()
+                    {
+                        return;
+                    }
+                    app.menu_command(&MenuCommand(action), w, cx);
+                });
+            }
+        });
+    }
+}
+
 struct MenuBar(Retained<NSStatusItem>);
 
 impl Global for MenuBar {}
@@ -183,6 +270,18 @@ pub(crate) fn configure(
     MenuBar::update(cx, settings.macos_icon);
     badge::configure(cx, settings);
     Ok(())
+}
+
+pub(crate) fn install(cx: &mut App) {
+    update_motion_preference(cx);
+    hotkeys::install(cx);
+    scripting::install(cx);
+    cx.on_action(Activate::run);
+
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
 }
 const WINDOW_SHORTCUTS: [(&str, &str); 5] = [
     ("cmd+q", "Quit Kade"),

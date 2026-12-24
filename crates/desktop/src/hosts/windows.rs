@@ -176,6 +176,16 @@ impl HostDeck {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn reopen(cx: &mut App) -> Option<Task<anyhow::Result<WindowHandle<Self>>>> {
+        let windows = OpenWindows::get(cx);
+        if windows.opening != 0 || !windows.live.is_empty() {
+            return None;
+        }
+        let request = windows.last.clone()?;
+        Some(Self::open_windows(cx, vec![request]))
+    }
+
     pub(super) fn watch_window(&self, request: WindowSpec, w: &mut Window, cx: &mut Context<Self>) {
         let id = w.window_handle().window_id();
         let windows = OpenWindows::get(cx);
