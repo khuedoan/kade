@@ -602,3 +602,6 @@ mod tests {
         assert!(lookup("cmd-alt-t").is_none());
     }
 }
+
+#[cfg(all(test, feature = "visual-tests"))]
+mod windows;
