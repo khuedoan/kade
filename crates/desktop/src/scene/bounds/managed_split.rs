@@ -604,3 +604,295 @@ fn a_swap_follows_the_latest_published_order(cx: &mut TestAppContext) {
         assert_eq!(after.focus, Some(pane), "lost the dragged pane");
     }
 }
+
+#[gpui::test(iterations = 3)]
+fn canceling_dependent_splits_preserves_the_tab_refusal(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("isolated host");
+    let remote = Host::directory(directory.path()).expect("workspace directory");
+    let mut desk = host::with_hosts(cx, [remote], false);
+    managed_pair(&mut desk, "auto_balance");
+    let before = desk.state();
+
+    desk.act(Builtin::NewTab);
+    let first = desk.state().focus.expect("new tab");
+    let request = desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        let tab = app.workspace.tabs().current().id;
+        assert!(
+            desk.driver.take_launch_size(first, cx).is_some(),
+            "missing create"
+        );
+        app.workspace
+            .catalog()
+            .write_in_flight(tab)
+            .expect("an active request")
+            .clone()
+    });
+
+    desk.act(Builtin::Split(SplitDirection::Right));
+    let second = desk.state().focus.expect("first split");
+    desk.act(Builtin::Split(SplitDirection::Down));
+    let third = desk.state().focus.expect("second split");
+    assert_eq!(
+        desk.state().panes.len(),
+        3,
+        "dependent panes must be visible"
+    );
+    desk.cx.update(|_, cx| {
+        for id in [second, third] {
+            assert_eq!(
+                desk.driver.take_launch_size(id, cx),
+                None,
+                "split overtook the create"
+            );
+        }
+    });
+
+    let error = refused("Could not save the tab: Read-only workspace");
+    apply(
+        &mut desk,
+        Event::Structure(Reply::Edited(request.clone(), Err(error))),
+    );
+    for id in [first, third, second] {
+        let failed = failed_launch(&mut desk, id, None);
+        apply(&mut desk, failed);
+        desk.cx.update(|_, cx| {
+            let app = desk.driver.desktop.read(cx);
+            assert_eq!(
+                app.feedback.current_message(),
+                Some("Could not save the tab: Read-only workspace")
+            );
+            assert!(
+                !app.workspace.panes().contains_key(&id),
+                "abandoned pane still open"
+            );
+            assert!(
+                !app.workspace.catalog().pending_write(request.tab()),
+                "create still pending"
+            );
+        });
+    }
+
+    let restored = desk.state();
+    assert_eq!(restored.tab, before.tab);
+    assert_eq!(restored.tabs, before.tabs);
+    assert_eq!(restored.focus, before.focus);
+}
+
+#[gpui::test]
+fn a_local_file_follows_a_managed_terminal_without_publishing_the_split(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("isolated host");
+    let remote = Host::directory(directory.path()).expect("workspace directory");
+    let mut desk = host::with_hosts(cx, [remote], false);
+    let policy = "anchor_only";
+    let mut tab = managed_pair(&mut desk, policy);
+    let anchor = desk.state().focus.expect("terminal");
+    let file = super::file_panes::open_file(&mut desk);
+    let initial = desk.bounds("file-tile-3");
+    desk.act(Builtin::Resize(SplitStep::Grow));
+    assert_ne!(initial, desk.bounds("file-tile-3"));
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert_eq!(app.workspace.shared_layout(0), tab);
+        assert!(
+            !app.workspace.catalog().pending_write(TAB),
+            "published a file resize"
+        );
+    });
+
+    tab.tree.swap_panes(0, 1);
+    apply(&mut desk, Event::Catalog(snapshot(tab, 2, policy)));
+    let moved = desk.bounds("file-tile-3");
+    assert!(moved.left() < initial.left(), "file stayed behind");
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert_eq!(app.workspace.file_panes().anchor(file), anchor);
+        assert_eq!(app.workspace.focused_display_pane(), Some(file));
+        assert!(!app.workspace.catalog().pending_write(TAB));
+    });
+
+    desk.act(Builtin::Split(SplitDirection::Right));
+    let state = desk.state();
+    let id = state.focus.expect("new terminal");
+    let sent = desk.cx.update(|_, cx| desk.driver.take_launch_size(id, cx));
+    let tile = state
+        .panes
+        .iter()
+        .find(|pane| pane.id == id)
+        .expect("visible split");
+    assert_eq!(sent, Some(tile.grid), "launched with the wrong grid");
+}
+
+#[gpui::test(iterations = 3)]
+fn only_an_explicit_host_focus_request_leaves_a_local_file(cx: &mut TestAppContext) {
+    use kade_protocol::api::catalog::FocusRequest;
+
+    let directory = tempfile::tempdir().expect("isolated host");
+    let remote = Host::directory(directory.path()).expect("workspace directory");
+    let mut desk = host::with_hosts(cx, [remote], false);
+    let policy = "anchor_only";
+    let tab = managed_pair(&mut desk, policy);
+    let anchor = desk.state().focus.expect("terminal");
+    let name = desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, _| {
+            app.workspace.select_view();
+            app.workspace.panes()[&anchor].resource.clone()
+        })
+    });
+    let file = super::file_panes::open_file(&mut desk);
+
+    apply(&mut desk, Event::Catalog(snapshot(tab.clone(), 2, policy)));
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert_eq!(app.workspace.focused_display_pane(), Some(file));
+        desk.driver.drain(anchor, cx).expect("earlier input");
+    });
+
+    let mut next = snapshot(tab, 3, policy);
+    next.catalog.focus = Some(FocusRequest {
+        block_id: session::scene_process(&name).block,
+        revision: 3,
+    });
+    apply(&mut desk, Event::Catalog(next));
+    desk.cx.simulate_keystrokes("k");
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert_eq!(app.workspace.focused_pane(), Some(anchor));
+        assert!(
+            app.workspace.file_panes().get(file).is_some(),
+            "file was closed"
+        );
+        let sent = desk.driver.drain(anchor, cx).expect("shell input");
+        assert!(sent.iter().any(|event| {
+            event.key_event().is_some_and(|key| {
+                key.text.as_deref() == Some("k") && key.action == KeyAction::Press
+            })
+        }));
+    });
+}
+
+#[gpui::test(iterations = 3)]
+fn a_managed_file_requires_a_permitted_raise_to_restore_its_float(cx: &mut TestAppContext) {
+    use kade_protocol::api::window::{FloatingBounds, FloatingPane};
+
+    for connected in [false, true] {
+        let directory = tempfile::tempdir().expect("isolated host");
+        let remote = Host::directory(directory.path()).expect("workspace directory");
+        let mut desk = host::with_hosts(cx, [remote], false);
+        let policy = "anchor_only";
+        let mut tab = managed_pair(&mut desk, policy);
+        let anchor = desk.state().focus.expect("terminal");
+        let index = desk.cx.update(|_, cx| {
+            let app = desk.driver.desktop.read(cx);
+            let name = &app.workspace.panes()[&anchor].resource;
+            tab.blocks.iter().position(|id| id == name).expect("anchor")
+        });
+        let file = super::file_panes::open_file(&mut desk);
+        tab.floating.push(FloatingPane {
+            pane: u8::try_from(index).unwrap(),
+            splits: Vec::new(),
+            bounds: FloatingBounds {
+                x: 24,
+                y: 24,
+                width: 600,
+                height: 350,
+            },
+            minimized: true,
+        });
+        apply(&mut desk, Event::Catalog(snapshot(tab, 2, policy)));
+        if !connected {
+            apply(&mut desk, Event::CatalogUnavailable);
+        }
+
+        desk.cx.update(|_, cx| {
+            desk.driver.desktop.update(cx, |app, cx| {
+                let before = app.workspace.focused_display_pane();
+                assert_ne!(before, Some(file));
+                assert_eq!(app.workspace.layout().last_minimized(), Some(anchor));
+                app.focus_id(file, cx);
+                assert_eq!(app.workspace.catalog().pending_write(TAB), connected);
+                assert_eq!(
+                    app.workspace.focused_display_pane(),
+                    if connected { Some(file) } else { before }
+                );
+                assert_eq!(
+                    app.workspace.layout().last_minimized(),
+                    (!connected).then_some(anchor)
+                );
+            });
+        });
+    }
+}
+
+#[gpui::test]
+fn only_a_confirmed_launch_can_set_the_name_of_an_unpublished_tab(cx: &mut TestAppContext) {
+    for epoch in [RUN, NEXT_BOOT] {
+        let directory = tempfile::tempdir().expect("isolated host");
+        let remote = Host::directory(directory.path()).expect("workspace directory");
+        let mut desk = host::with_hosts(cx, [remote], false);
+        managed_pair(&mut desk, "auto_balance");
+        desk.act(Builtin::NewTab);
+
+        let (request, mut entry, process) = desk.cx.update(|_, cx| {
+            let app = desk.driver.desktop.read(cx);
+            let id = app.workspace.tabs().current().id;
+            let tab = app.workspace.shared_layout(app.workspace.tabs().active());
+            let terminal = session::scene_process(&tab.blocks[0]);
+            let entry = session::scene_window(id, tab);
+            (
+                app.workspace
+                    .catalog()
+                    .write_in_flight(entry.id)
+                    .expect("an active request")
+                    .clone(),
+                entry,
+                terminal,
+            )
+        });
+        let terminal = desk.state().focus.unwrap();
+        let original = desk.cx.update(|_, cx| {
+            desk.driver
+                .desktop
+                .read(cx)
+                .workspace
+                .catalog()
+                .tab(TAB)
+                .unwrap()
+                .layout
+                .name
+                .clone()
+        });
+        entry.layout.automatic_name = false;
+        let expected = if epoch == RUN {
+            "Remote title"
+        } else {
+            &original
+        };
+
+        for name in ["Remote title", "Duplicate"] {
+            entry.layout.name = name.to_owned();
+            let version = CatalogVersion { epoch, revision: 2 };
+            apply(
+                &mut desk,
+                Event::Structure(Reply::Registered {
+                    terminal: PaneBinding {
+                        pane: terminal,
+                        process,
+                    },
+                    request: request.clone(),
+                    entry: entry.clone(),
+                    version,
+                }),
+            );
+
+            desk.cx.update(|_, cx| {
+                let app = desk.driver.desktop.read(cx);
+                assert_eq!(
+                    app.workspace.tabs().current().name,
+                    expected,
+                    "{epoch} sent {name}"
+                );
+            });
+        }
+    }
+}
