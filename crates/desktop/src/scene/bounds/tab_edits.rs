@@ -1,3 +1,5 @@
+mod hosts;
+
 use super::{Builtin, Event, HostEvent, REFRESH, Workspace, WorkspaceSnapshot};
 use crate::actions::{Command, OtherTabs};
 use crate::session::{NEXT_BOOT, refused};
