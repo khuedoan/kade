@@ -160,3 +160,7 @@ pub(crate) fn show(cx: &mut App) {
     })
     .detach();
 }
+
+#[cfg(test)]
+#[cfg(feature = "visual-tests")]
+mod tests;
