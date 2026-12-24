@@ -7,6 +7,8 @@ use crate::window::overlay::Overlay;
 use crate::workspace::WorkspaceView;
 use gpui::Context;
 use kade_client::PaneId;
+#[cfg(test)]
+use kade_paths::directories::Directory;
 use kade_protocol::ProcessRef;
 use std::path::Path;
 use std::slice;
@@ -198,5 +200,30 @@ impl Palette {
         }
 
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_paths_keep_posix_separators() {
+        let palette = Palette {
+            page: Page::Directory {
+                action: DirectoryAction::OpenTab,
+                listing: Some(Directory {
+                    path: "/home".into(),
+                    names: vec!["builder".into()],
+                    files: None,
+                    truncated: false,
+                }),
+            },
+            ..Default::default()
+        };
+
+        let rows = palette.directory_items();
+        assert!(matches!(&rows[1].0,Command::BrowseDirectory(_, parent) if parent=="/"));
+        assert!(matches!(&rows[2].0,Command::BrowseDirectory(_, child) if child=="/home/builder"));
     }
 }

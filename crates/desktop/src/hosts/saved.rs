@@ -211,3 +211,90 @@ impl Palette {
             .collect()
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hosts::preferences::test_host;
+    use kade_config::commands::Builtin;
+
+    #[test]
+    fn lean_saved_host_refreshes() {
+        let hosts = |ids: &str| {
+            ids.bytes()
+                .map(|id| test_host(id - b'a', "Same name"))
+                .collect::<Vec<_>>()
+        };
+
+        for line in include_str!("../../tests/fixtures/saved-hosts.tsv").lines() {
+            let [notice, reply, shown, row, status]: [&str; 5] =
+                line.split('\t').collect::<Vec<_>>().try_into().unwrap();
+
+            for mode in [
+                Page::Hosts(HostAction::Open, hosts("ab")),
+                Page::Hosts(HostAction::Forget, hosts("ab")),
+            ] {
+                let mut palette = Palette::new(mode);
+                let chosen = palette.saved_host_items("")[1].0.clone();
+                palette.select(1, Some(chosen));
+                palette.notice = (!notice.is_empty()).then(|| notice.into());
+
+                palette.update_saved_hosts(if reply == "!" {
+                    Err(kade_client::Error::Denied)
+                } else {
+                    Ok(hosts(reply))
+                });
+
+                assert!(palette.saved_hosts() == hosts(shown), "{line}");
+                assert_eq!(palette.notice.as_deref().unwrap_or("-"), status, "{line}");
+
+                let rows = palette.saved_host_items("");
+                assert_eq!(
+                    palette.selected_row(&rows),
+                    (row != "-").then(|| row.parse().unwrap()),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn forget_confirmation_defaults_to_cancel_and_keeps_the_selected_key() {
+        let key = test_host(0, "Build").key;
+        let palette = Palette::new(Page::Answer(Confirmation::Forget(
+            key.clone(),
+            "Build".into(),
+        )));
+        assert!(!palette.has_query());
+        assert!(matches!(
+            palette.forget_action(&key),
+            Some(HostAction::Open)
+        ));
+        assert!(palette.forget_action(&test_host(1, "Build").key).is_none());
+
+        let Page::Answer(items) = &palette.page else {
+            panic!("expected confirmation")
+        };
+        assert!(
+            matches!(items.items().as_slice(),[(Command::Action(Builtin::RemoteHosts),"Cancel",""),(Command::RemoveSavedHost(id),"Forget on this device","")] if *id==key)
+        );
+    }
+
+    #[test]
+    fn saved_host_search_combines_label_words_and_id_prefix() {
+        let host = test_host(0, "Build machine");
+        let key = host.key.clone();
+        let palette = Palette::new(Page::Hosts(HostAction::Open, vec![host]));
+
+        for query in [
+            "machine build",
+            &format!("{} machine", &key.id().as_str()[..3]),
+        ] {
+            assert!(matches!(
+                palette.saved_host_items(query).as_slice(),
+                [(Command::OpenSavedHost(id), "Build machine", "Open machine")] if *id == key
+            ));
+        }
+
+        assert!(palette.saved_host_items("123 machine").is_empty());
+    }
+}
