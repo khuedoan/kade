@@ -454,3 +454,208 @@ fn selection_and_deletion_follow_words_and_line_ends(cx: &mut TestAppContext) {
     });
     assert_eq!(desk.state().find.as_deref(), Some("a"));
 }
+
+#[gpui::test]
+fn shift_click_selects_from_the_keyboard_anchor(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.act(Builtin::FindTerminalText);
+    desk.cx.simulate_keystrokes("a b c d e home right");
+    let mut ime = input(&mut desk.cx);
+    let point = desk.cx.update(|window, cx| {
+        let point = ime.bounds_for_range(4..4, window, cx).unwrap().center();
+        assert_eq!(ime.character_index_for_point(point, window, cx), Some(4));
+        point
+    });
+    desk.cx.simulate_click(point, Modifiers::shift());
+    desk.cx.simulate_keystrokes("x");
+    assert_eq!(desk.state().find.as_deref(), Some("axe"));
+}
+
+#[gpui::test]
+fn word_right_uses_the_host_keyboard_convention(cx: &mut TestAppContext) {
+    use gpui::{OperatingSystem, PlatformInfo, PlatformTarget};
+
+    let mut desk = Workspace::open(cx);
+    desk.act(Builtin::FindTerminalText);
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        ime.replace_text_in_range(None, "one, two", window, cx);
+    });
+    for (os, key, end) in [
+        (OperatingSystem::Mac, "alt-shift-right", 3),
+        (OperatingSystem::Linux, "ctrl-shift-right", 5),
+    ] {
+        cx.set_platform_info(PlatformInfo {
+            os,
+            target: PlatformTarget::Native,
+        });
+        desk.cx.simulate_keystrokes("home");
+        desk.cx.simulate_keystrokes(key);
+        desk.cx.update(|window, cx| {
+            let selection = ime.selected_text_range(false, window, cx).unwrap();
+            assert_eq!(selection.range, 0..end, "{os:?}");
+            assert!(!selection.reversed);
+        });
+    }
+}
+
+#[gpui::test]
+fn deactivation_discards_only_the_mark_and_retires_the_handler(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.cx.update(|window, _| window.activate_window());
+    desk.act(Builtin::FindTerminalText);
+    desk.cx.simulate_keystrokes("a b shift-left");
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        assert!(window.is_window_active());
+        ime.replace_and_mark_text_in_range(None, "候補", None, window, cx);
+    });
+    desk.cx.deactivate_window();
+    desk.refresh(REFRESH);
+    desk.cx.update(|window, cx| {
+        assert!(!window.is_window_active());
+        ime.replace_text_in_range(None, "late", window, cx);
+        window.activate_window();
+    });
+    desk.refresh(REFRESH);
+    let mut next = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        assert!(!ime.accepts_text_input(window, cx));
+        assert_eq!(next.marked_text_range(window, cx), None);
+        assert_eq!(
+            next.selected_text_range(false, window, cx).unwrap().range,
+            1..2
+        );
+        next.replace_text_in_range(None, "好", window, cx);
+    });
+    assert_eq!(desk.state().find.as_deref(), Some("a好"));
+}
+
+#[gpui::test]
+fn explicit_utf16_ranges_include_the_previous_mark(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.act(Builtin::FindTerminalText);
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        ime.replace_text_in_range(None, "🐈東京x", window, cx);
+        ime.replace_text_in_range(Some(1..2), "invalid", window, cx);
+        ime.replace_and_mark_text_in_range(Some(2..4), "ひら", Some(0..1), window, cx);
+        ime.replace_and_mark_text_in_range(Some(3..4), "らがな", Some(3..3), window, cx);
+        assert_eq!(ime.marked_text_range(window, cx), Some(3..6));
+        assert_eq!(
+            ime.text_for_range(0..7, &mut None, window, cx).as_deref(),
+            Some("🐈ひらがなx")
+        );
+        ime.replace_text_in_range(Some(3..6), "ラガナ", window, cx);
+        ime.unmark_text(window, cx);
+    });
+    assert_eq!(desk.state().find.as_deref(), Some("🐈ひラガナx"));
+}
+
+#[gpui::test]
+fn an_altgr_character_precedes_a_physical_shortcut(cx: &mut TestAppContext) {
+    use super::shortcuts::press;
+    use gpui::{NativeKeyCode, PlatformInput};
+
+    let mut desk = Workspace::with_settings(
+        cx,
+        r#"return { shortcuts = { bindings = { ["ctrl+alt+physical:16"] = "window.new" } } }"#,
+    );
+    desk.act(Builtin::FindTerminalText);
+    let mut event = press("ctrl-alt-q", NativeKeyCode::Evdev(16));
+    event.keystroke.key_char = Some("@".to_owned());
+    event.prefer_character_input = true;
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        assert!(
+            window
+                .dispatch_event(PlatformInput::KeyDown(event), cx)
+                .propagate
+        );
+        assert_eq!(ime.text_length_utf16(window, cx), Some(0));
+        ime.replace_text_in_range(None, "@", window, cx);
+    });
+    assert_eq!(desk.state().tabs, 1);
+    assert_eq!(desk.state().find.as_deref(), Some("@"));
+}
+
+#[gpui::test]
+fn private_answer_hides_marked_and_committed_text(cx: &mut TestAppContext) {
+    use crate::actions::HostTask;
+
+    let mut desk = Workspace::open(cx);
+    let pane = desk.state().focus.expect("terminal");
+    desk.cx.simulate_accessibility_activation();
+    let (tx, rx) = async_channel::bounded(1);
+    desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            app.overlay.run_connect_palette(
+                &mut app.workspace,
+                &mut app.input,
+                Some("Password".into()),
+            );
+            app.overlay.palette.as_mut().unwrap().host_task = HostTask::Connecting {
+                _task: gpui::Task::ready(()),
+                question: Some((String::from("atlas").into(), tx)),
+            };
+            cx.notify();
+        });
+    });
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        ime.replace_and_mark_text_in_range(None, "かな", None, window, cx);
+        assert_eq!(ime.marked_text_range(window, cx), Some(0..2));
+        assert_eq!(ime.text_for_range(0..2, &mut None, window, cx), None);
+    });
+    desk.refresh(REFRESH);
+    assert!(
+        !accessible_nodes(&mut desk, true)
+            .to_string()
+            .contains("かな")
+    );
+    desk.cx.simulate_keystrokes("enter");
+    assert!(rx.is_empty());
+    desk.cx.update(|window, cx| {
+        ime.replace_text_in_range(None, "仮名", window, cx);
+        assert_eq!(ime.text_for_range(0..2, &mut None, window, cx), None);
+    });
+    desk.refresh(REFRESH);
+    assert!(
+        !accessible_nodes(&mut desk, true)
+            .to_string()
+            .contains("仮名")
+    );
+    desk.cx
+        .simulate_keystrokes("secondary-z secondary-a secondary-x enter");
+    assert_eq!(rx.try_recv().unwrap(), "仮名");
+    desk.cx
+        .update(|window, cx| assert!(!ime.accepts_text_input(window, cx)));
+    assert!(terminal_writes(&mut desk, pane).is_empty());
+}
+
+#[gpui::test]
+fn pane_menu_can_start_a_query_with_a_marked_character(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let menu = desk.bounds("pane-menu-1");
+    desk.cx.simulate_click(menu.center(), Modifiers::none());
+    desk.refresh(REFRESH);
+    assert!(desk.cx.debug_bounds("picker-query").is_none());
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        ime.replace_and_mark_text_in_range(None, "ひ", None, window, cx);
+    });
+    desk.refresh(REFRESH);
+    assert!(desk.cx.debug_bounds("picker-query").is_some());
+    desk.cx.simulate_keystrokes("escape");
+    desk.refresh(REFRESH);
+    assert!(desk.cx.debug_bounds("picker-query").is_none());
+    desk.cx.simulate_keystrokes("s p");
+    desk.refresh(REFRESH);
+    let mut query = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        assert_eq!(
+            query.text_for_range(0..2, &mut None, window, cx).as_deref(),
+            Some("sp")
+        );
+    });
+}
