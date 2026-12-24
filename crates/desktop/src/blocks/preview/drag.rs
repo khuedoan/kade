@@ -178,3 +178,38 @@ impl FileDrag {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, FileDrag, Result};
+    use std::fs;
+
+    #[test]
+    fn drag_exports_only_the_previewed_bytes_under_a_private_name() -> Result<()> {
+        let file = FileDrag::Preview("/remote/folder/note.md".into(), Arc::new(b"hello".to_vec()));
+        let (paths, directory) = file.prepare()?;
+        let [(path, false)] = paths.entries() else {
+            panic!("expected a single regular file")
+        };
+        let directory = directory.unwrap();
+        kade_paths::check_private_directory(directory.path())?;
+        assert_eq!(*path, directory.path().join("note.md"));
+        assert_eq!(kade_paths::read_private(path, 16)?.unwrap(), b"hello");
+        drop(directory);
+        assert!(!path.exists());
+
+        let escape = FileDrag::Preview("/remote/..".into(), Arc::default());
+        escape.prepare().unwrap_err();
+
+        let existing = tempfile::tempdir()?;
+        let folder = FileDrag::Saved {
+            path: existing.path().into(),
+            directory: true,
+        };
+        let (paths, stage) = folder.prepare()?;
+        assert!(stage.is_none());
+        assert_eq!(paths.entries(), [(existing.path().to_path_buf(), true)]);
+        assert!(fs::read_dir(existing.path())?.next().is_none());
+        Ok(())
+    }
+}

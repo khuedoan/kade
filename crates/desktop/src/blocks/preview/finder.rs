@@ -204,3 +204,21 @@ pub(super) fn promise(
     );
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Completion, NSError, RcBlock};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn finder_receives_one_completion_on_success_or_cancellation() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let record = Rc::clone(&events);
+        let finish =
+            RcBlock::new(move |error: *mut NSError| record.borrow_mut().push(error.is_null()));
+        Completion(Some(finish.clone())).success();
+        drop(Completion(Some(finish)));
+        assert_eq!(*events.borrow(), [true, false]);
+    }
+}

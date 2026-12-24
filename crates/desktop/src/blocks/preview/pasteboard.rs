@@ -81,3 +81,38 @@ impl Desktop {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{NSPasteboard, NSURL, Result, write_files};
+    use objc2_foundation::ns_string;
+    use std::fs;
+    use std::os::unix::fs::MetadataExt as _;
+
+    #[test]
+    fn a_private_pasteboard_preserves_file_order_spaces_and_folders() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let paths = [root.path().join("notes #1"), root.path().join("dữ liệu")];
+        fs::write(&paths[0], b"data")?;
+        fs::create_dir(&paths[1])?;
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        write_files(&board, paths.iter().map(AsRef::as_ref))?;
+        let entries = board.pasteboardItems().unwrap();
+        assert_eq!(entries.count(), paths.len());
+        for (index, expected) in paths.iter().enumerate() {
+            let value = entries
+                .objectAtIndex(index)
+                .stringForType(ns_string!("public.file-url"))
+                .unwrap();
+            let url = NSURL::URLWithString(&value).unwrap();
+            let actual = fs::metadata(url.to_file_path().unwrap())?;
+            let expected = fs::metadata(expected)?;
+            assert_eq!(
+                (actual.dev(), actual.ino()),
+                (expected.dev(), expected.ino())
+            );
+        }
+        board.clearContents();
+        Ok(())
+    }
+}
