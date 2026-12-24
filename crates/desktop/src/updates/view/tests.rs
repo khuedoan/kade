@@ -212,3 +212,133 @@ fn exercise_periodic(cx: &TestAppContext) -> Result<()> {
     });
     fixture.selected("build-a")
 }
+
+#[gpui::test]
+fn unpackaged_installation_shows_help_without_checking(cx: &TestAppContext) {
+    exercise_unpacked_install(cx).expect("unpackaged installation update help");
+}
+
+fn exercise_unpacked_install(cx: &TestAppContext) -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let preferences = directory.path().join("preferences");
+    let saved = Preferences {
+        daily: true,
+        ..Preferences::default()
+    };
+    saved.save(&preferences)?;
+    cx.update(|cx| {
+        register(Ok(preferences.clone()), Ok(Delivery::External), cx);
+        show(cx);
+    });
+    let mut view = update_window(cx)?;
+    assert!(view.debug_bounds("installation-guide").is_some());
+    click(&mut view, "check-updates")?;
+    click(&mut view, "daily-updates")?;
+    cx.executor().advance_clock(DAILY);
+    refresh(&mut view);
+
+    cx.update(|cx| {
+        let updates = cx.global::<Service>().0.read(cx);
+        assert!(matches!(updates.phase, Phase::Idle));
+    });
+    assert_eq!(Preferences::read(&preferences)?, saved);
+    assert_eq!(
+        cx.shown_system_notifications(),
+        [] as [gpui::SystemNotification; 0]
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn macos_update_menu_opens_one_window(cx: &mut TestAppContext) {
+    exercise_macos_menu(cx).expect("macOS update menu action");
+}
+
+#[cfg(target_os = "macos")]
+fn exercise_macos_menu(cx: &mut TestAppContext) -> Result<()> {
+    use crate::actions::shortcuts::Shortcuts;
+    use crate::platform::macos;
+    use gpui::OwnedMenuItem;
+
+    let fixture = Fixture::bundle()?;
+    cx.update(|cx| {
+        scene::prepare(cx);
+        macos::set_menus(cx, &Shortcuts::default());
+        register(
+            Ok(fixture.root.join("preferences")),
+            Ok(Delivery::Installed(fixture.installation.clone())),
+            cx,
+        );
+    });
+    let workspace = cx.open_window(size(px(1000.), px(720.)), scene::new);
+    cx.update(|cx| {
+        workspace.update(cx, |_, window, cx| {
+            window.activate_window();
+            let menu_action = cx
+                .get_menus()
+                .context("native menus")?
+                .into_iter()
+                .flat_map(|menu| menu.items)
+                .find_map(|item| match item {
+                    OwnedMenuItem::Action { name, action, .. } if name == "Check for Updates…" => {
+                        Some(action)
+                    }
+                    _ => None,
+                })
+                .context("update menu item")?;
+            window.dispatch_action(menu_action, cx);
+            Ok::<_, anyhow::Error>(())
+        })
+    })??;
+    let mut view = update_window(cx)?;
+    assert!(
+        view.debug_bounds("desktop-updates").is_some(),
+        "native menu opens the update window"
+    );
+    cx.update(show);
+    cx.run_until_parked();
+    assert_eq!(
+        cx.windows().len(),
+        2,
+        "opening again focuses the same window"
+    );
+    fixture.selected("build-a")
+}
+
+#[gpui::test]
+fn saved_opt_in_checks_on_startup_without_opening_a_window(cx: &TestAppContext) {
+    exercise_startup(cx).expect("check the local channel at startup");
+}
+
+fn exercise_startup(cx: &TestAppContext) -> Result<()> {
+    let fixture = Fixture::bundle()?;
+    let directory = fixture.root.join("preferences");
+    Preferences {
+        channel: Channel::Preview,
+        daily: true,
+    }
+    .save(&directory)?;
+    cx.update(|cx| {
+        cx.set_app_identity(APP_ID, "Kade");
+        register(
+            Ok(directory),
+            Ok(Delivery::Installed(fixture.installation.clone())),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.shown_system_notifications().len(),
+        1,
+        "saved opt-in reports the release at startup"
+    );
+    assert_eq!(
+        cx.windows(),
+        [] as [AnyWindowHandle; 0],
+        "scheduled checks stay in the background"
+    );
+    fixture.selected("build-a")
+}
+
+mod prebuilt;
