@@ -1,5 +1,8 @@
 //! Decode public links into display actions.
 
+#[cfg(test)]
+mod tests;
+
 use super::Activate;
 use crate::hosts::{HostDeck, activate};
 use crate::window::Desktop;

@@ -328,3 +328,80 @@ pub(crate) fn install(cx: &App, incoming: Receiver<Option<PaneHandoff>>, remote_
     })
     .detach();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use block2::RcBlock;
+    use objc2::msg_send;
+    use objc2_foundation::NSObject;
+
+    const PAYLOAD: &str = concat!(
+        "1:5866666666666666666666666666666666666666666666666666666666666666:",
+        "00000000000000000000000000000001:",
+        "00000000000000000000000000000002:",
+        "00000000000000000000000000000003"
+    );
+
+    #[test]
+    fn pane_handoff_activity_has_only_an_exact_target() {
+        let target = PAYLOAD.parse::<PaneHandoff>().unwrap();
+        let activity = make_activity(&NSString::from_str(PAYLOAD));
+        assert_eq!(activity.activityType().to_string(), PaneHandoff::ACTIVITY);
+        assert!(activity.isEligibleForHandoff());
+        assert!(!activity.isEligibleForSearch());
+        assert!(!activity.isEligibleForPublicIndexing());
+        assert!(activity.webpageURL().is_none());
+        assert_eq!(activity.userInfo().unwrap().count(), 1);
+        assert_eq!(decode(&activity), Some(target));
+    }
+
+    #[test]
+    fn pane_handoff_appkit_callback_rejects_other_activity_types() {
+        let inbox = register().expect("GPUI's AppKit delegate");
+        let delegate = AnyClass::get(c"GPUIApplicationDelegate").unwrap();
+
+        #[expect(
+            unsafe_code,
+            reason = "Create a private instance of GPUI's native delegate"
+        )]
+        // SAFETY: The delegate is an NSObject subclass and receives no GPUI calls.
+        let owner: Retained<AnyObject> = unsafe { msg_send![delegate, new] };
+        let restore = RcBlock::new(|_: *const AnyObject| {});
+        let deliver = |activity: &NSUserActivity| {
+            #[expect(
+                unsafe_code,
+                reason = "Deliver an in-memory activity through the native selector"
+            )]
+            // SAFETY: The test owns the objects. The receiver uses only activity.
+            let result: Bool = unsafe {
+                msg_send![
+                    &owner,
+                    application: &*NSObject::new(),
+                    continueUserActivity: activity,
+                    restorationHandler: &*restore
+                ]
+            };
+            result.as_bool()
+        };
+
+        let invalid = NSUserActivity::initWithActivityType(
+            NSUserActivity::alloc(),
+            &NSString::from_str(PaneHandoff::ACTIVITY),
+        );
+        assert!(deliver(&invalid));
+        assert_eq!(inbox.try_recv(), Ok(None));
+
+        let other = NSUserActivity::initWithActivityType(
+            NSUserActivity::alloc(),
+            ns_string!("dev.kade.other"),
+        );
+        assert!(!deliver(&other));
+        assert!(inbox.is_empty());
+
+        let target = PAYLOAD.parse::<PaneHandoff>().unwrap();
+        assert!(deliver(&make_activity(&NSString::from_str(PAYLOAD))));
+        assert_eq!(inbox.try_recv(), Ok(Some(target)));
+    }
+}
