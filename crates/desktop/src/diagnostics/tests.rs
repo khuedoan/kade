@@ -1,3 +1,6 @@
+#[cfg(debug_assertions)]
+mod socket;
+
 use super::Report;
 use crate::scene::{self, Builtin, Workspace};
 use crate::session::Event;
