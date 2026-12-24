@@ -309,3 +309,258 @@ fn check_remote_undo(desk: &mut Workspace, other: &Driver) {
         );
     });
 }
+
+#[gpui::test]
+fn a_remote_close_offers_undo_on_the_original_machine_without_stealing_input(
+    cx: &mut TestAppContext,
+) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.simulate_accessibility_activation();
+    let first = mem::replace(&mut desk.driver, other);
+    report_close(&mut desk);
+    desk.refresh(REFRESH);
+    assert!(
+        desk.cx.debug_bounds("undo-close").is_none(),
+        "wait for the host catalog"
+    );
+    desk.catalog(|_, next| drop(next.windows.remove(1)));
+    let other = mem::replace(&mut desk.driver, first);
+    let labels = accessible_labels(&mut desk, true);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.starts_with("2 · ") && label.ends_with("Closed B")),
+        "{labels:?}"
+    );
+    type_on_first(&mut desk, &other);
+    let button = desk.bounds("undo-close").center();
+    desk.cx.simulate_click(button, Modifiers::none());
+    desk.refresh(REFRESH);
+    check_remote_undo(&mut desk, &other);
+}
+
+#[gpui::test]
+fn undo_close_in_the_palette_reaches_the_other_machine(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    let first = mem::replace(&mut desk.driver, other);
+    report_close(&mut desk);
+    desk.catalog(|_, next| drop(next.windows.remove(1)));
+    let other = mem::replace(&mut desk.driver, first);
+    desk.act(Builtin::OpenCommandPalette);
+    choose(&mut desk, "Undo close");
+    check_remote_undo(&mut desk, &other);
+}
+
+fn two_closes(cx: &mut TestAppContext) -> (Workspace, Driver) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.simulate_accessibility_activation();
+    report_close(&mut desk);
+    desk.catalog(|_, next| drop(next.windows.remove(1)));
+    let first = mem::replace(&mut desk.driver, other);
+    report_close(&mut desk);
+    desk.catalog(|_, next| drop(next.windows.remove(1)));
+    let other = mem::replace(&mut desk.driver, first);
+    let labels = accessible_labels(&mut desk, true);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.starts_with("2 · ") && label.ends_with("Closed B")),
+        "{labels:?}"
+    );
+    (desk, other)
+}
+
+#[gpui::test]
+fn undo_close_uses_the_visible_offer_when_both_machines_closed_b(cx: &mut TestAppContext) {
+    let (mut desk, other) = two_closes(cx);
+    desk.act(Builtin::UndoClose);
+    check_remote_undo(&mut desk, &other);
+    desk.cx.update(|_, cx| {
+        assert_eq!(
+            desk.driver
+                .desktop
+                .read(cx)
+                .workspace
+                .undo_offer()
+                .unwrap()
+                .name
+                .as_ref(),
+            "B"
+        );
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_undo_shortcut_targets_the_close_in_the_notice(cx: &mut TestAppContext) {
+    let (mut desk, other) = two_closes(cx);
+    desk.cx.simulate_keystrokes("cmd-shift-t");
+    desk.refresh(REFRESH);
+    check_remote_undo(&mut desk, &other);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn the_undo_menu_targets_the_close_in_the_notice(cx: &mut TestAppContext) {
+    let (mut desk, other) = two_closes(cx);
+    super::super::menus::install(&mut desk);
+    super::super::menus::choose(&mut desk, "Undo Close");
+    check_remote_undo(&mut desk, &other);
+}
+
+#[gpui::test]
+fn a_disconnected_undo_target_does_not_redirect_the_key_to_the_older_close(
+    cx: &mut TestAppContext,
+) {
+    let (mut desk, other) = two_closes(cx);
+    desk.cx.update(|w, cx| {
+        other.desktop.update(cx, |app, cx| {
+            app.update_event(Event::CatalogUnavailable, cx);
+        });
+        desk.driver.desktop.update(cx, |app, cx| {
+            app.run(&Builtin::UndoClose.into(), w, cx);
+            assert_eq!(
+                app.feedback.current_message(),
+                Some("This close can no longer be undone.")
+            );
+            assert!(
+                app.workspace.undo_offer().is_some(),
+                "the earlier close must still be available"
+            );
+        });
+    });
+    type_on_first(&mut desk, &other);
+}
+
+fn check_late_notice(desk: &mut Workspace, other: &Driver, message: &str) {
+    desk.refresh(REFRESH);
+    let labels = accessible_labels(desk, true);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.starts_with("2 · ") && label.ends_with(message)),
+        "{labels:?}"
+    );
+    type_on_first(desk, other);
+}
+
+#[gpui::test]
+fn a_late_pane_rename_refusal_reaches_the_typing_machine(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.simulate_accessibility_activation();
+    desk.cx.update(|_, cx| {
+        other.desktop.update(cx, |app, cx| {
+            let id = app.workspace.focused_pane().unwrap();
+            let process = app.workspace.panes()[&id].process.unwrap();
+            app.workspace.set_pane_label(id, Some("Revised".into()));
+            let request = app
+                .workspace
+                .catalog()
+                .pending_rename(process)
+                .unwrap()
+                .clone();
+            app.update_event(
+                Event::PaneRenamed(id, request, Err(refused("Name refused"))),
+                cx,
+            );
+        });
+    });
+    check_late_notice(
+        &mut desk,
+        &other,
+        "Could not confirm the pane name. Name refused",
+    );
+}
+
+#[gpui::test]
+fn a_late_split_refusal_reaches_the_typing_machine(cx: &mut TestAppContext) {
+    use kade_client::session::structure::Reply;
+    use kade_protocol::api::window::SplitDirection;
+
+    let (mut desk, other) = pair(cx);
+    desk.cx.simulate_accessibility_activation();
+    desk.cx.update(|w, cx| {
+        other.desktop.update(cx, |app, cx| {
+            let tab = app.workspace.tabs().current().id;
+            assert!(app.try_run(&Builtin::Split(SplitDirection::Right).into(), w, cx));
+            let request = app
+                .workspace
+                .catalog()
+                .write_in_flight(tab)
+                .unwrap()
+                .clone();
+            app.update_event(
+                Event::Structure(Reply::Edited(request, Err(refused("Split refused")))),
+                cx,
+            );
+        });
+    });
+    check_late_notice(&mut desk, &other, "Split refused");
+}
+
+#[gpui::test]
+fn a_vanished_tab_on_a_background_machine_reports_the_failed_drag(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.simulate_accessibility_activation();
+    let first = mem::replace(&mut desk.driver, other);
+    let tab = snapshot(&mut desk).windows[1].id;
+    desk.catalog(|_, next| drop(next.windows.remove(1)));
+    let other = mem::replace(&mut desk.driver, first);
+    desk.cx.update(|_, cx| {
+        other
+            .desktop
+            .update(cx, |app, cx| app.open_tab_window_by_id(tab, cx));
+    });
+    check_late_notice(&mut desk, &other, "This tab is no longer open on the host.");
+}
+
+#[gpui::test]
+fn a_private_notice_stays_on_its_machine_when_a_reorder_fails(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.simulate_accessibility_activation();
+    let list = rows(&mut desk);
+    drag(&mut desk, list[1][1], list[1][3]);
+    let first = mem::replace(&mut desk.driver, other);
+    let edit = hold_reply(&mut desk);
+    desk.cx.update(|_, cx| {
+        first.desktop.update(cx, |app, cx| {
+            app.feedback.show("Current notice", cx);
+        });
+        desk.driver.desktop.update(cx, |app, cx| {
+            app.workspace.record_host_name("Build".into(), cx);
+            app.feedback.defer("Private notice");
+        });
+    });
+    reply(&mut desk, &edit, Err(refused("Move refused")));
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    let other = mem::replace(&mut desk.driver, first);
+    assert!(
+        accessible_labels(&mut desk, true)
+            .iter()
+            .any(|label| label == "Current notice")
+    );
+    desk.refresh(Duration::from_secs(6));
+    let labels = accessible_labels(&mut desk, true);
+    assert!(
+        labels
+            .iter()
+            .any(|label| label.contains("Build") && label.contains("Move refused")),
+        "{labels:?}"
+    );
+    assert!(!labels.iter().any(|label| label.contains("Private notice")));
+    type_on_first(&mut desk, &other);
+    desk.refresh(Duration::from_secs(6));
+    desk.act(Builtin::NextHost);
+    assert_eq!(visible(&mut desk).desktop, other.desktop);
+    let labels = accessible_labels(&mut desk, true);
+    assert!(labels.iter().any(|label| label.contains("Private notice")));
+    assert!(!labels.iter().any(|label| label.contains("Move refused")));
+    desk.refresh(Duration::from_secs(6));
+    desk.driver = other;
+    reply(&mut desk, &edit, Err(refused("Stale reply")));
+    assert!(
+        !accessible_labels(&mut desk, true)
+            .iter()
+            .any(|label| label.contains("Stale reply"))
+    );
+}
