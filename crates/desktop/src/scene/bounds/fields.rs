@@ -220,3 +220,237 @@ fn find_moves_and_deletes_by_word(cx: &mut TestAppContext) {
     });
     assert_eq!(desk.state().find.as_deref(), Some("two"));
 }
+
+#[gpui::test]
+fn find_paints_the_mark_and_commits_only_the_final_candidate(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let pane = desk.state().focus.expect("terminal");
+    desk.act(Builtin::FindTerminalText);
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        ime.replace_text_in_range(None, "a🐈東京x", window, cx);
+        ime.set_selected_text_range(3..5, window, cx);
+        ime.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+        assert_eq!(ime.marked_text_range(window, cx), Some(3..4));
+        assert_eq!(
+            ime.selected_text_range(false, window, cx).unwrap().range,
+            4..4
+        );
+        assert_eq!(ime.text_length_utf16(window, cx), Some(5));
+        assert_eq!(
+            ime.text_for_range(0..5, &mut None, window, cx).as_deref(),
+            Some("a🐈にx")
+        );
+        assert_eq!(ime.text_for_range(2..4, &mut None, window, cx), None);
+    });
+    assert_eq!(desk.state().find.as_deref(), Some("a🐈東京x"));
+    desk.refresh(REFRESH);
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        assert!(!window.painted_underlines().is_empty());
+        ime.replace_and_mark_text_in_range(None, "にほん", Some(0..2), window, cx);
+        assert_eq!(ime.marked_text_range(window, cx), Some(3..6));
+        assert_eq!(
+            ime.selected_text_range(false, window, cx).unwrap().range,
+            3..5
+        );
+    });
+    desk.refresh(REFRESH);
+    let bounds = desk.bounds("find-query");
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        let mark = ime.bounds_for_range(3..6, window, cx).unwrap();
+        assert!(bounds.contains(&mark.center()));
+        assert!(mark.size.width > gpui::px(1.));
+        ime.replace_text_in_range(None, "日本", window, cx);
+        ime.unmark_text(window, cx);
+        assert_eq!(ime.marked_text_range(window, cx), None);
+        assert_eq!(
+            ime.selected_text_range(false, window, cx).unwrap().range,
+            5..5
+        );
+    });
+    desk.refresh(REFRESH);
+    assert_eq!(desk.state().find.as_deref(), Some("a🐈日本x"));
+    desk.cx.simulate_keystrokes("secondary-z");
+    assert_eq!(desk.state().find.as_deref(), Some("a🐈東京x"));
+    desk.cx.update(|window, cx| {
+        ime.replace_and_mark_text_in_range(None, "候補", None, window, cx);
+    });
+    desk.cx
+        .simulate_keystrokes("secondary-z escape secondary-shift-z");
+    assert_eq!(desk.state().find.as_deref(), Some("a🐈日本x"));
+    assert!(terminal_writes(&mut desk, pane).is_empty());
+}
+
+#[gpui::test]
+fn cancel_restores_the_selection_and_late_input_cannot_follow_focus(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let pane = desk.state().focus.expect("terminal");
+    desk.act(Builtin::OpenCommandPalette);
+    desk.cx.simulate_keystrokes("o n e shift-left shift-left");
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        ime.replace_and_mark_text_in_range(None, "候補", None, window, cx);
+    });
+    desk.cx.simulate_keystrokes("down enter escape");
+    desk.cx.update(|window, cx| {
+        let selection = ime
+            .selected_text_range(false, window, cx)
+            .expect("palette is open");
+        assert_eq!(selection.range, 1..3);
+        assert!(selection.reversed);
+        assert_eq!(
+            ime.text_for_range(0..3, &mut None, window, cx).as_deref(),
+            Some("one")
+        );
+        ime.replace_and_mark_text_in_range(None, "次", None, window, cx);
+    });
+    desk.act(Builtin::FindTerminalText);
+    desk.cx.update(|window, cx| {
+        assert!(!ime.accepts_text_input(window, cx));
+        ime.replace_text_in_range(None, "late", window, cx);
+    });
+    assert_eq!(desk.state().find.as_deref(), Some(""));
+    let mut find = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        find.replace_and_mark_text_in_range(None, "猫", None, window, cx);
+        find.replace_text_in_range(Some(0..1), "", window, cx);
+        assert_eq!(find.marked_text_range(window, cx), None);
+    });
+    desk.cx.simulate_keystrokes("escape");
+    desk.cx
+        .update(|window, cx| find.replace_text_in_range(None, "late", window, cx));
+    assert!(terminal_writes(&mut desk, pane).is_empty());
+    desk.cx.simulate_keystrokes("z");
+    let writes = terminal_writes(&mut desk, pane);
+    assert!(
+        matches!(writes.as_slice(), [event] if event.key_event().is_some_and(|key| key.key == "z"))
+    );
+}
+
+#[gpui::test]
+fn sidebar_filter_publishes_a_commit_and_clears_on_escape(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let field = desk.bounds("filter-sidebar");
+    desk.cx.simulate_click(field.center(), Modifiers::none());
+    let mut ime = input(&mut desk.cx);
+    let filter = |desk: &mut Workspace| {
+        desk.cx.update(|_, cx| {
+            desk.driver
+                .desktop
+                .read(cx)
+                .machines
+                .sidebar_filter(cx)
+                .to_owned()
+        })
+    };
+    desk.cx.simulate_keystrokes("a b");
+    desk.cx
+        .update(|window, cx| ime.replace_and_mark_text_in_range(None, "문", None, window, cx));
+    assert_eq!(filter(&mut desk), "ab");
+    desk.cx
+        .update(|window, cx| ime.replace_text_in_range(None, "문서", window, cx));
+    assert_eq!(filter(&mut desk), "ab문서");
+    desk.cx.simulate_keystrokes("enter");
+    assert_eq!(filter(&mut desk), "ab문서");
+    desk.act(Builtin::FilterSidebar);
+    desk.cx.simulate_keystrokes("escape");
+    assert_eq!(filter(&mut desk), "");
+}
+
+#[gpui::test]
+fn each_rename_accepts_text_and_rejects_the_last_editors_commit(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.group_main();
+    desk.cx.simulate_accessibility_activation();
+    let mut last: Option<Box<dyn gpui::InputHandler>> = None;
+    for action in [
+        Builtin::RenamePane,
+        Builtin::RenameTab,
+        Builtin::RenameSession,
+    ] {
+        desk.act(action);
+        if action == Builtin::RenameSession {
+            desk.cx.simulate_keystrokes("enter");
+        }
+        desk.refresh(REFRESH);
+        let mut ime = input(&mut desk.cx);
+        desk.cx.update(|window, cx| {
+            let app = desk.driver.desktop.read(cx);
+            let palette = app.overlay.palette.as_ref().expect("rename field");
+            assert!(matches!(
+                (&palette.page, action),
+                (Page::Entry(NameEntry::Pane(_)), Builtin::RenamePane)
+                    | (Page::Entry(NameEntry::Tab(_)), Builtin::RenameTab)
+                    | (
+                        Page::Entry(NameEntry::Session(Some(_))),
+                        Builtin::RenameSession
+                    )
+            ));
+            ime.replace_and_mark_text_in_range(None, "bian", None, window, cx);
+            ime.replace_text_in_range(None, "编辑", window, cx);
+            if let Some(old) = &mut last {
+                old.replace_text_in_range(None, "late", window, cx);
+            }
+            assert_eq!(
+                ime.text_for_range(0..2, &mut None, window, cx).as_deref(),
+                Some("编辑")
+            );
+            assert_eq!(ime.text_length_utf16(window, cx), Some(2));
+        });
+        assert!(
+            accessible_nodes(&mut desk, true)
+                .to_string()
+                .contains("编辑")
+        );
+        desk.cx.simulate_keystrokes("escape");
+        last = Some(ime);
+    }
+}
+
+#[gpui::test]
+fn selection_and_deletion_follow_words_and_line_ends(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.act(Builtin::FindTerminalText);
+    let mut ime = input(&mut desk.cx);
+    desk.cx.update(|window, cx| {
+        ime.replace_text_in_range(None, "café 猫 test", window, cx);
+    });
+    desk.cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "alt-shift-left"
+    } else {
+        "ctrl-shift-left"
+    });
+    desk.cx.update(|window, cx| {
+        let selection = ime.selected_text_range(false, window, cx).unwrap();
+        assert_eq!(selection.range, 7..11);
+        assert!(selection.reversed);
+    });
+    desk.cx.simulate_keystrokes("ctrl-x home ctrl-v");
+    assert_eq!(desk.state().find.as_deref(), Some("testcafé 猫 "));
+    desk.cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-left alt-delete"
+    } else {
+        "home ctrl-delete"
+    });
+    let expected = if cfg!(target_os = "macos") {
+        " 猫 "
+    } else {
+        "猫 "
+    };
+    assert_eq!(desk.state().find.as_deref(), Some(expected));
+    desk.cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-right cmd-backspace"
+    } else {
+        "end shift-home backspace"
+    });
+    assert_eq!(desk.state().find.as_deref(), Some(""));
+    desk.cx.simulate_keystrokes("a b c home right");
+    desk.cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-delete"
+    } else {
+        "shift-end delete"
+    });
+    assert_eq!(desk.state().find.as_deref(), Some("a"));
+}
