@@ -14,6 +14,8 @@ use kade_config::commands::Direction;
 use kade_protocol::terminal::{Input, Intent, KeyAction};
 use kade_terminal::Paste;
 
+mod startup;
+
 fn key(desk: &mut Workspace, name: &'static str, action: KeyAction) {
     let mut keystroke = Keystroke::parse(name).expect("key");
     // XKB supplies the text of a printable key on both press and release.
