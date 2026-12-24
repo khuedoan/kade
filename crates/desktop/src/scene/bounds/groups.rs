@@ -295,3 +295,226 @@ fn move_tab_later_uses_its_session_when_the_host_interleaves_tabs(cx: &mut TestA
         });
     });
 }
+
+#[gpui::test(iterations = 3)]
+fn adding_a_session_tab_and_opening_its_actions_preserves_the_selected_row(
+    cx: &mut TestAppContext,
+) {
+    for icons in [true, false] {
+        let settings = format!("return {{ workspace = {{ tab_icons = {icons} }} }}");
+        let mut desk = Workspace::with_settings(cx, &settings);
+        desk.group_main();
+        let previous = desk.state().tab;
+        let first = desk.bounds("tab-options").center();
+        let add = desk.bounds("add").center();
+        desk.cx.simulate_mouse_move(add, None, Modifiers::none());
+        desk.refresh(REFRESH);
+        desk.cx.simulate_click(add, Modifiers::none());
+        desk.refresh(REFRESH);
+        let selected = desk.state();
+        assert_eq!(selected.tabs, 2);
+        assert_ne!(selected.tab, previous);
+        desk.reply(selected.focus.unwrap(), HostEvent::Ready);
+        desk.refresh(REFRESH);
+
+        let trigger = desk.bounds("tab-options").center();
+        desk.cx
+            .simulate_mouse_move(trigger, None, Modifiers::none());
+        desk.refresh(REFRESH);
+        desk.cx.simulate_click(trigger, Modifiers::none());
+        desk.refresh(REFRESH);
+        assert_tab_menu(&mut desk, selected.tab);
+        desk.cx.simulate_keystrokes("escape");
+        desk.refresh(REFRESH);
+
+        let older = point(px(100.), first.y);
+        context_menu(&mut desk, older);
+        assert_tab_menu(&mut desk, previous);
+        assert_eq!(desk.state().tab, selected.tab);
+    }
+}
+
+#[gpui::test(iterations = 3)]
+fn right_clicking_the_compact_selector_opens_actions_for_the_active_tab(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.group_main();
+    let first = desk.state().tab;
+    desk.act(Builtin::NewTab);
+    let pane = desk.state().focus.unwrap();
+    desk.reply(pane, HostEvent::Ready);
+    desk.cx.simulate_resize(size(px(650.), px(720.)));
+    desk.refresh(REFRESH);
+
+    let selected = desk.state();
+    assert_ne!(selected.tab, first);
+    let selector = desk.bounds("tab-selector");
+    let position = selector.center();
+    desk.cx
+        .simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    desk.refresh(REFRESH);
+    assert_tab_menu(&mut desk, selected.tab);
+
+    desk.cx
+        .simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    desk.refresh(REFRESH);
+    assert_tab_menu(&mut desk, selected.tab);
+    desk.cx.simulate_keystrokes("escape");
+    desk.refresh(REFRESH);
+    let restored = desk.state();
+    assert_eq!(restored.tab, selected.tab);
+    assert_eq!(restored.focus, selected.focus);
+    assert_eq!(restored.panes[0].tile, selected.panes[0].tile);
+    assert_eq!(desk.bounds("tab-selector"), selector);
+    desk.cx
+        .update(|_, cx| assert!(desk.driver.desktop.read(cx).overlay.palette.is_none()));
+}
+
+fn assert_tab_menu(desk: &mut Workspace, expected: WindowId) {
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        let menu = app.overlay.palette.as_ref().expect("tab menu");
+        let Page::TabActions { target, .. } = &menu.page else {
+            panic!("expected tab actions");
+        };
+        let index = app
+            .workspace
+            .tabs()
+            .position(target.id)
+            .expect("target is open");
+        assert_eq!(
+            app.workspace.tabs()[index].id,
+            expected,
+            "actions targeted the wrong tab"
+        );
+    });
+}
+
+#[gpui::test]
+fn a_late_save_cannot_change_the_selected_session(cx: &mut TestAppContext) {
+    use crate::actions::Palette;
+    use kade_client::session::SessionEdit;
+
+    let mut desk = Workspace::open(cx);
+    desk.group_main();
+    desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            let edit = || SessionEdit::create(TEST_BOOT, Some("Late".into()));
+            let saved = |request: SessionEdit| Event::SessionSaved {
+                result: Ok(SessionView {
+                    id: request.id(),
+                    name: "Late".into(),
+                }),
+                request,
+            };
+            app.workspace
+                .create_session(&mut app.input, Some("Late".into()), None)
+                .unwrap();
+            let pending = app.workspace.catalog().pending_session().unwrap().clone();
+            let before = app.workspace.preferences().session_scope;
+            app.update_event(saved(edit()), cx);
+            assert_eq!(app.workspace.preferences().session_scope, before);
+            assert!(app.workspace.catalog().pending_session().is_some());
+            app.show_session(before, cx);
+            app.update_event(saved(pending), cx);
+            assert_eq!(app.workspace.preferences().session_scope, before);
+
+            for success in [true, false] {
+                app.workspace
+                    .create_session(&mut app.input, Some("Late".into()), None)
+                    .unwrap();
+                let pending = app.workspace.catalog().pending_session().unwrap().clone();
+                app.overlay.open_palette(
+                    &mut app.workspace,
+                    &mut app.input,
+                    Palette::new(Page::GettingStarted(Guide::Topic(Topic::Home))),
+                );
+                let event = if success {
+                    saved(pending)
+                } else {
+                    Event::SessionSaved {
+                        request: pending,
+                        result: Err(refused("late reply")),
+                    }
+                };
+                app.update_event(event, cx);
+                assert!(matches!(
+                    app.overlay.palette.as_ref().map(|palette| &palette.page),
+                    Some(Page::GettingStarted(Guide::Topic(Topic::Home)))
+                ));
+                assert_eq!(app.workspace.preferences().session_scope, before);
+            }
+
+            app.workspace
+                .create_session(&mut app.input, Some("Late".into()), None)
+                .unwrap();
+            let pending = app.workspace.catalog().pending_session().unwrap().clone();
+            app.update_event(Event::CatalogUnavailable, cx);
+            app.update_event(saved(pending), cx);
+            assert_eq!(app.workspace.preferences().session_scope, before);
+        });
+    });
+}
+
+#[gpui::test]
+fn stale_session_commands_keep_the_palette_open_and_cached_tabs_can_still_open(
+    cx: &mut TestAppContext,
+) {
+    let mut desk = Workspace::open(cx);
+    let start = desk.state().tab;
+    desk.act(Builtin::OpenCommandPalette);
+
+    let removed = desk.cx.update(|w, cx| {
+        let app = desk.driver.desktop.read(cx);
+        let session = app.workspace.catalog().live_sessions().unwrap()[0].id;
+        let assign = Command::AssignTabSession(SessionTabs::Active(start), Some(session));
+        assert!(app.can_run(&assign, w));
+        session
+    });
+    let assign = Command::AssignTabSession(SessionTabs::Active(start), Some(removed));
+    desk.catalog(|_, next| {
+        next.catalog.sessions[0] = SessionView {
+            id: test_session("Replacement"),
+            name: "Replacement".into(),
+        };
+    });
+
+    desk.cx.update(|w, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            let native = Command::BrowseDirectory(DirectoryAction::Copy, "~".into());
+            assert!(!app.can_run(&native, w));
+            assert!(!app.try_run(&native, w, cx));
+            let disallowed = ClientAction::Do {
+                name: "block.close".into(),
+            };
+            assert!(app.client_request(disallowed, w, cx).is_err());
+
+            let edit = Command::EditSession(removed);
+            assert!(!app.can_run(&edit, w));
+            assert!(!app.try_run(&edit, w, cx));
+            assert!(!app.can_run(&assign, w));
+            assert!(!app.try_run(&assign, w, cx));
+            assert!(matches!(
+                app.overlay.palette.as_ref().map(|p| &p.page),
+                Some(Page::Commands(_))
+            ));
+
+            let close = Command::CloseListedTab(start);
+            let open = Command::OpenTab(start);
+            assert!(app.can_run(&close, w));
+            assert!(app.can_run(&open, w));
+
+            app.update_event(Event::CatalogUnavailable, cx);
+            assert!(!app.can_run(&close, w));
+            assert!(!app.try_run(&close, w, cx));
+            assert!(app.overlay.palette.is_some());
+            assert!(app.can_run(&open, w));
+            assert!(matches!(
+                app.overlay.palette.as_ref().map(|p| &p.page),
+                Some(Page::Commands(_))
+            ));
+            assert!(app.try_run(&open, w, cx));
+            assert!(app.overlay.palette.is_none());
+            assert_eq!(app.workspace.tabs().current().id, start);
+        });
+    });
+}
