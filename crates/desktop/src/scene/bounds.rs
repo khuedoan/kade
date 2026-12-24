@@ -2,6 +2,7 @@
 
 mod close;
 mod compact;
+mod fields;
 mod groups;
 mod host;
 mod keyboard;
