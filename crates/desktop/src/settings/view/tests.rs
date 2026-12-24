@@ -630,3 +630,246 @@ fn exercise_option_side_settings(app: &mut TestAppContext) -> Result<()> {
     );
     Ok(())
 }
+
+#[gpui::test]
+fn settings_launch_at_login_is_independent_and_reports_native_failure(cx: &mut TestAppContext) {
+    exercise_launch_at_login(cx)
+        .expect("launch-at-login settings work through the settings window");
+}
+
+fn exercise_launch_at_login(app: &mut TestAppContext) -> Result<()> {
+    use crate::platform::login::{Preference, Registration, Status};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Fake {
+        status: Cell<Status>,
+        reject: Cell<bool>,
+    }
+
+    impl Registration for Rc<Fake> {
+        fn status(&self) -> Result<Status> {
+            Ok(self.status.get())
+        }
+
+        fn set(&self, preference: Preference) -> Result<Status> {
+            anyhow::ensure!(!self.reject.get(), "Startup settings are locked.");
+            let status = match preference {
+                Preference::Enabled => Status::Enabled,
+                Preference::Disabled => Status::Disabled,
+            };
+            self.status.set(status);
+            Ok(status)
+        }
+    }
+
+    app.update(scene::prepare);
+    let dir = tempfile::tempdir()?;
+    let directory = dir.path().to_owned();
+    let fake = Rc::new(Fake {
+        status: Cell::new(Status::Disabled),
+        reject: Cell::new(false),
+    });
+    let registration = Rc::clone(&fake);
+    let root = app.open_window(size(px(880.), px(676.)), |window, cx| {
+        SettingsView::new(directory, Ok(Box::new(registration)), window, cx)
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), app);
+    refresh(&mut cx);
+
+    click(&mut cx, "settings-theme-mode-dark")?;
+    click(&mut cx, "settings-search")?;
+    cx.simulate_keystrokes("l a u n c h space a t space l o g i n");
+    refresh(&mut cx);
+    click(&mut cx, "settings-launch-at-login")?;
+    assert_eq!(
+        fake.status()?,
+        Status::Enabled,
+        "the first click enables native registration"
+    );
+    assert!(
+        !dir.path().join("desktop-settings.json").exists(),
+        "a login change does not save the draft"
+    );
+
+    click(&mut cx, "settings-reload")?;
+    assert_eq!(
+        fake.status()?,
+        Status::Enabled,
+        "discard leaves native registration enabled"
+    );
+    assert!(
+        !dir.path().join("desktop-settings.json").exists(),
+        "discard does not create desktop settings"
+    );
+
+    fake.reject.set(true);
+    click(&mut cx, "settings-launch-at-login")?;
+    assert_eq!(
+        fake.status()?,
+        Status::Enabled,
+        "a rejected change keeps registration enabled"
+    );
+    assert!(
+        cx.debug_bounds("settings-launch-at-login-error").is_some(),
+        "the native failure is visible"
+    );
+
+    fake.reject.set(false);
+    click(&mut cx, "settings-launch-at-login")?;
+    assert_eq!(
+        fake.status()?,
+        Status::Disabled,
+        "retry unregisters the desktop"
+    );
+    assert!(
+        cx.debug_bounds("settings-launch-at-login-error").is_none(),
+        "a successful change clears the previous error"
+    );
+    Ok(())
+}
+
+#[gpui::test]
+fn close_confirmation_setting_can_override_and_restore_lua(app: &mut TestAppContext) {
+    use kade_config::CloseConfirmation::{Always, Never};
+
+    app.update(scene::prepare);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.lua");
+    let source = "return {workspace={close_confirmation='never'}}";
+    fs::write(&path, source).unwrap();
+    let directory = dir.path().to_owned();
+    let root = app.open_window(size(px(880.), px(676.)), |window, cx| {
+        SettingsView::new(
+            directory,
+            Err(anyhow::anyhow!("Test registration unavailable.")),
+            window,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), app);
+    refresh(&mut cx);
+
+    cx.simulate_keystrokes("c l o s i n g");
+    refresh(&mut cx);
+    click(&mut cx, "settings-close-always").unwrap();
+    let current = || {
+        Input::read(dir.path())
+            .unwrap()
+            .parse()
+            .unwrap()
+            .0
+            .workspace
+            .close_confirmation
+    };
+    assert_eq!(current(), Never);
+    click(&mut cx, "settings-save").unwrap();
+    assert_eq!(current(), Always);
+
+    click(&mut cx, "settings-close-reset").unwrap();
+    click(&mut cx, "settings-save").unwrap();
+    assert_eq!(current(), Never);
+    assert_eq!(fs::read_to_string(path).unwrap(), source);
+}
+
+#[gpui::test]
+fn settings_composition_stays_in_the_focused_field(app: &mut TestAppContext) {
+    use super::Field;
+    use crate::components::query_field::probe::input;
+
+    app.update(scene::prepare);
+    let dir = tempfile::tempdir().unwrap();
+    let source = "return {terminal = {font_family = 'Lua font'}}";
+    fs::write(dir.path().join("config.lua"), source).unwrap();
+    let directory = dir.path().to_owned();
+    let root = app.open_window(size(px(880.), px(676.)), |window, cx| {
+        SettingsView::new(
+            directory,
+            Err(anyhow::anyhow!("Test registration unavailable.")),
+            window,
+            cx,
+        )
+    });
+    let mut cx = VisualTestContext::from_window(root.into(), app);
+    cx.update(|window, _| window.activate_window());
+    refresh(&mut cx);
+
+    let mut search = input(&mut cx);
+    cx.update(|window, cx| {
+        search.replace_and_mark_text_in_range(None, "候補", None, window, cx);
+    });
+    refresh(&mut cx);
+    click(&mut cx, "settings-color-hex").unwrap();
+    cx.simulate_keystrokes("secondary-a");
+    let mut color = input(&mut cx);
+    cx.update(|window, cx| {
+        assert!(!search.accepts_text_input(window, cx));
+        search.replace_text_in_range(None, "late", window, cx);
+        color.replace_and_mark_text_in_range(None, "#00", None, window, cx);
+    });
+    let dirty = || app.update(|cx| root.read(cx).unwrap().dirty());
+    assert!(!dirty());
+    refresh(&mut cx);
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        assert_eq!(color.marked_text_range(window, cx), None);
+        assert_eq!(
+            color.selected_text_range(false, window, cx).unwrap().range,
+            0..7
+        );
+        color.replace_text_in_range(None, "#123456", window, cx);
+    });
+    assert!(dirty());
+    cx.simulate_keystrokes("secondary-z");
+    assert!(!dirty(), "Undo left a color override");
+    cx.simulate_keystrokes("secondary-shift-z");
+    assert!(dirty());
+
+    cx.simulate_keystrokes("ctrl-f");
+    refresh(&mut cx);
+    let mut new_search = input(&mut cx);
+    cx.update(|window, cx| {
+        assert!(!search.accepts_text_input(window, cx));
+        assert_eq!(new_search.text_length_utf16(window, cx), Some(0));
+        new_search.replace_text_in_range(None, "font", window, cx);
+    });
+    refresh(&mut cx);
+    click(&mut cx, "settings-font-family").unwrap();
+    cx.simulate_keystrokes("secondary-a");
+    let mut family = input(&mut cx);
+    cx.update(|window, cx| {
+        family.replace_and_mark_text_in_range(None, "ひら", None, window, cx);
+        family.replace_and_mark_text_in_range(None, "ヒラギノ", None, window, cx);
+    });
+    app.update(|cx| {
+        let view = root.read(cx).unwrap();
+        assert!(view.draft.as_ref().unwrap().edits.font_family.is_none());
+    });
+    cx.update(|window, cx| {
+        family.replace_text_in_range(None, "ヒラギノ 角ゴ", window, cx);
+    });
+    cx.simulate_keystrokes("secondary-z");
+    app.update(|cx| {
+        let view = root.read(cx).unwrap();
+        assert_eq!(view.query(Field::Family).as_str(), "Lua font");
+        assert!(view.draft.as_ref().unwrap().edits.font_family.is_none());
+        assert_eq!(view.query(Field::Color).as_str(), "#123456");
+    });
+    cx.simulate_keystrokes("secondary-shift-z");
+    app.update(|cx| {
+        let view = root.read(cx).unwrap();
+        assert_eq!(view.query(Field::Color).as_str(), "#123456");
+        assert_eq!(view.query(Field::Search).as_str(), "font");
+        assert_eq!(
+            view.draft.as_ref().unwrap().edits.font_family.as_deref(),
+            Some("ヒラギノ 角ゴ")
+        );
+    });
+    cx.simulate_keystrokes("ctrl-s");
+    refresh(&mut cx);
+    let (config, _) = Input::read(dir.path()).unwrap().parse().unwrap();
+    assert_eq!(
+        config.terminal.font_family.as_deref(),
+        Some("ヒラギノ 角ゴ")
+    );
+}
