@@ -11,6 +11,7 @@ mod groups;
 mod handoff;
 mod host;
 mod keyboard;
+mod managed_split;
 #[cfg(target_os = "macos")]
 mod menus;
 mod pointer;
