@@ -315,6 +315,7 @@ pub(crate) fn initial_windows(
         directory: kade_paths::hosts().ok(),
     })
 }
+
 #[cfg(test)]
 pub(crate) fn test_host(index: u8, label: &str) -> SavedHost {
     const IDS: [&str; 4] = [
@@ -325,3 +326,6 @@ pub(crate) fn test_host(index: u8, label: &str) -> SavedHost {
     ];
     SavedHost::try_new(IDS[usize::from(index)].to_owned(), label.to_owned()).unwrap()
 }
+
+#[cfg(test)]
+mod tests;

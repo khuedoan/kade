@@ -158,3 +158,21 @@ impl Desktop {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::event_budget;
+    use std::num::ParseIntError;
+    use std::time::Duration;
+
+    #[test]
+    fn lean_event_budgets() -> Result<(), ParseIntError> {
+        for line in include_str!("../../tests/fixtures/event-budget.tsv").lines() {
+            let (pause, expected) = line.split_once('\t').unwrap();
+            let budget = event_budget(Duration::from_nanos(pause.parse()?));
+            assert_eq!(budget, Duration::from_nanos(expected.parse()?), "{line}");
+        }
+
+        Ok(())
+    }
+}
