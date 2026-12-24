@@ -1,5 +1,6 @@
 //! Inspect real layout bounds after input, at each refresh and after a late reply.
 
+mod close;
 mod compact;
 mod pointer;
 mod sidebar;
