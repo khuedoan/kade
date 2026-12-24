@@ -1,5 +1,7 @@
 use crate::hosts::HostViewId;
 mod render;
+#[cfg(all(test, feature = "visual-tests"))]
+mod tests;
 
 use super::settings;
 use super::window::Desktop;

@@ -192,3 +192,31 @@ impl Report {
             }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use kade_protocol::terminal::Activity;
+
+    #[test]
+    fn session_cards_only_add_a_line_for_a_distinct_pane_name() {
+        assert_eq!(super::pane_subtitle("Review", "Review"), None);
+        assert_eq!(super::pane_subtitle("2 · Main · Review", "Main"), None);
+        assert_eq!(super::pane_subtitle("Main build", "Main"), Some("Main"));
+    }
+
+    #[test]
+    fn a_message_wraps_as_one_block_but_progress_stays_on_one_line() {
+        assert_eq!(
+            super::message(Activity::Working, "Working · 42%"),
+            ("Working · 42%", None)
+        );
+        assert_eq!(
+            super::message(Activity::Blocked, "Blocked · Select a target · Staging"),
+            ("Waiting for you", Some("Select a target · Staging"))
+        );
+        assert_eq!(
+            super::message(Activity::Blocked, "Question for you · Ready?"),
+            ("Question for you", Some("Ready?"))
+        );
+    }
+}
