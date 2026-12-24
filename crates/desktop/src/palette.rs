@@ -159,6 +159,151 @@ impl Desktop {
         panes
     }
 
+    pub(crate) fn palette_items<'a>(
+        &'a self,
+        palette: &'a Palette,
+        w: &Window,
+        cx: &'a App,
+    ) -> PaletteItems<'a> {
+        if palette.busy() {
+            return Vec::new();
+        }
+
+        let name = palette.query.as_str().trim();
+        let query = name.to_lowercase();
+        let mode = &palette.page;
+
+        match mode {
+            Page::GettingStarted(guide) => guide.items(
+                &query,
+                |action| self.command_item(action, w),
+                |command| self.can_run(command, w),
+            ),
+            Page::Commands(search) => self.command_results(palette, search, &query, w, cx),
+            Page::PaneActions(Some(_)) => self.pane_menu(w),
+            Page::PaneActions(None) => actions::matching_builtins(&query)
+                .filter(|action| action.allows(Origin::PaneMenu))
+                .filter_map(|action| self.command_item(action, w))
+                .collect(),
+            Page::ActionPrompt(_) => palette.prompt_items(&self.settings.config, &query),
+
+            Page::Entry(entry) => self.workspace.name_items(*entry, name),
+            Page::Sessions(_) | Page::ManageSessions(_) | Page::TabSession(_) => {
+                rank_matches(self.workspace.session_items(&query, mode), &query)
+            }
+
+            Page::Directory {
+                action: DirectoryAction::Insert(pane),
+                ..
+            }
+            | Page::RecentHostPaths(pane)
+            | Page::Services { pane, .. }
+                if self.workspace.focused_pane() != Some(*pane) =>
+            {
+                Vec::new()
+            }
+            Page::Worktrees(paths) => actions::CommandPaletteSelector {
+                values: paths,
+                name: String::as_str,
+                subtitle: |_| "Git worktree",
+            }
+            .items(&query, |path| Command::NewInDirectory(path.clone())),
+            Page::Directory { .. } => palette.directory_items(),
+            Page::RecentHostPaths(pane) => actions::CommandPaletteSelector {
+                values: &self.previews.recent_paths,
+                name: String::as_str,
+                subtitle: |_| "Insert",
+            }
+            .items(&query, |path| Command::PastePath(*pane, path.clone())),
+
+            Page::Services { pane, entries } => actions::CommandPaletteSelector {
+                values: entries,
+                name: |service| &service.label,
+                subtitle: |service| &service.owner,
+            }
+            .items(&query, |service| Command::OpenPort(*pane, service.port)),
+
+            Page::TabActions { target, .. } => target.actions(self, cx),
+            Page::SidebarOptions { entries, .. } => actions::SidebarEntry::items(entries),
+            Page::SidebarActions { menu, .. } => menu.items(self, w, cx),
+            Page::Tabs { other, session } => self.tab_items(&query, other, *session, cx),
+            Page::MovePane(source)
+                if self.workspace.active_tab_in_scope()
+                    && self.workspace.layout().focused() == Some(*source) =>
+            {
+                self.workspace
+                    .local_tab_items(&self.settings, &query, None, Some(*source))
+            }
+
+            Page::Answer(answer) => answer.items(),
+            Page::Devices(_) | Page::Share { .. } => mode.device_items(&query),
+            Page::Connect(_) if self.machines.can_submit_host_address(palette) => {
+                vec![(Command::SubmitHostAddress, "Connect", "Enter")]
+            }
+            Page::Connect(_) | Page::MovePane(_) | Page::FindText { .. } | Page::SidebarFilter => {
+                Vec::new()
+            }
+            Page::Hosts(..) => palette.saved_host_items(&query),
+            Page::PortForwards(target) => self.workspace.forward_items(target.as_ref(), name, cx),
+            Page::SessionForwards(id) => self.workspace.list_forwards(Some(*id), &query, cx),
+
+            Page::FileLinks(files) => files.items(&query),
+            Page::FilePath(_) => self.workspace.file_path_items(palette),
+
+            Page::Activity => self.activity.items(&query),
+            Page::Panes { other, .. } => self.workspace.pane_items(&query, other),
+        }
+    }
+
+    fn command_results<'a>(
+        &'a self,
+        palette: &'a Palette,
+        search: &'a CommandSearch,
+        query: &str,
+        w: &Window,
+        cx: &'a App,
+    ) -> PaletteItems<'a> {
+        let builtin =
+            actions::matching_builtins(query).filter_map(|action| self.command_item(action, w));
+        let custom = self
+            .settings
+            .config
+            .desktop_commands()
+            .filter(|name| actions::matches_query(query, [name]))
+            .filter_map(|name| {
+                let command = Command::CustomAction(name.to_owned());
+                self.can_run(&command, w)
+                    .then(|| (command, name, self.input.shortcuts.hint(name)))
+            });
+        let mut items: PaletteItems<'_> = builtin.chain(custom).collect();
+
+        if !query.is_empty() {
+            items.extend(self.tab_items(query, &search.tab_hosts, None, cx));
+            items.extend(self.workspace.pane_items(query, &search.panes));
+            items.extend(self.workspace.session_items(query, &palette.page));
+            items.extend(
+                palette
+                    .saved_host_items(query)
+                    .into_iter()
+                    .filter(|(command, ..)| {
+                        matches!(command, Command::OpenSavedHost(key)
+                        if palette.openable_host(key, &self.machines.access).is_some())
+                    }),
+            );
+        }
+
+        for (action, label, hint) in [
+            (Command::CopyHostKey, "Copy host public key", "Iroh"),
+            (Command::PairDevice, "Share this machine", ""),
+            (Command::Devices, "Paired devices", ""),
+        ] {
+            if self.can_run(&action, w) && actions::matches_query(query, [label]) {
+                items.push((action, label, hint));
+            }
+        }
+        rank_matches(items, query)
+    }
+
     fn command_item(&self, action: Builtin, w: &Window) -> Option<(Command, &'static str, &str)> {
         let command = Command::from(action);
         self.can_run(&command, w).then(|| {
