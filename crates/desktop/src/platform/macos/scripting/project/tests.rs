@@ -163,3 +163,4 @@ fn apple_script_project_launches_commit_in_the_selected_session() -> Result<()> 
     assert_eq!(inspect(&host, epoch, other.id)?.windows.len(), 1);
     Ok(())
 }
+mod remote;
