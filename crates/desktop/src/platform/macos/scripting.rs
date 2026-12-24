@@ -68,6 +68,14 @@ define_class!(
     }
 );
 
+pub(super) fn install(cx: &App) {
+    ScriptCommand::class();
+    APP.with(|app| {
+        app.set(cx.to_async())
+            .unwrap_or_else(|_| unreachable!("one application"));
+    });
+}
+
 type Value = Retained<AnyObject>;
 
 enum Reply {
@@ -238,6 +246,53 @@ impl ShortcutScript {
             _ => anyhow::bail!("Unsupported Kade Shortcut"),
         };
         Ok(Self(request))
+    }
+
+    #[expect(
+        clippy::future_not_send,
+        reason = "A Shortcut reads the active GPUI deck and returns its AppKit value on the main thread"
+    )]
+    pub(super) async fn run(self, cx: &AsyncApp) -> Result<Option<Value>> {
+        let reply = cx.update(|cx| match self.0 {
+            ShortcutRequest::Command(command) => command.run(cx),
+            ShortcutRequest::Sessions { only_current } => with_deck(cx, |deck, _, cx| {
+                if only_current {
+                    let desktop = deck.active(cx);
+                    let app = desktop.read(cx);
+                    let machine = Machine::from_desktop(app);
+                    let session = app.workspace.current_session().and_then(|id| {
+                        app.workspace
+                            .catalog()
+                            .session_name(id)
+                            .map(|name| machine.session_item(id.to_string(), name))
+                    });
+                    Ok(list(session.into_iter()))
+                } else {
+                    Ok(list(deck.machines(cx).flat_map(|desktop| {
+                        let app = desktop.read(cx);
+                        let machine = Machine::from_desktop(app);
+                        app.workspace
+                            .catalog()
+                            .live_sessions()
+                            .into_iter()
+                            .flatten()
+                            .map(move |session| {
+                                machine.session_item(session.id.to_string(), &session.name)
+                            })
+                    })))
+                }
+            }),
+        })?;
+
+        match reply {
+            Reply::Ready(value) => Ok(value),
+            Reply::Session(reply, machine) => {
+                let session = session_reply(reply).await?;
+                Ok(Some(
+                    machine.session_item(session.id.to_string(), &session.name),
+                ))
+            }
+        }
     }
 }
 
