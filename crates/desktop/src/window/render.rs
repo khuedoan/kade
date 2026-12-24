@@ -1,8 +1,10 @@
 pub(crate) mod cache;
 
 use super::{Desktop, pointer, titlebar};
+use crate::actions::Command;
 use crate::components::chrome;
 use crate::components::chrome::Pressable as _;
+use crate::components::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
 #[cfg(feature = "frame-trace")]
 use crate::frame_recorder;
 use crate::settings::Settings;
@@ -10,6 +12,8 @@ use crate::sidebar::{FocusMode, Sidebar};
 use crate::{components, layout};
 use gpui::prelude::*;
 use gpui::{App, Div, MouseButton, Role, ScrollEvent, Window, div, px, rgb, rgba};
+use kade_config::commands::Builtin;
+use kade_protocol::terminal::ControlState;
 
 impl Desktop {
     pub(crate) fn window_width(w: &Window) -> i32 {
@@ -28,6 +32,262 @@ impl Desktop {
         }
 
         (width, layout::whole_units(height).max(1))
+    }
+
+    fn file_dialog(&mut self, cx: &Context<Self>) -> Option<Div> {
+        let body = self
+            .input
+            .insert_prompt(&self.settings, &self.workspace, cx)
+            .or_else(|| self.file_view(cx))?;
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(rgba((self.settings.ui().overlay << 8) | 0x99))
+                .p(px(12.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(body),
+        )
+    }
+
+    fn empty_workspace(&self, in_scope: bool, cx: &Context<Self>) -> Div {
+        let ui = self.settings.ui();
+        let (label, command) = if in_scope {
+            ("New terminal", Command::Action(Builtin::NewTerminal))
+        } else {
+            ("New tab", Command::Action(Builtin::NewTab))
+        };
+
+        div().flex_1().flex().items_center().justify_center().child(
+            div()
+                .id("empty-workspace-new-terminal")
+                .rounded_md()
+                .text_sm()
+                .px_4()
+                .py_2()
+                .bg(rgb(ui.surface))
+                .hover(|style| style.bg(rgb(ui.selection)))
+                .cursor_pointer()
+                .child(label)
+                .on_press(cx.listener(move |app, _, w, cx| app.run(&command, w, cx))),
+        )
+    }
+
+    fn workspace_content(
+        &mut self,
+        window_width: i32,
+        sidebar_width: i32,
+        size: (i32, i32),
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let ui = self.settings.ui();
+        let compact = self.sidebar.compact_layout(window_width);
+        let docked = sidebar_width > 0;
+        let sidebar_on_right = self.settings.sidebar_on_right();
+        let in_scope = self.workspace.active_tab_in_scope();
+        let single_surface = !self.sidebar.can_dock_sidebar(window_width);
+
+        let order =
+            if in_scope && (compact || self.sidebar.focus_mode() == Some(FocusMode::Sidebar)) {
+                self.workspace.display_layout().ordered_panes()
+            } else {
+                Vec::new()
+            };
+
+        if !docked && self.overlay.sidebar_filter_palette().is_some() {
+            self.overlay
+                .dismiss_palette(&mut self.workspace, &mut self.input);
+        }
+
+        if compact {
+            self.sidebar.edge_controls_visible = false;
+        }
+
+        let toolbar = compact.then(|| self.toolbar(None, w, cx));
+        let sidebar = if docked {
+            let toolbar = self.toolbar(Some(sidebar_width), w, cx);
+            Some(self.tab_sidebar(sidebar_width, toolbar, w, cx))
+        } else {
+            self.sidebar.request_tab_reveal();
+            None
+        };
+        let (left_sidebar, right_sidebar) = if sidebar_on_right {
+            (None, sidebar)
+        } else {
+            (sidebar, None)
+        };
+
+        let focus_sidebar = (in_scope && self.sidebar.focus_mode() == Some(FocusMode::Sidebar))
+            .then(|| self.pane_sidebar(&order, w, cx));
+        if !docked && focus_sidebar.is_none() {
+            self.sidebar.request_pane_reveal();
+        }
+
+        let rail = (compact && in_scope).then(|| {
+            self.workspace
+                .compact_pane_rail(&self.settings, &order, window_width, cx)
+        });
+        self.measure_pane_grid(size, single_surface, w);
+        let body = if !in_scope || self.workspace.layout().is_empty() {
+            self.grid.pane_clock.cancel();
+            self.workspace.hide_terminals(&mut self.input);
+            self.empty_workspace(in_scope, cx)
+        } else {
+            self.pane_grid(w, cx)
+        };
+        let panel = self.render_panel(window_width, cx);
+
+        let content = div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(toolbar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .children(left_sidebar)
+                    .child(body)
+                    .children(panel)
+                    .children(right_sidebar),
+            )
+            .children(rail)
+            .when_some(focus_sidebar, |root, sidebar| {
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .when(sidebar_on_right, Styled::flex_row_reverse)
+                        .occlude()
+                        .bg(rgba((ui.overlay << 8) | 0x55))
+                        .child(sidebar)
+                        .child(div().flex_1().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, _, w, cx| {
+                                app.run(&Command::Action(Builtin::ToggleSidebar), w, cx);
+                            }),
+                        )),
+                )
+            })
+            .when(self.sidebar.focus_mode().is_some(), |root| {
+                root.child(self.focus_controls(cx))
+            })
+            .when(!single_surface, |root| {
+                root.child(self.workspace_sidebar_control(window_width, w, cx))
+            })
+            .when(docked, |root| {
+                root.child(self.sidebar_handle(sidebar_width, window_width, cx))
+            });
+
+        self.pane_drag_controls(content, cx)
+    }
+
+    fn swipe_sidebar(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.input.drag.pane.is_some()
+            || self.overlay.palette.is_some()
+            || self.previews.file_dialog_open(&self.input)
+        {
+            return;
+        }
+
+        if self.sidebar.should_toggle(
+            event,
+            self.settings.config.workspace.sidebar_position,
+            cx.background_executor().now(),
+        ) {
+            self.run(&Command::Action(Builtin::ToggleSidebar), w, cx);
+        }
+    }
+
+    fn notices(&self, workspace: Div, width: i32, height: i32, cx: &Context<Self>) -> Div {
+        let ui = self.settings.ui();
+        let control = self
+            .workspace
+            .focused_pane()
+            .and_then(|id| self.workspace.panes()[&id].control);
+        let top = if self.sidebar.compact_layout(width) {
+            chrome::COMPACT_TOOLBAR_HEIGHT
+        } else {
+            WINDOW_CONTROLS_HEIGHT
+        };
+
+        let transfer = self
+            .input
+            .keyboard
+            .pending_paste
+            .as_ref()
+            .and_then(|paste| paste.transfer.as_ref());
+        let notice = || chrome::dialog(ui, ui.surface).absolute().px_3();
+
+        workspace
+            .children(self.feedback.render(ui, width, transfer, cx))
+            .children(control.map(|state| {
+                notice()
+                    .top(px(top + 4.))
+                    .right_3()
+                    .py_1()
+                    .text_xs()
+                    .child(match state {
+                        ControlState::Waiting => "Waiting for pane control",
+                        ControlState::Controlling => "You control this pane",
+                        ControlState::Watching => "Watching this pane",
+                    })
+            }))
+            .children(self.input.shortcut_notice(
+                &self.settings,
+                &self.overlay,
+                width,
+                height,
+                cx.platform_info().os,
+            ))
+            .children(self.input.keyboard.copy_mode.as_ref().map(|mode| {
+                notice()
+                    .bottom_3()
+                    .left_3()
+                    .py_2()
+                    .text_sm()
+                    .child(mode.status())
+            }))
+            .children(self.feedback.displayed_undo.clone().map(|undo| {
+                notice()
+                    .bottom(px(12.))
+                    .right(px(12.))
+                    .max_w(px(260.))
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .text_sm()
+                    .child(
+                        div()
+                            .id("closed-selection")
+                            .truncate()
+                            .role(Role::Status)
+                            .aria_label(undo.label.clone())
+                            .child(undo.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("undo-close")
+                            .debug_selector(|| "undo-close".to_owned())
+                            .role(Role::Button)
+                            .aria_label("Undo close")
+                            .cursor_pointer()
+                            .text_color(rgb(ui.accent))
+                            .child("Undo")
+                            .on_press(cx.listener(move |app, _, w, cx| {
+                                app.undo_on_host(&undo, w, cx);
+                            })),
+                    )
+            }))
     }
 
     fn window_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
