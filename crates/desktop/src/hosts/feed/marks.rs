@@ -412,3 +412,126 @@ fn the_dock_follows_mute_without_another_report_or_a_local_screen(cx: &mut TestA
     assert!(run(cx, &second, Builtin::UnmuteTab));
     assert_eq!(cx.read(badge::shown), 2);
 }
+
+#[gpui::test]
+fn a_checkpoint_from_the_other_window_restores_both_marks_and_its_own_selection(
+    cx: &mut TestAppContext,
+) {
+    let Windows { owner, second, .. } = windows(cx);
+    let initial = cx.read(|cx| owner.read(cx).workspace.checkpoint().unwrap());
+    assert_eq!(initial.tabs.len(), 1);
+    assert_eq!(initial.tabs[0].id, MAIN_WINDOW);
+    assert!(run(cx, &second, Builtin::MuteTab));
+    assert!(run(cx, &second, Builtin::MarkTabUnread));
+    let bytes = owner.update(cx, |app, _| {
+        app.workspace.select_view();
+        assert!(app.workspace.attached_pane("job").is_none());
+        serde_json::to_vec(&app.workspace.checkpoint().unwrap()).unwrap()
+    });
+    let root = cx.open_window(size(px(1000.), px(720.)), scene::new);
+    let restored = cx.read(|cx| root.read(cx).unwrap().active(cx));
+    restored.update(cx, |app, _| {
+        app.restore_view_checkpoint(serde_json::from_slice(&bytes).unwrap());
+    });
+    let flags = || {
+        cx.read(|cx| {
+            let saved = restored.read(cx).workspace.checkpoint().unwrap();
+            saved
+                .tabs
+                .into_iter()
+                .map(|tab| (tab.id, tab.muted, tab.unread))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(
+        cx.read(|cx| restored.read(cx).workspace.tabs().current().id),
+        MAIN_WINDOW
+    );
+    assert_eq!(
+        flags(),
+        [(MAIN_WINDOW, false, false), (test_tab("job"), true, true)]
+    );
+    assert!(run(cx, &restored, Command::OpenTab(test_tab("job"))));
+    assert_eq!(
+        flags(),
+        [(MAIN_WINDOW, false, false), (test_tab("job"), true, false)]
+    );
+}
+
+fn publish(cx: &mut TestAppContext, feed: &Entity<Feed>, snapshot: WorkspaceSnapshot) {
+    feed.update(cx, |feed, cx| {
+        feed.publish(
+            Change::Workspace,
+            Some(Snapshot {
+                workspace: Arc::new(snapshot.into()),
+                activity: Arc::default(),
+            }),
+            None,
+            cx,
+        );
+    });
+}
+
+#[gpui::test]
+fn only_the_selected_window_follows_a_focus_request(cx: &mut TestAppContext) {
+    let Windows {
+        owner,
+        second,
+        feed,
+    } = windows(cx);
+    let mut snapshot =
+        cx.read(|cx| WorkspaceSnapshot::clone(&feed.read(cx).current.as_ref().unwrap().workspace));
+    for (pane, target) in [("main", MAIN_WINDOW), ("job", test_tab("job"))] {
+        snapshot.catalog.version.revision += 1;
+        snapshot.catalog.focus = Some(FocusRequest {
+            block_id: scene_process(pane).block,
+            revision: snapshot.catalog.version.revision,
+        });
+        snapshot.validate().expect("host focus request");
+        publish(cx, &feed, snapshot.clone());
+        cx.read(|cx| {
+            assert_eq!(
+                second.read(cx).workspace.tabs().current().id,
+                target,
+                "the selected view follows the host"
+            );
+            assert_eq!(
+                owner.read(cx).workspace.tabs().current().id,
+                MAIN_WINDOW,
+                "the delivery owner keeps its own selection"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn a_closed_tab_loses_its_marks_even_if_the_host_restores_its_id(cx: &mut TestAppContext) {
+    let Windows {
+        owner,
+        second,
+        feed,
+    } = windows(cx);
+    assert!(run(cx, &second, Builtin::MuteTab));
+    assert!(run(cx, &second, Builtin::MarkTabUnread));
+    let mut original =
+        cx.read(|cx| WorkspaceSnapshot::clone(&feed.read(cx).current.as_ref().unwrap().workspace));
+    let mut removed = original.clone();
+    removed.catalog.version.revision += 1;
+    removed.windows.pop();
+    removed.catalog.terminals.pop();
+    original.catalog.version.revision += 2;
+    publish(cx, &feed, removed);
+    for mark in [
+        TabMark::Mute,
+        TabMark::Unmute,
+        TabMark::Read,
+        TabMark::Unread,
+    ] {
+        assert!(!run(cx, &owner, Command::MarkTab(test_tab("job"), mark)));
+    }
+    publish(cx, &feed, original);
+    let saved = cx.read(|cx| owner.read(cx).workspace.checkpoint().unwrap());
+    assert_eq!(saved.tabs.len(), 1);
+    assert!(run(cx, &owner, Command::OpenTab(test_tab("job"))));
+    assert!(run(cx, &owner, Builtin::MuteTab));
+}
