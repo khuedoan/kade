@@ -255,3 +255,101 @@ impl InputState {
             .filter(|text| text.pane == pane)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Composition, replace_preedit, utf16_byte_range};
+
+    #[test]
+    fn lean_preedit_privacy() {
+        let cases = include_str!("../../../tests/fixtures/preedit-privacy.tsv");
+        assert_eq!(cases.lines().count(), 21);
+
+        for case in cases.lines() {
+            let [prior, event, expected]: [&str; 3] =
+                case.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let mut draft = (prior != "empty").then(|| Composition {
+                pane: crate::test_pane(1),
+                text: "start".into(),
+                selection: 0..0,
+                private: prior == "hidden",
+            });
+
+            match event {
+                "mark" | "mark-private" | "clear" => {
+                    let text = if event == "clear" { "" } else { "next" };
+                    draft = Composition::mark(
+                        draft.as_ref(),
+                        crate::test_pane(1),
+                        event == "mark-private",
+                        None,
+                        text,
+                        None,
+                    );
+                }
+                "echo" | "hide" | "other-echo" | "other-hide" => {
+                    if let Some(marked) = &mut draft {
+                        let pane = if event.starts_with("other-") { 2 } else { 1 };
+                        marked.observe_mode(crate::test_pane(pane), event.ends_with("hide"));
+                    }
+                }
+                _ => panic!("Unknown change in {case}"),
+            }
+
+            let actual = match draft {
+                None => "empty",
+                Some(marked) if marked.private => "hidden",
+                Some(_) => "visible",
+            };
+            assert_eq!(actual, expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn lean_preedit_ranges() {
+        let cases = include_str!("../../../tests/fixtures/preedit.tsv");
+        assert_eq!(cases.lines().count(), 150);
+
+        for case in cases.lines() {
+            let [text, start, end, expected]: [&str; 4] =
+                case.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let previous = Composition {
+                pane: crate::test_pane(1),
+                private: false,
+                text: text.into(),
+                selection: start.parse().unwrap()..end.parse().unwrap(),
+            };
+
+            let range = previous.selection.clone();
+            let bytes = utf16_byte_range(text, range.clone());
+            let (edited, offset) = replace_preedit(Some(&previous), Some(range), "犬𝗔");
+
+            if expected == "-" {
+                assert_eq!(bytes, None, "{case}");
+                assert_eq!((edited.as_str(), offset), ("犬𝗔", 0), "{case}");
+            } else {
+                let selected = previous.selected_bytes();
+                assert_eq!(bytes, Some(selected.clone()), "{case}");
+                assert_eq!(offset, previous.selection.start, "{case}");
+
+                let actual = format!("{}:{}:{edited}", selected.start, selected.end);
+                assert_eq!(actual, expected, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_update_without_a_range_replaces_the_whole_preedit() {
+        let previous = Composition {
+            pane: crate::test_pane(1),
+            private: false,
+            text: "a😀猫z".into(),
+            selection: 3..4,
+        };
+
+        assert_eq!(
+            replace_preedit(Some(&previous), None, "犬"),
+            ("犬".into(), 0)
+        );
+    }
+}
