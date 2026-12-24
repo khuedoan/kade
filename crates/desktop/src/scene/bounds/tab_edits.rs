@@ -590,3 +590,130 @@ fn dropping_one_listed_tab_on_another_keeps_the_active_terminal(cx: &mut TestApp
     assert_eq!(desk.state().focus, active);
     assert_eq!(desk.state().tabs, 1);
 }
+
+#[gpui::test]
+fn later_uses_the_next_hosted_tab_even_if_its_screen_has_never_opened(cx: &mut TestAppContext) {
+    let mut owner = four_tabs(cx);
+    let published = snapshot(&mut owner);
+    let mut desk = Workspace::open(cx);
+    desk.catalog(|_, next| *next = published);
+    assert_eq!(desk.state().tabs, 1);
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    desk.act(Builtin::MoveTabLater);
+    desk.act(Builtin::MoveTabLater);
+    assert_eq!(orders(&mut desk).0, "BCAD");
+    confirm_move(&mut desk);
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "BCAD");
+    assert_eq!(desk.state().tabs, 1);
+    assert_eq!(orders(&mut owner).0, "ABCD");
+}
+
+#[gpui::test]
+fn a_lost_connection_drops_pending_moves_and_rejects_stale_commands(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    let host = snapshot(&mut desk);
+    desk.act(Builtin::MoveTabLater);
+    let old = hold_reply(&mut desk);
+    desk.act(Builtin::MoveTabLater);
+    desk.cx.update(|w, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            app.update_event(Event::CatalogUnavailable, cx);
+            let later = Command::from(Builtin::MoveTabLater);
+            assert!(!app.can_run(&later, w));
+            assert!(!app.try_run(&later, w, cx));
+        });
+    });
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    desk.catalog(|_, next| *next = host);
+    desk.act(Builtin::MoveTabLater);
+    reply(&mut desk, &old, Err(refused("denied")));
+    assert_eq!(orders(&mut desk).0, "BACD");
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "BACD");
+}
+
+#[gpui::test]
+fn a_host_restart_cancels_moves_even_if_tab_ids_match(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    desk.act(Builtin::MoveTabLater);
+    let old = hold_reply(&mut desk);
+    desk.act(Builtin::MoveTabLater);
+    desk.catalog(|_, next| next.catalog.version.epoch = NEXT_BOOT);
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    desk.act(Builtin::MoveTabLater);
+    reply(&mut desk, &old, Err(refused("denied")));
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "BACD");
+}
+
+#[gpui::test]
+fn restoring_a_closed_destination_does_not_restore_an_old_move(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    let host = snapshot(&mut desk);
+    desk.act(Builtin::MoveTabLater);
+    desk.act(Builtin::MoveTabLater);
+    desk.catalog(|_, next| {
+        next.windows.remove(2);
+    });
+    assert_eq!(orders(&mut desk).0, "BAD");
+    desk.catalog(|_, next| next.windows = host.windows);
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk), ("BACD".into(), "BACD".into()));
+    desk.act(Builtin::MoveTabEarlier);
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "ABCD");
+}
+
+#[gpui::test]
+fn a_conflicting_host_order_ends_the_preview_and_keeps_the_next_move_live(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    let first = desk.state().tab;
+    desk.act(Builtin::MoveTabLater);
+    desk.act(Builtin::MoveTabLater);
+    desk.catalog(|_, next| next.windows.rotate_left(1));
+    assert_eq!(orders(&mut desk).0, "BCDA");
+    assert_eq!(desk.state().tab, first);
+    desk.act(Builtin::MoveTabEarlier);
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "BCAD");
+}
+
+#[gpui::test]
+fn moving_marked_tabs_twice_preserves_the_selection_and_its_order(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    let first = desk.state().tab;
+    let second = snapshot(&mut desk).windows[1].id;
+    desk.act(Builtin::TabOverview);
+    desk.cx.simulate_keystrokes("space right space alt-right");
+    desk.refresh(REFRESH);
+    assert_eq!(orders(&mut desk).0, "CABD");
+    desk.cx.simulate_keystrokes("alt-right");
+    desk.refresh(REFRESH);
+    assert_eq!(orders(&mut desk).0, "CDAB");
+    assert_eq!(desk.state().tab, first);
+    confirm_move(&mut desk);
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "CDAB");
+    desk.cx.simulate_keystrokes("enter");
+    assert_eq!(desk.state().tab, second);
+}
+
+#[gpui::test]
+fn dropping_a_tab_moves_its_row_before_the_catalog(cx: &mut TestAppContext) {
+    let mut desk = four_tabs(cx);
+    let current = desk.bounds("tab-options").center();
+    let (start, end) = desk.cx.update(|_, cx| {
+        let mut rows = (0..).map_while(|index| desk.driver.sidebar_row(index, cx));
+        let selected = rows.find(|bounds| bounds.contains(&current)).unwrap();
+        (selected.center(), rows.next().unwrap().center())
+    });
+    desk.grab(start);
+    desk.drag_to(start + point(px(18.), px(0.)), Modifiers::none());
+    desk.drag_to(end, Modifiers::none());
+    desk.release(end, Modifiers::none());
+    assert_eq!(orders(&mut desk), ("BACD".into(), "ABCD".into()));
+    assert!(desk.bounds("tab-options").center().y > current.y);
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "BACD");
+}
