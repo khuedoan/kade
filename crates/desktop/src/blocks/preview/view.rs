@@ -1,5 +1,8 @@
 //! A file selection owns one document. Only that document can receive its replies.
 
+#[cfg(all(test, feature = "visual-tests"))]
+mod tests;
+
 use super::content::{self, PreviewFile};
 use super::pdf::{PageChange, Pdf};
 use super::targets;
@@ -55,6 +58,20 @@ impl FileView {
             document,
             _updates: updates,
         }
+    }
+
+    #[cfg(test)]
+    #[cfg(all(feature = "visual-tests", debug_assertions))]
+    pub(crate) fn sample(path: &str, bytes: &[u8], cx: &mut Context<Desktop>) -> Self {
+        let bytes = bytes.to_vec();
+        let document = cx.new(|cx| Document::load(path.into(), move |_, _| Ok(bytes), cx));
+        Self::observe(document, cx)
+    }
+
+    #[cfg(test)]
+    #[cfg(all(feature = "visual-tests", debug_assertions))]
+    pub(crate) fn scroll_offset(&self, cx: &App) -> gpui::Pixels {
+        self.read(cx).scroll.offset().y
     }
 
     pub(super) fn id(&self) -> EntityId {
