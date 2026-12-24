@@ -1091,3 +1091,279 @@ fn dragging_on_the_second_machine_does_not_edit_the_first(cx: &mut TestAppContex
     confirm_move(&mut desk);
     assert_eq!(orders(&mut desk).1, "ACDB");
 }
+
+fn other_session_header(desk: &mut Workspace) -> Point<Pixels> {
+    desk.cx.update(|_, cx| {
+        let rows: Vec<_> = (0..)
+            .map_while(|index| desk.driver.sidebar_row(index, cx))
+            .collect();
+        rows[rows.len() / 2 + 1].center()
+    })
+}
+
+#[gpui::test]
+fn dismissing_a_remote_session_menu_keeps_the_typing_shell(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    let header = other_session_header(&mut desk);
+    menu(&mut desk, header);
+    select(&mut desk, "Rename session…");
+    assert_eq!(visible(&mut desk).desktop, desk.driver.desktop);
+    desk.cx.simulate_keystrokes("escape");
+    desk.refresh(REFRESH);
+    type_on_first(&mut desk, &other);
+}
+
+#[gpui::test]
+fn canceling_a_remote_session_close_keeps_the_typing_shell(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.update(|_, cx| {
+        other.desktop.update(cx, |app, _| {
+            app.settings.config.workspace.close_confirmation =
+                kade_config::CloseConfirmation::Always;
+        });
+    });
+    let header = other_session_header(&mut desk);
+    menu(&mut desk, header);
+    choose(&mut desk, "Close session");
+    desk.bounds("close-review");
+    assert_eq!(visible(&mut desk).desktop, desk.driver.desktop);
+    desk.cx.simulate_keystrokes("escape");
+    desk.refresh(REFRESH);
+    type_on_first(&mut desk, &other);
+}
+
+#[gpui::test]
+fn a_remote_session_rename_opens_only_on_selection(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    let header = other_session_header(&mut desk);
+    menu(&mut desk, header);
+    assert_eq!(visible(&mut desk).desktop, desk.driver.desktop);
+    choose(&mut desk, "Rename session…");
+    assert_eq!(visible(&mut desk).desktop, other.desktop);
+    desk.cx.update(|_, cx| {
+        assert!(desk.driver.desktop.read(cx).overlay.palette.is_none());
+        assert!(other.desktop.read(cx).overlay.palette.is_some());
+    });
+}
+
+#[gpui::test]
+fn dropping_a_listed_tab_on_a_session_uses_its_machine(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    let list = rows(&mut desk);
+    let header = other_session_header(&mut desk);
+    let editing = |desk: &mut Workspace, machine: &Driver| {
+        desk.cx.update(|_, cx| {
+            let view = machine.desktop.read(cx).workspace.view();
+            matches!(view, View::Scene(services) if services.edit.is_some())
+        })
+    };
+    let first = desk.driver.clone();
+    drag(&mut desk, list[0][1], header);
+    assert!(!editing(&mut desk, &first));
+    assert!(!editing(&mut desk, &other));
+    drag(&mut desk, list[1][1], header);
+    assert!(!editing(&mut desk, &first));
+    assert!(editing(&mut desk, &other));
+    assert_eq!(desk.state().tabs, 1);
+}
+
+fn reject_session_edit(desk: &mut Workspace, machine: &Driver) {
+    desk.cx.update(|_, cx| {
+        machine.desktop.update(cx, |app, cx| {
+            let edit = app
+                .workspace
+                .take_scene_edit()
+                .expect("submitted session edit");
+            app.update_event(Event::CatalogRejected(edit, refused("Session changed")), cx);
+        });
+    });
+    desk.refresh(REFRESH);
+}
+
+fn check_background_refusal(desk: &mut Workspace, other: &Driver) {
+    let host = accessible_labels(desk, true)
+        .into_iter()
+        .find(|label| label.starts_with("2 · "))
+        .expect("second machine");
+    reject_session_edit(desk, other);
+    let labels = accessible_labels(desk, true);
+    let expected = format!("{host} · Session changed");
+    assert_eq!(
+        labels.iter().filter(|label| **label == expected).count(),
+        1,
+        "{labels:?}"
+    );
+    desk.cx.update(|_, cx| {
+        assert!(
+            other.desktop.read(cx).overlay.palette.is_none(),
+            "a background refusal must not open a hidden picker"
+        );
+    });
+    type_on_first(desk, other);
+    desk.refresh(Duration::from_secs(6));
+    assert!(
+        !accessible_labels(desk, true)
+            .iter()
+            .any(|label| label.contains("Session changed")),
+        "the same refusal appeared twice"
+    );
+}
+
+#[gpui::test]
+fn a_refused_drop_on_another_machines_session_keeps_the_typing_shell(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.simulate_accessibility_activation();
+    let row = rows(&mut desk)[1][1];
+    let header = other_session_header(&mut desk);
+    drag(&mut desk, row, header);
+    check_background_refusal(&mut desk, &other);
+}
+
+#[gpui::test]
+fn a_refused_session_menu_action_identifies_the_machine_without_opening_its_picker(
+    cx: &mut TestAppContext,
+) {
+    let (mut desk, other) = pair(cx);
+    desk.cx.simulate_accessibility_activation();
+    let first = mem::replace(&mut desk.driver, other);
+    let target = test_session("Empty");
+    desk.catalog(|_, next| {
+        for name in ["Empty", "Other"] {
+            next.catalog.sessions.push(SessionView {
+                id: test_session(name),
+                name: name.into(),
+            });
+        }
+    });
+    let other = mem::replace(&mut desk.driver, first);
+    for action in [
+        SessionMenuAction::Earlier,
+        SessionMenuAction::Later,
+        SessionMenuAction::Remove,
+    ] {
+        desk.cx.update(|w, cx| {
+            desk.driver.desktop.update(cx, |app, cx| {
+                let command = Command::OtherHostSession {
+                    host: HostViewId::of(&other.desktop),
+                    target,
+                    action,
+                };
+                assert!(app.try_run(&command, w, cx));
+            });
+        });
+        check_background_refusal(&mut desk, &other);
+    }
+}
+
+#[gpui::test]
+fn a_refused_session_edit_on_the_current_machine_still_opens_the_picker(cx: &mut TestAppContext) {
+    let (mut desk, _other) = pair(cx);
+    let first = desk.driver.clone();
+    let row = rows(&mut desk)[0][1];
+    let header = desk
+        .cx
+        .update(|_, cx| first.sidebar_row(1, cx).unwrap().center());
+    drag(&mut desk, row, header);
+    reject_session_edit(&mut desk, &first);
+    desk.cx.update(|_, cx| {
+        let app = first.desktop.read(cx);
+        let palette = app.overlay.palette.as_ref().expect("visible picker");
+        assert_eq!(palette.notice.as_deref(), Some("Session changed"));
+        assert_eq!(app.feedback.current_message(), None);
+    });
+}
+
+#[gpui::test]
+fn the_sidebar_filter_disables_reordering_on_both_machines(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    let field = desk.bounds("filter-sidebar");
+    let query = desk
+        .cx
+        .update(|_, cx| desk.driver.desktop.read(cx).workspace.host_display_name());
+    desk.cx.simulate_click(field.center(), Modifiers::none());
+    desk.cx.simulate_input(&query);
+    desk.refresh(REFRESH);
+    desk.bounds("sidebar-filter-query");
+    let list = rows(&mut desk);
+    for machine in list {
+        drag(&mut desk, machine[1], machine[3]);
+    }
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    desk.driver = other;
+    assert_eq!(orders(&mut desk).0, "ABCD");
+}
+
+#[gpui::test]
+fn a_drag_cannot_cross_machines_even_when_tab_ids_match(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    let list = rows(&mut desk);
+    let first_end = list[0][3];
+    drag(&mut desk, list[1][1], first_end);
+    drag(&mut desk, list[0][1], list[1][3]);
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    desk.driver = other;
+    assert_eq!(orders(&mut desk).0, "ABCD");
+}
+
+#[gpui::test]
+fn the_picker_menu_stays_in_front_and_mutes_the_other_machines_tab(cx: &mut TestAppContext) {
+    cx.set_platform_info(gpui::PlatformInfo {
+        os: gpui::OperatingSystem::Linux,
+        target: gpui::PlatformTarget::Native,
+    });
+    let (mut desk, other) = pair(cx);
+    let expected = snapshot(&mut desk).windows[1].id;
+    #[cfg(target_os = "macos")]
+    desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, _| {
+            app.input.shortcuts =
+                shortcuts::configured(r#"bindings = { ["alt+shift+w"] = "window.find" }"#)
+                    .expect("Linux picker binding");
+        });
+    });
+    desk.cx.simulate_keystrokes("alt-shift-w");
+    desk.refresh(REFRESH);
+    let row = desk.bounds("picker-tab-5").center();
+    menu(&mut desk, row);
+    assert_eq!(
+        visible(&mut desk).desktop,
+        desk.driver.desktop,
+        "menu switched machines"
+    );
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        let menu = app.overlay.palette.as_ref().expect("tab menu");
+        assert!(matches!(menu.page, Page::TabActions { .. }));
+    });
+    choose(&mut desk, "Mute tab");
+    type_on_first(&mut desk, &other);
+    desk.cx.update(|_, cx| {
+        assert!(other.desktop.read(cx).workspace.marks(expected).muted);
+        assert!(!desk.driver.desktop.read(cx).workspace.marks(expected).muted);
+    });
+}
+
+#[gpui::test]
+fn the_picker_tracks_remote_moves_and_rejects_cross_machine_drops(cx: &mut TestAppContext) {
+    let (mut desk, other) = pair(cx);
+    desk.act(Builtin::SwitchTab);
+    let local = desk.bounds("picker-tab-1").center();
+    let start = desk.bounds("picker-tab-5").center();
+    let end = desk.bounds("picker-tab-7").center();
+    drag(&mut desk, local, end);
+    drag(&mut desk, start, local);
+    drag(&mut desk, start, end);
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    let first = mem::replace(&mut desk.driver, other);
+    assert_eq!(orders(&mut desk).0, "ACDB");
+    confirm_move(&mut desk);
+    let second = mem::replace(&mut desk.driver, first);
+    desk.refresh(REFRESH);
+    drag(&mut desk, end, start);
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    desk.driver = second;
+    assert_eq!(orders(&mut desk).0, "ABCD");
+    confirm_move(&mut desk);
+    assert_eq!(orders(&mut desk).1, "ABCD");
+    assert_eq!(desk.state().tabs, 1);
+}
