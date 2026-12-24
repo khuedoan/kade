@@ -4,6 +4,7 @@ mod close;
 mod compact;
 mod fields;
 mod file_panes;
+mod file_playback;
 mod groups;
 mod host;
 mod keyboard;
