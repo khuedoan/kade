@@ -161,3 +161,39 @@ impl Overlay {
         };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(text: &str) -> Result<Vec<u8>> {
+        let qr = crate::invitation_qr(text)?;
+        let mut pixels = vec![255; WIDTH * HEIGHT];
+        let scale = HEIGHT / (qr.len() + 8);
+        for (y, row) in qr.iter().enumerate() {
+            for (x, dark) in row.iter().enumerate() {
+                if *dark {
+                    for dy in 0..scale {
+                        let offset = ((y + 4) * scale + dy) * WIDTH + (x + 4) * scale;
+                        pixels[offset..offset + scale].fill(0);
+                    }
+                }
+            }
+        }
+        Ok(pixels)
+    }
+
+    #[test]
+    fn camera_ignores_unrelated_codes_and_stops_at_an_invitation() -> Result<()> {
+        let code = "kadepair1.eyJpZCI6IjU4NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjYiLCJhZGRycyI6W10sImludml0ZSI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEifQ";
+        let mut frames = frame("ssh://example.org")?;
+        frames.extend(frame("kadepair1.invalid")?);
+        frames.extend(frame(code)?);
+        let (tx, rx) = async_channel::bounded(1);
+        assert_eq!(read_frames(frames.as_slice(), &tx)?, code);
+        assert_eq!(rx.len(), 1);
+        drop(rx);
+        read_frames(frames.as_slice(), &tx).unwrap_err();
+        Ok(())
+    }
+}

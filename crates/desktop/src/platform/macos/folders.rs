@@ -7,6 +7,8 @@
 
 mod native;
 mod shortcuts;
+#[cfg(test)]
+mod tests;
 
 use self::native::FolderServices;
 use super::front_window;

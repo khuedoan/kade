@@ -119,3 +119,42 @@ fn finish(complete: &Block<Complete>, result: Result<Option<Value>>) {
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn folder_request(urls: &[&NSURL]) -> Result<Action> {
+        let value = NSArray::from_slice(urls).into_super().into_super();
+        Action::decode(u32::from_be_bytes(*b"OpFd"), Some(value), None)
+    }
+
+    #[test]
+    fn shortcut_folders_require_a_nonempty_list_of_local_file_urls() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let other = root.path().join("folder #2");
+        fs::create_dir(&other)?;
+        let first = NSURL::from_file_path(root.path()).context("Test folder URL")?;
+        let second = NSURL::from_file_path(&other).context("Test folder URL")?;
+        let Action::Folders(folders) = folder_request(&[&first, &second])? else {
+            anyhow::bail!("Expected folders");
+        };
+        assert_eq!(folders.len(), 2, "one tab per folder");
+        assert_eq!(folders[0].directory.path(), root.path(), "first folder");
+        assert_eq!(folders[1].directory.path(), other, "second folder");
+        assert!(folder_request(&[]).is_err(), "empty folder list");
+
+        let remote = NSURL::URLWithString(&NSString::from_str("file://example.com/tmp"))
+            .context("Test nonlocal URL")?;
+        assert!(
+            folder_request(&[&first, &remote]).is_err(),
+            "nonlocal folder"
+        );
+        assert!(
+            Action::decode(u32::from_be_bytes(*b"RunC"), None, None).is_err(),
+            "missing command"
+        );
+        Ok(())
+    }
+}
