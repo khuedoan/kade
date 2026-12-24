@@ -4,6 +4,8 @@
 //! Use [`Workspace::driver`] to deliver host replies and inspect Kade's view.
 //! Send keyboard and pointer events through GPUI's `Window` as in the application.
 
+#[cfg(all(test, feature = "visual-tests", debug_assertions))]
+mod bounds;
 mod host;
 #[cfg(all(test, feature = "visual-tests"))]
 mod isolation;
