@@ -90,3 +90,8 @@ fn display(count: usize) {
     let label = (count != 0).then(|| NSString::from_str(&count.to_string()));
     tile.setBadgeLabel(label.as_deref());
 }
+
+#[cfg(all(test, feature = "visual-tests"))]
+pub(crate) fn shown(cx: &App) -> usize {
+    cx.try_global::<DockBadge>().map_or(0, |badge| badge.count)
+}

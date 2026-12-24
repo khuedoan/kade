@@ -1,5 +1,7 @@
 //! Share one set of host subscriptions for the lifetime of its windows.
 use crate::hosts::HostViewId;
+#[cfg(all(test, feature = "visual-tests"))]
+mod notifications;
 
 use super::{Desktop, Host};
 use crate::diagnostics::network::{History, Route};

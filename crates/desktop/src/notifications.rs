@@ -328,3 +328,37 @@ fn reveal(view: &Entity<Desktop>, address: ProcessRef, cx: &mut App) -> bool {
         })
         .unwrap_or(false)
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::session::scene_process;
+
+    #[test]
+    fn reusing_a_pane_number_after_restart_does_not_reuse_its_notification_tags() {
+        let before = super::ProgramNotices::new();
+        let after = super::ProgramNotices::new();
+
+        let process = scene_process("shell");
+        let first = before.hosted_tag("shell", process);
+        assert_eq!(first, before.hosted_tag("shell", process));
+        assert_ne!(first, before.hosted_tag("other", process));
+        assert_ne!(first, after.hosted_tag("shell", process));
+    }
+
+    #[test]
+    fn a_replacement_process_cannot_receive_an_old_notification() {
+        use kade_protocol::terminal::Address;
+        let notices = super::ProgramNotices::new();
+        let mut process = Address::decode(&[1; 48]).unwrap();
+        let tag = notices.hosted_tag("shell", process);
+        process.process = Address::decode(&[2; 48]).unwrap().process;
+        assert_ne!(tag, notices.hosted_tag("shell", process));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_notifications_keep_plain_text() {
+        let text = "Build <atlas> & run tests";
+        assert_eq!(super::notification_body(text).as_str(), text);
+    }
+}
