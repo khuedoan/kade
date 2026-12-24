@@ -10,6 +10,7 @@ pub(crate) use self::hotkeys::check_hotkeys;
 pub(crate) use self::link::SessionLink;
 use crate::actions::shortcuts::Shortcuts;
 use crate::hosts::{HostDeck, RemoteConnections};
+use crate::platform::keyboard::physical_key;
 use gpui::{ActivationPolicy, App, Global, KeyBinding, Menu, MenuItem, Window, WindowHandle};
 use kade_config::commands::Builtin;
 use kade_config::{MacIcon, Workspace, shortcuts};
@@ -27,6 +28,7 @@ use raw_window_handle::RawWindowHandle;
 #[cfg(feature = "frame-trace")]
 use std::env;
 use std::rc::Rc;
+use std::slice;
 
 pub(crate) fn alignment_feedback() {
     use objc2_app_kit::NSHapticFeedbackPerformer as _;
@@ -236,6 +238,27 @@ fn window_bindings(shortcuts: &Shortcuts) -> impl Iterator<Item = KeyBinding> {
     .into_iter()
     .filter_map(|(hint, bindings)| (!shortcuts.shadows(hint)).then_some(bindings))
     .flatten()
+}
+
+pub(crate) fn window_action(
+    event: &gpui::KeyDownEvent,
+    shortcuts: &Shortcuts,
+    cx: &App,
+) -> Option<Box<dyn gpui::Action>> {
+    let key = &event.keystroke;
+    if !key.modifiers.platform {
+        return None;
+    }
+
+    let (bindings, _) = cx
+        .key_bindings()
+        .borrow()
+        .bindings_for_input(slice::from_ref(key), &[]);
+    let binding = bindings.first()?;
+    if physical_key(event).is_some_and(|position| shortcuts.binds_position(position)) {
+        return None;
+    }
+    Some(binding.action().boxed_clone())
 }
 
 fn bind_menu_shortcuts(cx: &mut App, shortcuts: &Shortcuts) {

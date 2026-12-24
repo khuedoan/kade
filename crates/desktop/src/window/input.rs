@@ -12,6 +12,9 @@ use crate::blocks::terminal::ime::Composition;
 use crate::blocks::terminal::insert::{Insertion, PendingInsert, PendingPaste};
 use crate::components::query_field::FieldOwner as _;
 use crate::platform::keyboard::option_key_mode;
+#[cfg(target_os = "macos")]
+use crate::platform::macos::{MenuCommand, window_action};
+use crate::query::Edit;
 use crate::settings::Settings;
 use crate::tabs::drag::{DragLabel, TabTarget};
 use crate::window::Desktop;
@@ -23,6 +26,9 @@ use crate::workspace::drag::PaneDrag;
 use gpui::Modifiers;
 use gpui::{ClipboardEntry, Context, KeyDownEvent, KeyUpEvent, Keystroke, WeakEntity, Window};
 use kade_client::{PaneBinding, PaneId};
+use kade_config::commands::Builtin;
+#[cfg(target_os = "macos")]
+use kade_config::key::option::OptionKeyInput;
 use kade_protocol::SessionId;
 use kade_protocol::api::client::InteractionKind;
 use kade_protocol::terminal::KeyAction;
@@ -203,6 +209,34 @@ enum KeyOwner {
     File(PaneId),
 }
 
+impl KeyOwner {
+    const fn captures_shortcuts(self) -> bool {
+        match self {
+            Self::CloseReview
+            | Self::FileDialog
+            | Self::Overview
+            | Self::Copy
+            | Self::CopyFind
+            | Self::Find => true,
+            Self::Palette | Self::Panel | Self::Sidebar | Self::File(_) => false,
+        }
+    }
+
+    fn deliver(self, app: &mut Desktop, key: &Keystroke, w: &Window, cx: &mut Context<Desktop>) {
+        match self {
+            Self::CloseReview => (),
+            Self::FileDialog => app.file_dialog_key(key, cx),
+            Self::Overview => app.overview_key(key, w, cx),
+            Self::Find => app.find_key(key, cx),
+            Self::Copy | Self::CopyFind => app.handle_copy_mode_key(key, cx),
+            Self::Palette => app.palette_key(key, w, cx),
+            Self::Panel => app.panel_key(&key.key, w, cx),
+            Self::Sidebar => app.focus_sidebar_key(key, w, cx),
+            Self::File(id) => app.file_pane_key(id, key, cx),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct HeldKeys {
     owners: BTreeMap<String, PaneId>,
@@ -241,6 +275,38 @@ impl HeldKeys {
 }
 
 impl Desktop {
+    fn composing_terminal_text(&self) -> bool {
+        self.workspace
+            .layout()
+            .focused()
+            .is_some_and(|id| self.input.composition(id).is_some() && self.accepts_composition(id))
+    }
+
+    fn run_shortcut(&mut self, command: &Command, w: &Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Action(Builtin::OpenCommandPalette) => self.toggle_palette(cx),
+            Command::Action(Builtin::CopyTerminalSelection) => {
+                #[cfg(target_os = "macos")]
+                if let Some(KeyOwner::File(id)) = self.key_owner() {
+                    return self.copy_file_pane(id, cx);
+                }
+                self.terminal_clipboard(
+                    self.workspace.layout().focused(),
+                    ClipboardAction::Copy,
+                    cx,
+                );
+            }
+            Command::Action(Builtin::PasteIntoTerminal) => {
+                self.terminal_clipboard(
+                    self.workspace.layout().focused(),
+                    ClipboardAction::Paste,
+                    cx,
+                );
+            }
+            _ => self.run(command, w, cx),
+        }
+    }
+
     pub(crate) fn terminal_clipboard(
         &mut self,
         pane: Option<PaneId>,
@@ -363,6 +429,120 @@ impl Desktop {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn menu_command(
+        &mut self,
+        action: &MenuCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.composing_terminal_text() || self.composing_field_text() {
+            return;
+        }
+
+        let command = Command::from(action.0);
+        let owner = self.key_owner();
+
+        let shortcut = match action.0 {
+            Builtin::SelectAllScrollback => Some("cmd-a"),
+            Builtin::CopyTerminalSelection => Some("cmd-c"),
+            Builtin::PasteIntoTerminal => Some("cmd-v"),
+            _ => None,
+        };
+        if let Some(shortcut) = shortcut
+            && let Some(field @ (KeyOwner::Find | KeyOwner::CopyFind | KeyOwner::Palette)) = owner
+        {
+            let key = Keystroke::parse(shortcut).expect("valid macOS edit shortcut");
+
+            field.deliver(self, &key, window, cx);
+        } else if !owner.is_some_and(KeyOwner::captures_shortcuts)
+            && self.overlay.shortcut_allowed(self.panel.focused, &command)
+        {
+            self.run_shortcut(&command, window, cx);
+        }
+    }
+
+    pub(super) fn key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let key = &event.keystroke;
+        if self.composing_field_text() {
+            self.input.keyboard.held_keys.suppress(key);
+            if key.key == "escape" {
+                self.edit((), Edit::Cancel, cx);
+            }
+            return;
+        }
+        if event.prefer_character_input && key.key_char.is_some() && self.field_ref(()).is_some() {
+            self.input.keyboard.held_keys.suppress(key);
+            cx.propagate();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(action) = window_action(event, &self.input.shortcuts, cx) {
+            self.input.keyboard.held_keys.suppress(key);
+            w.dispatch_action(action, cx);
+            return;
+        }
+
+        if self.overlay.close_review.is_some() {
+            self.input.keyboard.held_keys.suppress(key);
+            self.close_review_key(event, w, cx);
+            return;
+        }
+
+        if key.key == "escape"
+            && (cx.stop_active_drag(w)
+                || self.input.drag.pane.is_some()
+                || self.input.pointer.pending_link.is_some())
+        {
+            self.input.pointer.pending_link = None;
+            self.cancel_pane_drag();
+            self.input.drag.window = None;
+
+            if self
+                .overlay
+                .palette
+                .as_ref()
+                .is_some_and(|p| matches!(p.page, Page::Tabs { .. }))
+            {
+                self.overlay
+                    .dismiss_palette(&mut self.workspace, &mut self.input);
+            }
+
+            self.input.keyboard.held_keys.suppress(key);
+            cx.notify();
+            return;
+        }
+
+        if event.is_held
+            && (self.input.shortcuts.waiting() || matches!(key.key.as_str(), "enter" | "escape"))
+            && self.input.keyboard.held_keys.suppressed.contains(&key.key)
+        {
+            return;
+        }
+
+        if event.prefer_character_input
+            && let Some(text) = key.key_char.as_deref()
+            && !self.ui_has_keyboard()
+            && (!matches!(self.input.keyboard.startup, StartupInput::Inactive)
+                || self
+                    .workspace
+                    .layout()
+                    .focused()
+                    .is_some_and(|id| self.accepts_composition(id)))
+        {
+            self.commit_terminal_text(text, cx);
+            return;
+        }
+
+        self.press(event, w, cx);
+    }
+
     pub(super) fn key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         match self
@@ -405,6 +585,11 @@ impl Desktop {
         )
     }
 
+    fn composing_field_text(&self) -> bool {
+        self.field_ref(())
+            .is_some_and(|field| field.query.is_composing())
+    }
+
     fn key_owner(&self) -> Option<KeyOwner> {
         match self.overlay.palette.as_ref().map(|p| &p.page) {
             _ if self.overlay.close_review.is_some() => Some(KeyOwner::CloseReview),
@@ -425,6 +610,138 @@ impl Desktop {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn handles_shortcuts(&self) -> bool {
+        !self.composing_terminal_text()
+            && !self.composing_field_text()
+            && !self.key_owner().is_some_and(KeyOwner::captures_shortcuts)
+    }
+
+    fn press(&mut self, event: &KeyDownEvent, w: &Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        if k.key == "escape"
+            && self.overlay.palette.is_none()
+            && (self.input.keyboard.pending_paste.take().is_some()
+                || !self.previews.file_dialog_open(&self.input)
+                    && self.feedback.cancel_download(cx))
+        {
+            self.input.keyboard.held_keys.suppress(k);
+            cx.notify();
+            return;
+        }
+
+        if self.composing_terminal_text() {
+            return;
+        }
+
+        let owner = self.key_owner();
+        let shortcut = if owner.is_some_and(KeyOwner::captures_shortcuts) {
+            KeyMatch::Unbound
+        } else {
+            self.match_shortcut(event, cx)
+        };
+
+        let command = match shortcut {
+            KeyMatch::Default => shortcuts::default_command(k)
+                .filter(|command| self.overlay.shortcut_allowed(self.panel.focused, command)),
+            KeyMatch::Unbound => None,
+            KeyMatch::Pending => {
+                self.input.keyboard.held_keys.suppress(k);
+                return;
+            }
+            KeyMatch::Run(command) => Some(command),
+        };
+
+        if let Some(command) = command {
+            self.input.keyboard.held_keys.suppress(k);
+
+            if event.is_held
+                && (matches!(
+                    command,
+                    Command::Action(
+                        Builtin::ClosePane
+                            | Builtin::Quit
+                            | Builtin::MovePanePreviousTab
+                            | Builtin::MovePaneNextTab
+                    )
+                ) || cfg!(target_os = "macos")
+                    && (k.modifiers.platform || k.modifiers.control)
+                    && !matches!(
+                        command,
+                        Command::Action(
+                            Builtin::IncreaseFontSize
+                                | Builtin::DecreaseFontSize
+                                | Builtin::ResetFontSize
+                                | Builtin::SelectAllScrollback
+                                | Builtin::CopyTerminalSelection
+                                | Builtin::PasteIntoTerminal
+                        )
+                    ))
+            {
+                return;
+            }
+
+            self.run_shortcut(&command, w, cx);
+            return;
+        }
+
+        if let Some(owner) = owner {
+            self.input.cancel_startup_input();
+            self.input.keyboard.held_keys.suppress(k);
+            owner.deliver(self, k, w, cx);
+            return;
+        }
+
+        if self.cancel_startup_key(k, event.is_held, cx) {
+            return;
+        }
+
+        #[cfg(target_os = "macos")]
+        if k.modifiers.alt
+            && k.key_char.as_deref().is_none_or(str::is_empty)
+            && let Some(mode) = option_key_mode(self.settings.config.terminal.option_key, k, cx)
+            && terminal::option_input(k, mode) == Some(OptionKeyInput::InputMethod)
+            && self
+                .workspace
+                .layout()
+                .focused()
+                .is_some_and(|id| self.accepts_composition(id))
+        {
+            cx.propagate();
+            return;
+        }
+
+        let action = if event.is_held {
+            KeyAction::Repeat
+        } else {
+            KeyAction::Press
+        };
+        if !self.input.queue_pending_input(
+            &mut self.workspace,
+            &mut self.feedback,
+            || PendingEvent::Key {
+                key: k.clone(),
+                action,
+            },
+            cx,
+        ) {
+            self.input
+                .terminal_press(&self.settings, &mut self.workspace, k, action, cx);
+        }
+    }
+
+    fn file_dialog_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
+        if self.input.keyboard.pending_insert.is_none() {
+            return self.preview_key(key, cx);
+        }
+
+        match key.key.as_str() {
+            "escape" => self.finish_insert_prompt(false, cx),
+            "enter" if key.modifiers.control => self.finish_insert_prompt(true, cx),
+            _ => (),
+        }
+    }
+
     pub(crate) fn commit_terminal_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.input.keyboard.composition.take().is_some() {
             cx.notify();
@@ -441,6 +758,33 @@ impl Desktop {
         {
             self.workspace
                 .send_terminal_commit(&self.settings, text, cx);
+        }
+    }
+}
+
+impl Overlay {
+    fn shortcut_allowed(&self, panel_focused: bool, command: &Command) -> bool {
+        match command {
+            Command::Action(
+                Builtin::OpenCommandPalette | Builtin::FindPane | Builtin::FindTerminalText,
+            ) => true,
+            Command::Action(
+                Builtin::IncreaseFontSize
+                | Builtin::DecreaseFontSize
+                | Builtin::ResetFontSize
+                | Builtin::SelectAllScrollback,
+            ) => self.palette.is_none(),
+            Command::Action(Builtin::CopyTerminalSelection | Builtin::PasteIntoTerminal) => {
+                self.palette.is_none() && !panel_focused
+            }
+            _ => self.palette.as_ref().is_none_or(|palette| {
+                palette.pane_menu()
+                    || matches!(palette.page, Page::Tabs { .. })
+                        && matches!(
+                            command,
+                            Command::Action(Builtin::NewTab) | Command::JumpToTab(_)
+                        )
+            }),
         }
     }
 }
