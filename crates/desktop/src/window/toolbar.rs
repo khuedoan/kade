@@ -441,3 +441,158 @@ impl Desktop {
             )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::WORKSPACE_SIDEBAR_WIDTH;
+
+    #[test]
+    fn the_hover_header_clears_focus_buttons_on_either_side() {
+        let right = FOCUS_CONTROLS_WIDTH + metrics::BUTTON_GAP;
+
+        assert_eq!(focus_title_insets(0.), (0., right));
+
+        {
+            let (left, end) = focus_title_insets(titlebar::AFTER_LIGHTS);
+            assert_eq!(left, titlebar::AFTER_LIGHTS);
+            assert_eq!(end, right);
+
+            let minimum = metrics::PANE_BUTTON + metrics::ACTIVITY_DOT + metrics::STEP;
+            assert!(titlebar::MIN_WIDTH - left - end >= minimum);
+        }
+    }
+
+    #[test]
+    fn compact_and_docked_controls_share_the_title_center() {
+        for height in [
+            WINDOW_CONTROLS_HEIGHT,
+            WINDOW_CONTROLS_HEIGHT - metrics::BORDER,
+            chrome::COMPACT_TOOLBAR_HEIGHT,
+        ] {
+            let (top, bottom) = metrics::header_padding(height);
+            assert_eq!((height + top - bottom) / 2., metrics::HEADER_CENTER);
+            assert!(height - top - bottom >= BUTTON);
+        }
+    }
+
+    #[test]
+    fn compact_selector_clears_restore_and_commands_at_the_minimum_mac_width() {
+        let controls = toolbar_tools(0, true, None);
+        let count = u8::try_from(controls.into_iter().flatten().count()).unwrap();
+        assert_eq!(count, 2);
+
+        let occupied = f32::from(count).mul_add(BUTTON, metrics::STEP) + metrics::BUTTON_INSET;
+
+        for width in [titlebar::MIN_WIDTH, 240.] {
+            let space = width - occupied - titlebar::AFTER_LIGHTS - metrics::BUTTON_GAP;
+            assert!(space >= titlebar::SELECTOR_MIN);
+        }
+    }
+
+    #[test]
+    fn default_toolbar_keeps_an_independent_gap_after_the_toggle() {
+        let width = layout::logical_pixels(WORKSPACE_SIDEBAR_WIDTH);
+        let toggle = titlebar::AFTER_LIGHTS;
+        assert_eq!(sidebar_slots(width, toggle), 3);
+
+        let first = metrics::SIDEBAR_PITCH.mul_add(-2., width - metrics::HEADER_CENTER);
+        let toggle_center = toggle + BUTTON / 2.;
+        assert!(first - toggle_center > metrics::SIDEBAR_PITCH);
+        assert_eq!(metrics::SIDEBAR_PITCH, 30.);
+    }
+
+    #[test]
+    fn resizing_the_sidebar_never_overlaps_the_toggle_or_clips_actions() {
+        for width in 160_u16..=480 {
+            let width = f32::from(width);
+            for toggle in [titlebar::AFTER_LIGHTS, metrics::BUTTON_INSET] {
+                for restore in [true, false] {
+                    let count = sidebar_slots(width, toggle).min(3 + usize::from(restore));
+                    let span = f32::from(u8::try_from(count).unwrap()) * metrics::SIDEBAR_PITCH;
+                    let first = width - metrics::BUTTON_INSET - span + metrics::SIDEBAR_GAP;
+
+                    assert!(first >= toggle + BUTTON);
+                    if count < 3 + usize::from(restore) {
+                        assert!(first - metrics::SIDEBAR_PITCH < toggle + BUTTON);
+                    }
+
+                    assert_eq!(first.fract(), 0.);
+                    assert!((1..=3 + usize::from(restore)).contains(&count));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resizing_keeps_visible_actions_in_the_same_slot_from_the_divider() {
+        for side in [SidebarPosition::Left, SidebarPosition::Right] {
+            for zoomed in [true, false] {
+                let from_divider = |slots| {
+                    let mut tools = toolbar_tools(slots, zoomed, Some(side));
+                    if side == SidebarPosition::Left {
+                        tools.reverse();
+                    }
+
+                    tools.into_iter().flatten().collect::<Vec<_>>()
+                };
+
+                assert_eq!(from_divider(1), [Tool::Commands { overflow: true }]);
+                let full = from_divider(4);
+                assert_eq!(full[1], Tool::Commands { overflow: false });
+                assert_eq!(full.last(), Some(&Tool::Activity));
+                assert_eq!(full.contains(&Tool::Restore), zoomed);
+
+                for count in 2..=full.len() {
+                    assert_eq!(from_divider(count), full[..count]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn more_contains_each_hidden_action_once_and_the_command_palette() {
+        for side in [SidebarPosition::Left, SidebarPosition::Right] {
+            for zoomed in [false, true] {
+                for slots in 1..(3 + usize::from(zoomed)) {
+                    let shown = toolbar_tools(slots, zoomed, Some(side));
+                    let more: Vec<_> = hidden_actions(shown, zoomed).collect();
+
+                    assert_eq!(more.first(), Some(&Tool::Activity));
+                    assert_eq!(more.contains(&Tool::Restore), zoomed && slots < 3);
+                    assert_eq!(more.contains(&Tool::NewTab), slots < 2);
+
+                    assert_eq!(
+                        more.iter()
+                            .filter(|tool| matches!(tool, Tool::Commands { .. }))
+                            .count(),
+                        1
+                    );
+                    assert_eq!(more.len() + slots - 1, 3 + usize::from(zoomed));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_sidebars_drop_a_whole_slot_instead_of_compressing_icons() {
+        let toggle = titlebar::AFTER_LIGHTS;
+
+        for (width, count) in [
+            (160., 1),
+            (189., 1),
+            (190., 2),
+            (219., 2),
+            (220., 3),
+            (239., 3),
+            (249., 3),
+            (250., 4),
+        ] {
+            assert_eq!(sidebar_slots(width, toggle), count);
+        }
+
+        let minimum = layout::logical_pixels(kade_config::Workspace::MIN_SIDEBAR_WIDTH);
+        let group_end = metrics::BUTTON_INSET + BUTTON + metrics::SIDEBAR_PITCH;
+        assert!(minimum - group_end >= group_end + metrics::SIDEBAR_GAP);
+    }
+}

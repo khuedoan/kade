@@ -221,3 +221,124 @@ impl Sidebar {
         self.close_pane_list();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Change, FocusMode, Sidebar};
+    use crate::session::test_tab;
+    use gpui::{ScrollDelta, ScrollEvent, TouchPhase, point, px};
+    use kade_config::SidebarPosition;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn focus_mode_never_changes_the_saved_tab_list() {
+        for open in [false, true] {
+            let mut list = Sidebar::default();
+            list.set_tabs_open(open);
+
+            list.toggle_focus_mode();
+            assert_eq!(list.focus_mode(), Some(FocusMode::Terminal));
+            assert_eq!(list.toggle(), Change::FocusMode);
+            assert_eq!(list.focus_mode(), Some(FocusMode::Sidebar));
+
+            list.reset_panes();
+            assert_eq!(list.focus_mode(), Some(FocusMode::Terminal));
+
+            list.toggle_focus_mode();
+            assert_eq!(list.focus_mode(), None);
+            assert_eq!(list.tabs_open(), open);
+        }
+    }
+
+    #[test]
+    fn redraws_preserve_manual_scroll_but_reselection_and_reflow_reveal_the_tab() {
+        let mut list = Sidebar::default();
+        let first = test_tab("a");
+        let second = test_tab("b");
+
+        assert_eq!(list.tab_to_reveal(first, Some(7), px(400.)), Some(7));
+        assert_eq!(list.tab_to_reveal(first, Some(7), px(400.)), None);
+        assert_eq!(list.tab_to_reveal(first, Some(7), px(300.)), Some(7));
+        assert_eq!(list.tab_to_reveal(first, Some(6), px(300.)), Some(6));
+        assert_eq!(list.tab_to_reveal(second, Some(6), px(300.)), Some(6));
+
+        list.request_tab_reveal();
+        assert_eq!(list.tab_to_reveal(second, Some(6), px(300.)), Some(6));
+        assert_eq!(list.tab_to_reveal(second, None, px(300.)), None);
+        assert_eq!(list.tab_to_reveal(second, Some(6), px(300.)), Some(6));
+    }
+
+    fn gesture(phase: TouchPhase, dx: f32) -> ScrollEvent {
+        ScrollEvent {
+            touch_phase: phase,
+            delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+            ..ScrollEvent::default()
+        }
+    }
+
+    #[test]
+    fn a_cancelled_swipe_never_toggles_the_sidebar() {
+        let now = Instant::now();
+        let mut list = Sidebar::default();
+        let edge = SidebarPosition::Left;
+        assert!(!list.should_toggle(&gesture(TouchPhase::Started, 24.), edge, now));
+        assert!(!list.should_toggle(&gesture(TouchPhase::Cancelled, 24.), edge, now));
+        assert!(!list.should_toggle(&gesture(TouchPhase::Moved, 24.), edge, now));
+    }
+
+    #[test]
+    fn separate_gestures_cannot_combine_to_open_the_sidebar() {
+        let now = Instant::now();
+        let mut list = Sidebar::default();
+        let edge = SidebarPosition::Left;
+        let start = gesture(TouchPhase::Started, 24.);
+        assert!(!list.should_toggle(&start, edge, now));
+        assert!(!list.should_toggle(&start, edge, now));
+        assert!(list.should_toggle(&gesture(TouchPhase::Moved, 24.), edge, now));
+    }
+
+    #[test]
+    fn the_final_delta_counts_but_no_distance_survives_the_end() {
+        let now = Instant::now();
+        let mut list = Sidebar::default();
+        let edge = SidebarPosition::Right;
+        let end = gesture(TouchPhase::Ended, -24.);
+        let update = gesture(TouchPhase::Moved, -24.);
+
+        assert!(!list.should_toggle(&end, edge, now));
+        assert!(!list.should_toggle(&update, edge, now));
+        assert!(list.should_toggle(&end, edge, now));
+    }
+
+    #[test]
+    fn swipes_respect_the_docked_edge_the_timeout_and_the_visible_list() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(200);
+
+        for (edge, dx) in [
+            (SidebarPosition::Left, px(20.)),
+            (SidebarPosition::Right, px(-20.)),
+        ] {
+            let mut list = Sidebar::default();
+            assert!(!list.swiped(dx, now, edge));
+            assert!(!list.swiped(dx, later, edge));
+            assert!(!list.swiped(-dx, later, edge));
+            assert!(!list.swiped(dx, later, edge));
+            assert!(list.swiped(dx, later, edge));
+
+            assert_eq!(list.toggle(), Change::OpenedTabs);
+            assert!(!list.swiped(dx * 2., later, edge));
+
+            assert!(!list.swiped(-dx, later, edge));
+            list.cancel_swipe();
+            assert!(!list.swiped(-dx, later, edge));
+
+            list.toggle_focus_mode();
+            assert!(!list.swiped(-dx * 2., later, edge));
+            assert!(list.swiped(dx * 2., later, edge));
+
+            list.exit_focus_mode();
+            assert_eq!(list.toggle(), Change::ClosedTabs);
+        }
+    }
+}

@@ -242,3 +242,97 @@ impl Settings {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drag(right: bool, start: i32) -> SidebarDrag {
+        SidebarDrag {
+            origin: point_at(400.),
+            moved: false,
+            start,
+            preview: start,
+            grid: (880, 720),
+            right,
+        }
+    }
+
+    fn point_at(x: f32) -> Point<Pixels> {
+        gpui::point(px(x), px(200.))
+    }
+
+    fn release(x: f32, click_count: usize) -> MouseUpEvent {
+        MouseUpEvent {
+            position: point_at(x),
+            click_count,
+            ..MouseUpEvent::default()
+        }
+    }
+
+    #[test]
+    fn drag_keeps_the_grab_offset_and_uses_the_last_pointer_position() {
+        for (right, wide, narrow, end) in [(false, 1400., 200., 470.), (true, -600., 600., 330.)] {
+            let mut sidebar = drag(right, 240);
+            assert!(!sidebar.drag_to(point_at(400.), 1120));
+
+            assert!(sidebar.drag_to(point_at(wide), 1120));
+            assert_eq!(sidebar.preview, MAX);
+
+            assert!(sidebar.drag_to(point_at(narrow), 1120));
+            assert_eq!(sidebar.preview, MIN);
+
+            assert_eq!(sidebar.release(&release(end, 1), 1120, 240), Some(310));
+        }
+    }
+
+    #[test]
+    fn a_narrow_window_constrains_the_drag_without_changing_the_preference() {
+        let mut sidebar = drag(false, 240);
+        assert!(!sidebar.drag_to(point_at(450.), 720));
+        assert_eq!(sidebar.release(&release(450., 1), 720, 288), None);
+
+        assert_eq!(
+            drag(false, 240).release(&release(400., 2), 720, 288),
+            Some(288)
+        );
+
+        assert_eq!(
+            drag(false, 240).release(&release(380., 1), 720, 288),
+            Some(220)
+        );
+    }
+
+    #[test]
+    fn a_double_click_tolerates_jitter_but_never_resets_a_drag() {
+        for right in [false, true] {
+            let mut sidebar = drag(right, 300);
+            assert!(!sidebar.drag_to(point_at(401.), 1120));
+            assert_eq!(sidebar.release(&release(399., 2), 1120, 240), Some(240));
+
+            let mut sidebar = drag(right, 300);
+            assert!(sidebar.drag_to(point_at(425.), 1120));
+            assert_eq!(sidebar.release(&release(400., 2), 1120, 240), None);
+        }
+
+        assert_eq!(drag(false, 240).release(&release(430., 2), 720, 320), None);
+    }
+
+    #[test]
+    fn a_lua_override_keeps_the_last_saved_width() {
+        let mut width = SidebarWidth::new(Some(i32::MAX));
+        assert_eq!(width.preferred(None), MAX);
+
+        width.set(None, 320);
+        assert_eq!(width.preferred(Some(200)), 200);
+
+        width.set(Some(200), 250);
+        assert_eq!(width.preferred(Some(200)), 250);
+
+        width.set(Some(200), 200);
+        assert_eq!(width.preferred(None), 320);
+
+        width.set(None, WORKSPACE_SIDEBAR_WIDTH);
+        assert_eq!(width.preferred(None), WORKSPACE_SIDEBAR_WIDTH);
+    }
+}
