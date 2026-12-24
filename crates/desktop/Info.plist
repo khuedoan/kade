@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>NSUserActivityTypes</key>
+    <array>
+        <string>dev.kade.handoff.pane</string>
+    </array>
+    <key>CFBundleName</key>
+    <string>Kade</string>
+    <key>CFBundleDisplayName</key>
+    <string>Kade</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Kade connects to workspace hosts on your local network.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Kade uses the camera to scan a pairing code. A program in a local terminal can also use it to capture images or video.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>A program in a local Kade terminal can use your microphone for voice input or recording.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>A program in a local Kade terminal can control another app, for example to open a document.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>A program in a local Kade terminal can record audio from apps on this Mac.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>A program in a local Kade terminal can find and communicate with nearby Bluetooth devices.</string>
+    <key>NSCalendarsUsageDescription</key>
+    <string>A program in a local Kade terminal can read and update events in your calendars.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>A program in a local Kade terminal can read, add, change, or delete calendar events.</string>
+    <key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+    <string>A program in a local Kade terminal can add events to your calendars.</string>
+    <key>NSContactsUsageDescription</key>
+    <string>A program in a local Kade terminal can look up names and addresses in your contacts.</string>
+    <key>NSLocationUsageDescription</key>
+    <string>A program in a local Kade terminal can use the location of this Mac, for example to show local weather.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>A program in a local Kade terminal can read and change photos and videos in your library.</string>
+    <key>NSRemindersUsageDescription</key>
+    <string>A program in a local Kade terminal can read and update your reminders.</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>A program in a local Kade terminal can read, add, change, or delete reminders.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>dev.kade</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>kade</string>
+            </array>
+        </dict>
+    </array>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Folder</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.folder</string>
+            </array>
+        </dict>
+    </array>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>New Kade Tab at Folder</string>
+            </dict>
+            <key>NSMessage</key>
+            <string>newTabAtFolder</string>
+            <key>NSPortName</key>
+            <string>Kade</string>
+            <key>NSRequiredContext</key>
+            <dict/>
+            <key>NSSendFileTypes</key>
+            <array>
+                <string>public.folder</string>
+            </array>
+        </dict>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>New Kade Session at Folder</string>
+            </dict>
+            <key>NSMessage</key>
+            <string>newSessionAtFolder</string>
+            <key>NSPortName</key>
+            <string>Kade</string>
+            <key>NSRequiredContext</key>
+            <dict/>
+            <key>NSSendFileTypes</key>
+            <array>
+                <string>public.folder</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>
