@@ -1,5 +1,7 @@
 //! A split must keep its first bounds when the host publishes the same edit.
 
+mod geometry;
+
 use super::{Builtin, REFRESH, Workspace, host};
 use crate::connection::Host;
 use crate::session::{self, Event, MAIN_WINDOW as TAB, NEXT_BOOT, TEST_BOOT as RUN, refused};
