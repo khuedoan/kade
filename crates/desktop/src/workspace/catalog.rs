@@ -1,5 +1,8 @@
 //! Apply a catalog to the panes, tabs and selection in this window.
 
+#[cfg(test)]
+mod tests;
+
 use crate::actions::Page;
 #[cfg(any(test, feature = "scene"))]
 use crate::session::Event;
