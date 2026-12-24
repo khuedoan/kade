@@ -133,10 +133,338 @@ impl MenuSize {
     }
 }
 
+impl Desktop {
+    fn menu_overlay(&self, anchored: bool, w: &Window, cx: &Context<Self>) -> Div {
+        let dismiss = || {
+            cx.listener(|app, _, _, cx| {
+                app.overlay
+                    .dismiss_palette(&mut app.workspace, &mut app.input);
+                cx.stop_propagation();
+                cx.notify();
+            })
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, dismiss())
+            .when(anchored, |root| {
+                root.on_mouse_down(MouseButton::Right, dismiss())
+            })
+            .when(!anchored, |root| {
+                let opacity = 0x62;
+                let top = if self.sidebar.compact_layout(Self::window_width(w)) {
+                    chrome::COMPACT_TOOLBAR_HEIGHT
+                } else {
+                    WINDOW_CONTROLS_HEIGHT
+                };
+
+                root.bg(rgba((self.settings.ui().overlay << 8) | opacity))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(top + 8.))
+            })
+    }
+
+    fn menu_panel(
+        &self,
+        palette: &Palette,
+        prompt: Option<&Prompt>,
+        size: &MenuSize,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let ui = self.settings.ui();
+        let anchored = palette.anchor().is_some();
+        let input = self.palette_input(palette, prompt, w, cx);
+
+        let tab_label = match &palette.page {
+            Page::TabActions { target, .. } => target
+                .owner(self, cx)
+                .and_then(|owner| owner.workspace.tab_action_label(&owner.settings, target.id))
+                .map(str::to_owned),
+            _ => None,
+        };
+        let header_height = if tab_label.is_some() { 28. } else { 0. };
+        let viewport = w.viewport_size();
+
+        chrome::dialog(ui, ui.surface)
+            .occlude()
+            .w(size.width)
+            .when_some(palette.anchor(), |panel, anchor| {
+                let max_x = (viewport.width - size.width - px(4.)).max(px(0.));
+                let max_y = (viewport.height
+                    - size.height.max(px(size.rows.height()))
+                    - px(header_height + 16.))
+                .max(px(0.));
+
+                let origin = match palette.page {
+                    Page::PaneActions(_) => {
+                        point(anchor.x + px(14.) - size.width, anchor.y + px(16.))
+                    }
+                    Page::SidebarOptions { .. } => {
+                        let y = anchor.y - size.height - px(3. * metrics::STEP);
+                        point(anchor.x, y.max(px(metrics::STEP)))
+                    }
+                    _ => anchor,
+                };
+
+                panel
+                    .absolute()
+                    .left(origin.x.clamp(px(0.), max_x))
+                    .top(origin.y.min(max_y))
+            })
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .when(palette.script_prompt().is_some(), |panel| {
+                panel.child(
+                    div()
+                        .px_3()
+                        .pt_2()
+                        .text_xs()
+                        .text_color(rgb(ui.accent))
+                        .child(format!(
+                            "Reply to {}. Never enter secrets.",
+                            self.workspace.host_display_name()
+                        )),
+                )
+            })
+            .when_some(
+                self.workspace.machine_header(&self.settings, palette, cx),
+                ParentElement::child,
+            )
+            .when(palette.sharing(), |panel| {
+                panel.child(
+                    selector_status(
+                        "Paired devices can view and control your terminals.",
+                        ui.text,
+                    )
+                    .text_xs()
+                    .pt_0()
+                    .whitespace_normal(),
+                )
+            })
+            .when_some(prompt, |panel, prompt| {
+                panel.child(caption(prompt.label().to_owned(), ui.title))
+            })
+            .when(
+                !anchored
+                    && (palette.has_query() || palette.sharing())
+                    && !matches!(prompt, Some(Prompt::Confirm(_))),
+                |panel| panel.child(input),
+            )
+            .when(anchored && palette.pane_menu(), |panel| {
+                panel.child(query_field::menu_input(&self.focus, &palette.query, cx))
+            })
+            .when_some(palette.scan_frame(), |panel, frame| {
+                panel.child(Self::camera_preview(frame, w))
+            })
+            .when_some(self.device_header(palette, w), ParentElement::child)
+            .when_some(tab_label, |panel, label| {
+                panel.child(
+                    div()
+                        .h(px(header_height))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .border_b_1()
+                        .border_color(rgb(ui.edge))
+                        .text_xs()
+                        .text_color(rgb(ui.muted))
+                        .child(div().min_w_0().truncate().child(label)),
+                )
+            })
+    }
+
+    fn palette_input(
+        &self,
+        palette: &Palette,
+        prompt: Option<&Prompt>,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let ui = self.settings.ui();
+        let field = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_size(px(metrics::LABEL))
+            .mx(px(metrics::FIELD_INSET))
+            .mt(px(metrics::FIELD_INSET))
+            .mb(px(3.))
+            .h(px(30.))
+            .px(px(10.))
+            .bg(rgba((ui.text << 8) | 0x20))
+            .rounded(px(12.));
+        if palette.sharing() {
+            return self.invite_field(field, palette, w, cx);
+        }
+        let placeholder = match prompt {
+            _ if palette.answering() => "Reply to SSH and press Enter…",
+            Some(Prompt::Text { placeholder, .. }) => {
+                placeholder.as_deref().unwrap_or("Enter a value…")
+            }
+            Some(Prompt::Choice { pick, .. }) => {
+                pick.placeholder.as_deref().unwrap_or("Filter choices…")
+            }
+            _ => palette.page.placeholder(),
+        };
+
+        field
+            .when_some(
+                match &palette.page {
+                    Page::Tabs { session, .. } => {
+                        session.and_then(|id| self.workspace.catalog().session_name(id))
+                    }
+                    _ => None,
+                },
+                |input, name| {
+                    input.child(
+                        div()
+                            .max_w(px(120.))
+                            .truncate()
+                            .text_xs()
+                            .text_color(rgb(ui.muted))
+                            .child(name.to_owned()),
+                    )
+                },
+            )
+            .child(buttons::icon("search", 15., ui.muted))
+            .child(query_field::editor(
+                "picker-query",
+                placeholder,
+                self.workspace
+                    .current_title(&self.settings, palette)
+                    .unwrap_or(placeholder),
+                ui,
+                palette,
+                cx,
+            ))
+            .when(self.workspace.view().can_scan(palette), |input| {
+                input.child(self.scan_button(palette, cx))
+            })
+            .when(
+                matches!(palette.page, Page::Tabs { .. }) && self.workspace.can_add_tab(),
+                |input| {
+                    input.child(div().id("picker-actions").child(self.tool_button(
+                        ui,
+                        Tool::NewTab,
+                        cx,
+                    )))
+                },
+            )
+    }
+
+    fn device_header(&self, palette: &Palette, w: &Window) -> Option<Div> {
+        let ui = self.settings.ui();
+        match &palette.page {
+            Page::Share { show_qr: true, .. } => {
+                let invite = palette.page.active_invite();
+                if invite.is_none() && !palette.creating_invite() {
+                    return None;
+                }
+                let side = qr_size(w)?;
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(side)
+                        .when_some(invite, |area, invite| {
+                            area.child(invitation_code(Arc::clone(&invite.qr), side))
+                        }),
+                )
+            }
+            Page::Answer(Confirmation::Forget(_, label)) => {
+                Some(caption(format!("Forget {label}?"), ui.title))
+            }
+            Page::Answer(Confirmation::Restart(update)) => {
+                let title = if update.required() {
+                    "Restart the local server to connect?"
+                } else {
+                    "Restart the local server to use this build?"
+                };
+                Some(div()
+                    .child(caption(title.into(), ui.title))
+                    .child(caption("Save your work first. A restart stops programs in local terminals, disconnects other clients and clears Undo.".into(), ui.muted).pt_0().whitespace_normal()))
+            }
+            Page::Answer(Confirmation::Revoke(id)) => Some(
+                div()
+                    .child(caption("Revoke access to this machine?".into(), ui.title))
+                    .child(caption(id.to_string(), ui.muted).text_xs())
+                    .child(caption(
+                        "This disconnects the device and cancels pending invitations.".into(),
+                        ui.muted,
+                    )),
+            ),
+            _ => None,
+        }
+    }
+}
+
+impl WorkspaceView {
+    fn current_title(&self, settings: &Settings, palette: &Palette) -> Option<&str> {
+        match &palette.page {
+            Page::Entry(NameEntry::Session(Some(id))) => self.catalog().session_name(*id),
+            Page::Entry(NameEntry::Pane(id)) => {
+                self.panes().get(id).map(|pane| self.pane_label(pane))
+            }
+            Page::Entry(NameEntry::Tab(target)) => self.tab_action_label(settings, *target),
+            _ => None,
+        }
+    }
+}
+
 fn qr_size(w: &Window) -> Option<Pixels> {
     let viewport = w.viewport_size();
     let side = (viewport.height - px(245.))
         .min(viewport.width - px(64.))
         .min(px(260.));
     (side >= px(120.)).then_some(side)
+}
+
+fn invitation_code(qr: Arc<Vec<Vec<bool>>>, available: Pixels) -> impl IntoElement {
+    use gpui::{Bounds, canvas, fill, size};
+    // Leave a four-module quiet zone on all sides.
+    let width = qr.len() + 8;
+    let unit = px((f32::from(available)
+        / f32::from(u16::try_from(width).expect("QR width fits u16")))
+    .floor()
+    .max(1.));
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            window.paint_quad(fill(bounds, rgb(0x00ff_ffff)));
+            for (y, row) in qr.iter().enumerate() {
+                for (x, dark) in row.iter().enumerate() {
+                    if *dark {
+                        let origin = bounds.origin + point(unit * (x + 4), unit * (y + 4));
+                        window.paint_quad(fill(
+                            Bounds::new(origin, size(unit, unit)),
+                            rgb(0x0000_0000),
+                        ));
+                    }
+                }
+            }
+        },
+    )
+    .size(unit * width)
+}
+
+impl Palette {
+    fn empty_status(&self, activity: &ActivityPanel) -> String {
+        if self.connecting() {
+            return "Connecting…".into();
+        }
+        if matches!(self.page, Page::Activity)
+            && self.notice.is_none()
+            && let Some(message) = activity.empty_notice()
+        {
+            return message;
+        }
+        self.empty_message().to_owned()
+    }
 }
