@@ -751,3 +751,306 @@ fn desktop_control() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_close_holds_input_for_the_surviving_split() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, _) = rig.open_host()?;
+    let first = rig.shell_pid("first split")?;
+    rig.display.keys(&["alt+Return"])?;
+    let second = rig.shell_pid("second split")?;
+    assert_ne!(first, second);
+
+    let path = rig.path("after-close");
+    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+        rig.palette("Close pane")?;
+        rig.cmd(&format!("echo $$ > {}", fixture::shell_path(&path)))?;
+        ensure!(!path.exists(), "Input reached a shell before the close");
+        Ok(())
+    })?;
+    let line = fixture::nonempty(&path, "input in the remaining split")?;
+    assert_eq!(super::parse_pid(&line)?, first);
+    rig.expect_shell(first, "focus after the close")?;
+
+    rig.palette("Split pane right")?;
+    let other = rig.shell_pid("another split")?;
+    assert_ne!(first, other);
+    let discarded = rig.path("discarded");
+    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+        rig.palette("Close pane")?;
+        rig.cmd(&format!("echo $$ > {}", fixture::shell_path(&discarded)))?;
+        rig.display.keys(&["alt+h"])
+    })?;
+    fixture::until("one pane left in the tab", || {
+        Ok(matches!(rig.host_tabs()?.as_slice(), [tab] if tab.layout.blocks.len() == 1))
+    })?;
+    rig.expect_shell(first, "explicit focus after close")?;
+    ensure!(!discarded.exists(), "A focus change replayed pending input");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_undo_input() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let original = rig.shell_pid("initial shell")?;
+
+    rig.display.keys(&["alt+t"])?;
+    let pid = rig.shell_pid("second shell")?;
+    ensure!(pid != original);
+    let host = rig.host.as_ref().context("Missing host")?;
+    let restored = || rig.has_color(window, [12, 207, 123], 500);
+
+    let full_keystrokes = KEY_EVENT_CAPACITY / 2;
+    for length in [80, 128, 129, full_keystrokes, full_keystrokes + 1] {
+        let path = rig.path(&format!("undo-{length}"));
+        let text = "a".repeat(length);
+        rig.cmd(&format!(
+            r#"printf '\033[48;2;12;207;123m                    \033[0m\n'; IFS= read -r input; echo "got:$input" > {}"#,
+            fixture::shell_path(&path)
+        ))?;
+        fixture::until("the second tab is reading input", restored)?;
+
+        let before = rig.host_tabs()?.len();
+        rig.palette("Close tab")?;
+        fixture::until("the second tab closes", || {
+            Ok(rig.host_tabs()?.len() + 1 == before && !restored()?)
+        })?;
+
+        super::while_paused(host, || {
+            rig.palette("Undo close")?;
+            rig.display.type_text(&text, 3)?;
+            Ok(())
+        })?;
+
+        fixture::until("the same shell reattaches", || {
+            Ok(rig.viewers()?.get(&pid) == Some(&1) && restored()?)
+        })?;
+
+        let expected = if length <= full_keystrokes {
+            rig.display.keys(&["Return"])?;
+            text.as_str()
+        } else {
+            rig.display
+                .keys(&["x", "Return", "Escape", "y", "Return"])?;
+            "y"
+        };
+        let got = fixture::nonempty(&path, "input on the restored tab")?;
+        ensure!(
+            got.trim_end() == format!("got:{expected}"),
+            "Partial or lost input after Undo: {got:?}"
+        );
+        rig.expect_shell(pid, "restored tab PID")?;
+    }
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_splits_a_new_tab_before_the_host_replies() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, _) = rig.open_host()?;
+    let main = rig.shell_pid("host is ready")?;
+
+    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+        rig.display.keys(&["alt+t", "alt+Return", "alt+Return"])
+    })?;
+
+    fixture::until("new tab and both dependent splits attach", || {
+        Ok(rig.viewers()?.values().sum::<usize>() == 4)
+    })?;
+    let focused = rig.pane_shell("the last split receives input")?;
+    assert_ne!(focused.pid, main);
+
+    let tab = rig
+        .host_tabs()?
+        .into_iter()
+        .find(|entry| entry.layout.blocks.len() == 3)
+        .context("Both splits must belong to the new tab")?;
+    assert_eq!(tab.layout.blocks[2], focused.block);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_close_other_panes_and_undo() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, _) = rig.open_host()?;
+    let first = rig.shell_pid("original pane")?;
+    rig.display.keys(&["alt+Return"])?;
+    let second = rig.shell_pid("second pane")?;
+    rig.display.keys(&["alt+Return"])?;
+    let active = rig.pane_shell("focused pane")?;
+    let pids = [first, second, active.pid];
+    ensure!(first != second && ![first, second].contains(&active.pid));
+    let attached = || -> Result<bool> {
+        let viewers = rig.viewers()?;
+        Ok(pids.iter().all(|pid| viewers.get(pid) == Some(&1)))
+    };
+    fixture::until("three attached shells", attached)?;
+    rig.palette("Close other panes")?;
+    fixture::until("only the focused pane remains in the tab", || {
+        Ok(rig
+            .host_tabs()?
+            .iter()
+            .any(|tab| tab.layout.blocks == slice::from_ref(&active.block))
+            && rig.viewers()?.values().sum::<usize>() == 1)
+    })?;
+    rig.expect_shell(active.pid, "focus after closing the other panes")?;
+    rig.palette("Undo close")?;
+    fixture::until("one Undo reattaches all three original processes", attached)?;
+    let restored = rig
+        .host_tabs()?
+        .into_iter()
+        .find(|tab| tab.layout.blocks.contains(&active.block))
+        .context("Missing original tab")?;
+    assert_eq!(restored.layout.blocks.len(), 3);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_undo_types_in_the_original_split() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let original = rig.shell_pid("first shell")?;
+    let visible = || rig.has_color(window, [12, 207, 123], 500);
+    rig.cmd(r"printf '\033[48;2;12;207;123m                    \033[0m\n'")?;
+    fixture::until("Main is visible", visible)?;
+
+    rig.display.keys(&["alt+t"])?;
+    let left = rig.shell_pid("first split")?;
+    rig.display.keys(&["alt+Return"])?;
+    let right = rig.shell_pid("focused split")?;
+    ensure!(left != right && original != right);
+
+    let sent = rig.path("after-close-tab");
+    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+        rig.palette("Close tab")?;
+        rig.cmd(&format!("echo $$ > {}", fixture::shell_path(&sent)))
+    })?;
+    let line = fixture::nonempty(&sent, "input in the remaining tab")?;
+    assert_eq!(super::parse_pid(&line)?, original);
+    fixture::until("the first tab is visible after close", visible)?;
+    rig.expect_shell(original, "first shell is active")?;
+
+    let received = rig.path("after-undo");
+    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+        rig.palette("Undo close")?;
+        rig.cmd(&format!("echo $$ > {}", fixture::shell_path(&received)))
+    })?;
+
+    let actual = fixture::nonempty(&received, "the first command after Undo")?;
+    assert_eq!(
+        actual,
+        format!("{right}\n"),
+        "Undo sent input to the wrong shell"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_launches_at_the_first_visible_size_and_delivers_early_input_once() -> Result<()> {
+    check_launch_size(WorkspaceConnection::Iroh)
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_launches_at_the_visible_size_on_a_workspace_socket() -> Result<()> {
+    check_launch_size(WorkspaceConnection::Socket)
+}
+
+#[derive(Clone, Copy)]
+enum WorkspaceConnection {
+    Iroh,
+    Socket,
+}
+
+fn check_launch_size(connection: WorkspaceConnection) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut rig = Rig::try_new()?;
+    fs::write(
+        rig.path("pixels.py"),
+        r#"import fcntl, struct, termios
+rows, cols, width, height = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))
+assert width and height and width % cols == 0 and height % rows == 0
+print(width, height)
+"#,
+    )?;
+    let shell = rig.path("record-size");
+    fs::write(
+        &shell,
+        r#"#!/bin/sh
+set -e
+python3 "$HOME/pixels.py" > "$HOME/pixels-$KADE_TERMINAL"
+echo "$$ $(stty size)" > "$HOME/initial-$KADE_TERMINAL"
+exec /bin/sh
+"#,
+    )?;
+    fs::set_permissions(&shell, fs::Permissions::from_mode(0o700))?;
+    fixture::set(&mut rig.display.env, "SHELL", shell);
+
+    rig.start_host(None)?;
+    let _publisher;
+    let (_app, _) = match connection {
+        WorkspaceConnection::Iroh => {
+            let ticket;
+            (_publisher, ticket) = rig.publish(&[])?;
+            rig.open(&["--iroh", ticket.trim()])?
+        }
+        WorkspaceConnection::Socket => rig.open_host()?,
+    };
+    let first = rig.shell_pid("initial managed shell")?;
+
+    let launch = |key: &str, name: &str| -> Result<super::PaneShell> {
+        let result = rig.path(name);
+        super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+            rig.display.keys(&[key])?;
+            rig.cmd(&format!("echo $$ >> {}", fixture::shell_path(&result)))
+        })?;
+
+        fixture::nonempty(&result, "early input was lost")?;
+        let pane = rig.pane_shell("selected terminal after launch")?;
+        assert_ne!(pane.pid, first);
+
+        let size = rig.path(&format!("initial-{}", pane.terminal));
+        let initial: super::ShellGeometry =
+            fixture::nonempty(&size, "initial PTY size")?.parse()?;
+        let visible = rig.shell_geometry(name)?;
+        assert_eq!(initial, visible, "{name} resized after shell startup");
+        let pixels = rig.path(&format!("pixels-{}", pane.terminal));
+        let initial_pixels = fixture::nonempty(&pixels, "initial PTY pixels")?;
+        let visible_pixels =
+            rig.shell(&format!("visible-{name}"), "$(python3 ~/pixels.py)", name)?;
+        assert_eq!(
+            initial_pixels.trim(),
+            visible_pixels.trim(),
+            "{name} changed pixel size after launch"
+        );
+        assert_eq!(visible.pid, pane.pid);
+        assert_eq!(fs::read_to_string(result)?, format!("{}\n", pane.pid));
+        Ok(pane)
+    };
+
+    let anchor = launch("alt+t", "first-tab")?;
+    let split = launch("alt+Return", "split")?;
+    let tab = launch("alt+t", "tab")?;
+    assert_ne!(anchor.pid, split.pid);
+    assert_ne!(anchor.pid, tab.pid);
+    assert_ne!(split.pid, tab.pid);
+
+    let tabs = rig.host_tabs()?;
+    assert!(
+        tabs.iter()
+            .any(|entry| entry.layout.blocks == [anchor.block, split.block])
+    );
+    assert!(tabs.iter().any(|entry| entry.layout.blocks == [tab.block]));
+    Ok(())
+}
