@@ -3,7 +3,9 @@
 mod accessibility;
 mod activity_sidebar;
 mod catalog;
+mod client_control;
 mod connection;
+mod forwarding;
 mod graphics;
 mod history;
 pub(super) mod input;
