@@ -18,6 +18,7 @@ mod navigation;
 mod pairing;
 mod pane_drop;
 mod panes;
+mod picker;
 mod preferences;
 mod previews;
 mod restore;
