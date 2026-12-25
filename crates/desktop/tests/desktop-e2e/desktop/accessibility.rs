@@ -312,3 +312,272 @@ fn named_split(rig: &Rig) -> Result<[Pid; 3]> {
     rig.accessible(&[ROW])?;
     Ok([left, upper, lower])
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_accessible_split_limits_resize_the_original_local_shells() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = rig.enable_accessibility()?;
+    let (_app, window) = rig.open(&["--local"])?;
+    rig.display.resize(window, 1200, 800)?;
+    let [left, upper, lower] = named_split(&rig)?;
+
+    for (limit, order) in [("minimum", Ordering::Less), ("maximum", Ordering::Greater)] {
+        let left_width = rig.pty_size(left)?.columns;
+        let upper_width = rig.pty_size(upper)?.columns;
+        let lower_width = rig.pty_size(lower)?.columns;
+        rig.accessible(&[COLUMN, "set", limit])?;
+        fixture::until("both columns resize after the accessible action", || {
+            let left_now = rig.pty_size(left)?.columns;
+            let upper_now = rig.pty_size(upper)?.columns;
+            let lower_now = rig.pty_size(lower)?.columns;
+            Ok(left_now.cmp(&left_width) == order
+                && upper_now.cmp(&upper_width) == order.reverse()
+                && lower_now.cmp(&lower_width) == order.reverse()
+                && upper_now == lower_now)
+        })?;
+
+        let top = rig.pty_size(upper)?;
+        let bottom = rig.pty_size(lower)?;
+        rig.accessible(&[ROW, "set", limit])?;
+        fixture::until("both rows resize after the accessible action", || {
+            let upper_now = rig.pty_size(upper)?;
+            let lower_now = rig.pty_size(lower)?;
+            Ok(upper_now.rows.cmp(&top.rows) == order
+                && lower_now.rows.cmp(&bottom.rows) == order.reverse()
+                && upper_now.columns == top.columns
+                && lower_now.columns == bottom.columns)
+        })?;
+    }
+    rig.expect_shell(lower, "resizing did not change focus")
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_accessible_splitters_resize_the_shell_and_host() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    let (_app, window) = rig.open_host()?;
+    rig.display.resize(window, 1200, 800)?;
+    rig.shell_pid("initial hosted shell")?;
+    rig.display.keys(&["alt+t"])?;
+
+    named_split(&rig)?;
+    let before = rig.shell_geometry("before")?;
+
+    rig.accessible(&[COLUMN, "set", "0.60"])?;
+    let narrow = fixture::wait(
+        "the right column shrinks without changing rows",
+        WAIT,
+        || {
+            let after = rig.shell_geometry("narrow")?;
+            ensure!(after.pid == before.pid && after.size.rows == before.size.rows);
+            Ok((after.size.columns < before.size.columns).then_some(after))
+        },
+    )?;
+
+    rig.accessible(&[ROW, "set", "0.40"])?;
+    fixture::until("the bottom shell grows without changing columns", || {
+        let after = rig.shell_geometry("tall")?;
+        ensure!(after.pid == narrow.pid && after.size.columns == narrow.size.columns);
+        Ok(after.size.rows > narrow.size.rows)
+    })?;
+
+    fixture::until("the host stores both divider positions", || {
+        Ok(rig.host_tabs()?.iter().any(|tab| {
+            matches!(&tab.layout.tree, TiledLayout::Split { ratio, second, .. }
+                if ratio.percent() == 60 && matches!(**second, TiledLayout::Split { ratio, .. } if ratio.percent() == 40))
+        }))
+    })
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_sidebar_menu_targets_the_clicked_tab() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = rig.enable_accessibility()?;
+    let (_app, window) = rig.open(&[])?;
+    let d = &rig.display;
+    let first = rig.shell_pid("initial shell")?;
+
+    rig.cmd(r"printf '\033]2;~\007'")?;
+    rig.cmd(r"printf '\033]7501;state=blocked:msg=UmVhZHk/\007'")?;
+
+    d.keys(&["alt+t"])?;
+    let second = rig.shell_pid("second shell")?;
+    ensure!(first != second);
+    rig.cmd(r"printf '\033]2;~\007'")?;
+
+    rig.accessible(&["~", "description", "Blocked · Ready?"])?;
+
+    let menu = || -> Result<()> {
+        let [row, _] = fixture::wait("the second tab stays active", WAIT, || {
+            rig.sidebar_tabs::<2>(window, 1)
+        })?;
+        d.move_pointer(window, 80, row)?;
+        d.right_click()
+    };
+
+    menu()?;
+    rig.accessible(&["Mute tab", "press"])?;
+    rig.accessible(&["Muted · ~", "description", ""])?;
+
+    menu()?;
+    rig.accessible(&["Unmute tab"])?;
+    rig.accessible(&["Mark tab unread", "press"])?;
+    rig.accessible(&["● Muted · ~"])?;
+
+    menu()?;
+    rig.accessible(&["Mark tab read"])?;
+    d.keys(&["Escape"])?;
+    rig.expect_shell(second, "untouched shell")?;
+
+    rig.accessible(&["Tab actions", "press"])?;
+    rig.accessible(&["Mute tab"])?;
+    d.keys(&["Escape"])?;
+
+    menu()?;
+    rig.accessible(&["Open tab", "press"])?;
+    rig.accessible(&["Muted · ~", "selected"])?;
+    rig.expect_shell(first, "the requested shell")?;
+
+    rig.accessible(&["Tab actions", "press"])?;
+    rig.accessible(&["Unmute tab", "press"])?;
+    rig.accessible(&["~", "description", "Blocked · Ready?"])?;
+    rig.cmd(r"printf '\033]7501;state=clear\007'")?;
+    rig.accessible(&["~", "description", ""])?;
+
+    rig.palette("Filter sidebar")?;
+    d.type_text("nothing matches this", 4)?;
+    rig.accessible(&["No matching hosts or tabs"])?;
+    rig.accessible(&["Clear sidebar filter", "press"])?;
+    fixture::wait(
+        "clearing restores both tabs and the selection",
+        WAIT,
+        || rig.sidebar_tabs::<2>(window, 0),
+    )?;
+    rig.expect_shell(first, "input after clearing the filter")?;
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_sidebar_describes_the_highest_visible_activity() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = rig.enable_accessibility()?;
+    let (_app, _window) = rig.open(&["--local"])?;
+    let first = rig.shell_pid("initial shell")?;
+
+    rig.cmd(r"printf '\033]2;~\007'")?;
+    rig.palette("Rename tab")?;
+    rig.accessible(&["Tab name…"])?;
+    rig.display.keys(&["ctrl+a"])?;
+    rig.cmd("Compile")?;
+
+    let description = |state: &str| rig.accessible(&["Compile ~", "description", state]);
+    rig.cmd(r"printf '\033]7501;state=working:progress=42\007'")?;
+    description("Working · 42%")?;
+
+    rig.palette("Split right")?;
+    let second = rig.shell_pid("second pane")?;
+    ensure!(second != first);
+    rig.cmd(r"printf '\033]2;~\007\033]7501;state=blocked:kind=question:msg=UmVhZHk/\007'")?;
+    description("Pane 2 of 2 · Question for you · Ready?")?;
+
+    rig.display.keys(&["alt+n"])?;
+    rig.expect_shell(first, "the working pane has focus")?;
+    description("Pane 1 of 2 · Question for you · Ready?")?;
+
+    rig.write_config("return { workspace = { activity_indicators = { blocked = false } } }")?;
+    description("Pane 1 of 2 · Working · 42%")?;
+    rig.write_config("return { workspace = { tab_indicators = false } }")?;
+    description("Pane 1 of 2")?;
+    rig.write_config("return {}")?;
+    description("Pane 1 of 2 · Question for you · Ready?")?;
+
+    rig.display.keys(&["alt+n"])?;
+    rig.expect_shell(second, "the blocked pane has focus")?;
+    rig.cmd(r"printf '\033]7501;state=clear\007'")?;
+    description("Pane 2 of 2 · Working · 42%")?;
+
+    rig.display.keys(&["alt+n"])?;
+    rig.expect_shell(first, "the original pane has focus")?;
+    rig.cmd(r"printf '\033]7501;state=clear\007'")?;
+    description("Pane 1 of 2")
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_session_picker_reports_activity() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    let directory = rig.session_dir();
+    let (_app, window) = rig.open(&[
+        "--local",
+        "--host-dir",
+        directory.to_str().context("Invalid host path")?,
+    ])?;
+    let first = rig.shell_pid("first local tab")?;
+
+    rig.cli(&["session", "new", "Atlas"])?;
+    let remote = rig.session_tab("Atlas")?;
+    rig.accessible(&["Atlas"])?;
+
+    rig.palette("Rename session")?;
+    rig.accessible(&["Find a session…"])?;
+    rig.display.keys(&["Return"])?;
+    rig.accessible(&["Session name…"])?;
+    rig.cmd("Atlas")?;
+    rig.cmd(r"printf '\033]7501;state=working:progress=42\007'")?;
+
+    rig.display.keys(&["alt+t"])?;
+    let second = rig.shell_pid("second local tab")?;
+    ensure!(second != first);
+    rig.cmd(r"printf '\033]7501;state=blocked:kind=question:msg=UmVhZHk/\007'")?;
+
+    rig.display.keys(&["alt+s", "alt+m"])?;
+    rig.accessible(&["Find a session…"])?;
+    let report = |text| rig.accessible(&["Atlas", "description", text]);
+    report("This computer · Question for you · Ready?")?;
+    report(HOST)?;
+
+    rig.cli(&[
+        "send",
+        "--submit",
+        &remote.layout.blocks[0].to_string(),
+        r"printf '\033]7501;state=working:progress=18\007'",
+    ])?;
+    report("Build machine · Working · 18%")?;
+    rig.accessible(&["All tabs", "selected"])?;
+    rig.screenshot(Some(window), "session-picker-activity.png")?;
+
+    rig.display.keys(&["Return"])?;
+    rig.accessible(&["Find a tab…"])?;
+    rig.display.keys(&["Escape", "alt+m"])?;
+    rig.accessible(&["Find a session…"])?;
+    rig.accessible(&["All tabs", "selected"])?;
+
+    rig.write_config("return { workspace = { activity_indicators = { blocked = false } } }")?;
+    report("This computer · Working · 42%")?;
+    rig.write_config("return {}")?;
+    report("This computer · Question for you · Ready?")?;
+
+    rig.display.keys(&["Escape"])?;
+    rig.palette("Mute tab")?;
+    rig.display.keys(&["alt+m"])?;
+    report("This computer · Working · 42%")?;
+    report("Build machine · Working · 18%")?;
+
+    rig.write_config("return { workspace = { tab_indicators = false } }")?;
+    report(LOCAL)?;
+    report(HOST)?;
+
+    rig.filter_picker(window, LOCAL)?;
+    rig.display.keys(&["Return", "alt+m"])?;
+    rig.accessible(&["Find a session…"])?;
+    rig.accessible(&["Atlas", "selected"])?;
+    rig.screenshot(Some(window), "session-picker-current.png")?;
+    rig.display.keys(&["Escape"])?;
+    rig.expect_shell(second, "session status updates preserve input focus")
+}
