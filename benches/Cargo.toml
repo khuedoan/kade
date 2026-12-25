@@ -1,0 +1,79 @@
+[package]
+name = "kade-desktop-benchmarks"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Keep GPUI's threaded benchmark dispatcher out of the test workspace.
+[workspace]
+resolver = "3"
+
+[[bench]]
+name = "desktop"
+path = "desktop/main.rs"
+harness = false
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", default-features = false, features = ["bench-support"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["bench-support"] }
+kade-client = { path = "../crates/client" }
+kade-desktop = { path = "../crates/desktop", features = ["scene"] }
+kade-protocol = { path = "../crates/protocol" }
+
+[patch.crates-io]
+gpui = { path = "../.gpui/gpui" }
+gpui_platform_apple = { path = "../.gpui/gpui_platform_apple" }
+gpui_platform_linux = { path = "../.gpui/gpui_platform_linux" }
+gpui_platform_macos = { path = "../.gpui/gpui_platform_macos" }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "forbid"
+unstable_features = "forbid"
+unfulfilled_lint_expectations = "deny"
+unreachable_pub = "deny"
+unused_must_use = "deny"
+unused_qualifications = "deny"
+unused_unsafe = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+
+redundant_pub_crate = "allow"
+
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+multiple_unsafe_ops_per_block = "deny"
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "deny"
+unnecessary_safety_doc = "deny"
+
+absolute_paths = "deny"
+cognitive_complexity = "deny"
+unnecessary_self_imports = "deny"
+unused_trait_names = "deny"
+
+clone_on_ref_ptr = "deny"
+let_underscore_lock = "deny"
+let_underscore_must_use = "deny"
+rc_mutex = "deny"
+string_add = "deny"
+
+assertions_on_result_states = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+get_unwrap = "deny"
+mem_forget = "deny"
+missing_assert_message = "deny"
+todo = "deny"
+unimplemented = "deny"
+unused_result_ok = "deny"
+unwrap_used = "deny"
