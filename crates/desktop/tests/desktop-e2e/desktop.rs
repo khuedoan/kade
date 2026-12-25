@@ -19,6 +19,7 @@ mod pairing;
 mod pane_drop;
 mod panes;
 mod preferences;
+mod restore;
 mod services;
 mod shared_hosts;
 mod shortcuts;
