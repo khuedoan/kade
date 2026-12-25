@@ -11,6 +11,7 @@ mod graphics;
 mod history;
 pub(super) mod input;
 mod interaction;
+mod liveprefs;
 mod navigation;
 mod pane_drop;
 mod panes;
@@ -18,6 +19,7 @@ mod preferences;
 mod services;
 mod shared_hosts;
 mod shortcuts;
+mod theme_palette;
 mod window;
 
 use crate::fixture::{self, Env, Process};
