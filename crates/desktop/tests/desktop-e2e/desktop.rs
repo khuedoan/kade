@@ -6,6 +6,7 @@ mod graphics;
 mod history;
 pub(super) mod input;
 mod interaction;
+mod pane_drop;
 mod panes;
 mod services;
 mod window;
