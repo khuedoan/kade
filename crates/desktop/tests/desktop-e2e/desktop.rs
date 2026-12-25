@@ -6,6 +6,7 @@ mod activity_sidebar;
 mod catalog;
 mod client_control;
 mod connection;
+mod cross_host;
 mod forwarding;
 mod graphics;
 mod history;
