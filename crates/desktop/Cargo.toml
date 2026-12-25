@@ -19,6 +19,11 @@ frame-trace = [
 # Keep GPUI's deterministic dispatcher out of the release binary and benchmarks.
 visual-tests = ["scene", "gpui/test-support", "gpui_platform/test-support"]
 
+[[example]]
+name = "metal"
+path = "examples/metal/main.rs"
+required-features = ["scene", "frame-trace"]
+
 [[test]]
 name = "visual"
 path = "tests/visual/main.rs"
