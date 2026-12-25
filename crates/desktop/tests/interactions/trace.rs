@@ -3,8 +3,10 @@
 //! Use monotonic nanoseconds and device pixels. Record every refresh, including
 //! refreshes with no new submission. Intervening redraws have no sequence ID.
 
+mod inspect;
 mod scene;
 
+pub(crate) use inspect::inspect;
 pub(crate) use scene::{Bounds, Marker, Scene};
 
 use serde::{Deserialize, Serialize};

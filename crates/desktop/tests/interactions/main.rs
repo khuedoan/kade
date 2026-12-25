@@ -2,4 +2,5 @@
 
 mod catalog;
 mod inventory;
+mod report;
 mod trace;
