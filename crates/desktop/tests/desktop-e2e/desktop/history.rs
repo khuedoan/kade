@@ -237,3 +237,264 @@ fn desktop_find_keeps_the_pty_size_in_both_splits() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_copy_search() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (app, window) = rig.open(&[])?;
+    rig.wait_for_host(window, "This computer")?;
+
+    rig.cmd(concat!(
+        r"echo needle-42 older; seq -f 'scrollback filler %g' 1 10000; ",
+        r"echo needle-42 middle; seq -f 'scrollback filler %g' 10001 20000; ",
+        r"printf 'needle-42 newer\r\n\033[48;2;32;160;96m  \033[0m\r'; read line",
+    ))?;
+    fixture::wait(
+        "the terminal displays the end of the 20,000-line search fixture",
+        Duration::from_secs(45),
+        || Ok(rig.has_color(window, [32, 160, 96], 1)?.then_some(())),
+    )?;
+
+    rig.display.keys(&["alt+y"])?;
+    rig.display.type_text("?", 8)?;
+    rig.display.type_text("needle-4", 8)?;
+
+    let sentinel = "waiting for Copy Mode selection";
+    rig.display.write_clipboard(sentinel)?;
+    rig.display.expect_clipboard(sentinel)?;
+
+    super::while_paused(&app, || {
+        rig.display
+            .keys_with_delay(&["2", "Return", "n", "n", "v", "End", "y"], 0)
+    })?;
+    rig.display
+        .expect_clipboard("needle-42 older")
+        .context("Copy Mode search repeats backward and copies from the match")?;
+
+    rig.display.keys(&["alt+y"])?;
+    rig.display.type_text("?needle-42", 8)?;
+    super::while_paused(&app, || {
+        rig.display
+            .keys_with_delay(&["x", "Return", "BackSpace"], 0)
+    })?;
+    fixture::until(
+        "Backspace corrects the query after a queued search finds no matches",
+        || {
+            rig.display.keys(&["ctrl+a", "ctrl+c"])?;
+            Ok(rig
+                .display
+                .read_clipboard()
+                .is_ok_and(|value| value == "needle-42"))
+        },
+    )?;
+    rig.display.keys(&["Escape", "Escape", "Return"])?;
+
+    rig.cmd("printf '\\033[2J\\033[H\\033[48;2;40;111;188m  a:x:b:c\\033[0m\\r'; read line")?;
+    fixture::until("the character-find line is visible", || {
+        let pixels = rig.pixels(window)?;
+        Ok(pixels.pixels().any(|pixel| pixel.0 == [40, 111, 188]))
+    })?;
+
+    rig.display
+        .keys(&["alt+y", "Home", "2", "f", ":", "shift+d"])?;
+    rig.display.expect_clipboard(":b:c")?;
+
+    rig.display
+        .keys(&["alt+y", "Home", "t", ":", ";", "v", "End", "o", "h", "y"])?;
+    rig.display.expect_clipboard(":x:b:c")?;
+    rig.display.keys(&["Return"])?;
+
+    rig.cmd(concat!(
+        r"printf '\033[2J\033[H\033[48;2;27;144;181m  \033[0mfirst har\142or\r\n",
+        r"\033[48;2;83;91;193m  \033[0msecond har\142or\r\n'",
+    ))?;
+    let first = [27, 144, 181];
+    let second = [83, 91, 193];
+    fixture::until("both lines of the Find fixture are visible", || {
+        rig.has_color(window, second, 1)
+    })?;
+
+    let highlight = || -> Result<_> {
+        let image = rig.pixels(window)?;
+        Ok(image
+            .rows()
+            .take(200)
+            .find(|row| row.clone().any(|pixel| pixel.0 == super::SELECTION))
+            .and_then(|row| row.map(|p| p.0).find(|p| *p == first || *p == second)))
+    };
+
+    rig.display.keys(&["ctrl+shift+f"])?;
+    super::while_paused(&app, || {
+        rig.display.type_text("harbor", 0)?;
+        rig.display.send_key("Return")
+    })?;
+    fixture::until("queued Enter visits the older match", || {
+        Ok(highlight()? == Some(first))
+    })?;
+
+    rig.display.keys(&["shift+Return"])?;
+    fixture::until("Shift+Enter returns to the newer match", || {
+        Ok(highlight()? == Some(second))
+    })?;
+
+    rig.display
+        .move_pointer(window, rig.display.geometry(window)?.width - 35, 25)?;
+    rig.display.click()?;
+    rig.display.keys(&["Escape", "ctrl+shift+f", "Return"])?;
+    ensure!(
+        highlight()? == Some(second),
+        "An empty Find resumed the previous search after opening pane actions"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_reconnect_build_history() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (app, _) = rig.open_host()?;
+    let pid = rig.shell_pid("shell is ready")?;
+
+    drop(app);
+    fixture::until("original viewer disconnected", || {
+        Ok(rig.viewers()?.get(&pid) == Some(&0))
+    })?;
+
+    rig.detached_build()?;
+    let (_app, window) = rig.open_host()?;
+    rig.check_build_history(window, pid)
+}
+
+fn check_build_lines(contents: &str) -> Result<()> {
+    let mut lines = contents.lines().filter(|line| line.starts_with("log-"));
+
+    for n in 1..=10000 {
+        let actual = lines.next();
+        ensure!(
+            actual
+                == Some(
+                    format!("log-{n:06} compiling package abcdefghijklmnopqrstuvwxyz").as_str()
+                ),
+            "Expected log line {n}, got {actual:?} in {} bytes",
+            contents.len()
+        );
+    }
+
+    ensure!(lines.next().is_none(), "Duplicate build output");
+
+    Ok(())
+}
+
+impl Rig {
+    pub(super) fn detached_build(&self) -> Result<()> {
+        let log = concat!(
+            "echo start-build first; seq -f 'log-%06g compiling package abcdefghijklmnopqrstuvwxyz' 1 5000; ",
+            "echo middle-build warning; seq -f 'log-%06g compiling package abcdefghijklmnopqrstuvwxyz' 5001 10000; ",
+            "echo end-build done",
+        );
+
+        self.cli(&["send", "--submit", "main", log])?;
+        fixture::until("detached build finished", || {
+            Ok(self
+                .cli(&["capture", "main", "--screen"])?
+                .lines()
+                .any(|line| line == "end-build done"))
+        })?;
+
+        check_build_lines(&self.cli(&["capture", "main"])?).context("CLI capture")
+    }
+
+    pub(super) fn check_build_history(&self, window: u64, pid: Pid) -> Result<()> {
+        self.expect_shell(pid, "the new viewer keeps the shell after a long build")?;
+
+        self.display.keys(&["ctrl+shift+a"])?;
+        fixture::until("Select All highlights the reattached screen", || {
+            self.has_color(window, super::SELECTION, 4000)
+        })?;
+        self.screenshot(Some(window), "build-history-selected.png")?;
+
+        self.display.keys(&["ctrl+shift+c"])?;
+        let mut last = None;
+        let contents = fixture::wait("the complete build log on the clipboard", WAIT, || {
+            match self.display.read_clipboard() {
+                Ok(text) if text.contains("end-build done") => return Ok(Some(text)),
+                other => last = Some(other.map(|text| text.len())),
+            }
+
+            Ok(None)
+        })
+        .with_context(|| format!(
+            "Clipboard byte count {last:?}, selected {:?}, focused window {:?}, expected {window}",
+            self.has_color(window, super::SELECTION, 4000), self.display.focused()
+        ))?;
+        check_build_lines(&contents).context("Clipboard after reconnect")?;
+
+        for expected in [
+            "start-build first",
+            "middle-build warning",
+            "end-build done",
+        ] {
+            self.display.keys(&["alt+y"])?;
+            let (needle, _) = expected.split_once(' ').unwrap();
+            self.display.type_text(&format!("?{needle}"), 8)?;
+            self.display.keys(&["Return", "v", "End"])?;
+
+            if self.screenshots.is_some() {
+                fixture::until("the matched build line is selected", || {
+                    self.has_color(window, super::SELECTION, 500)
+                })?;
+                self.screenshot(Some(window), &format!("history-{needle}.png"))?;
+            }
+
+            self.display.keys(&["y"])?;
+            self.display.expect_clipboard(expected)?;
+        }
+
+        Ok(())
+    }
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_scroll_distances() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&[])?;
+    let initial = rig.fitted_shell("initial terminal size")?;
+    let half = u8::try_from(initial.size.rows.div_ceil(2))?;
+
+    rig.cmd(concat!(
+        r"printf '\033[H\033[2J\033[3J'; ",
+        r#"for i in $(seq 1 180); do printf '\033[48;2;23;70;%sm                    \033[0m\n' "$i"; done"#
+    ))?;
+    fixture::until("the final line is visible", || {
+        rig.has_color(window, [23, 70, 180], 600)
+    })?;
+
+    for (command, first) in [
+        ("Scroll to top", 1),
+        ("Scroll down one line", 2),
+        ("Scroll down half a page", 2 + half),
+        ("Scroll up one line", 1 + half),
+        ("Scroll up half a page", 1),
+    ] {
+        rig.palette(command)?;
+        fixture::until(command, || {
+            let frame = rig.pixels(window)?;
+            let top = frame.pixels().find_map(|pixel| match pixel.0 {
+                [23, 70, row @ 1..=180] => Some(row),
+                _ => None,
+            });
+            Ok(top == Some(first))
+        })?;
+    }
+
+    rig.palette("Scroll to bottom")?;
+    fixture::until("the last line is visible again", || {
+        rig.has_color(window, [23, 70, 180], 600)
+    })?;
+    rig.expect_shell(initial.pid, "same shell after scrolling")?;
+
+    Ok(())
+}
