@@ -13,6 +13,7 @@ mod interaction;
 mod pane_drop;
 mod panes;
 mod services;
+mod shared_hosts;
 mod window;
 
 use crate::fixture::{self, Env, Process};
