@@ -183,3 +183,167 @@ fn desktop_loopback_links_use_the_pane_host() -> Result<()> {
     rig.expect_shell(shell, "terminal focus after opening both links")?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_host_windows_share_manual_forwards() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let service = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = service.local_addr()?.port().to_string();
+    let (_publisher, ticket) = rig.publish(&["--forward", &port])?;
+    let (app, first) = rig.open(&["--iroh", ticket.trim()])?;
+    let shell = rig.attached_shell()?;
+    rig.expect_shell(shell, "first remote shell")?;
+    rig.display.keys(&["alt+t"])?;
+    ensure!(
+        rig.shell_pid("hosted tab")? != shell,
+        "The tab did not open"
+    );
+    let local = start(&rig, &port)?;
+    exchange_tcp(&service, local)?;
+
+    rig.palette("Open tab in new window")?;
+    let second = super::navigation::other_window(&rig, first, app.0.id())?;
+    rig.display.focus(second)?;
+    ensure!(
+        start(&rig, &port)? == local,
+        "Another window created a second listener"
+    );
+    rig.display.focus(first)?;
+    rig.display.keys(&["alt+F4"])?;
+    fixture::until("first window closed", || {
+        Ok(rig.display.windows()?.iter().all(|w| w.id != first))
+    })?;
+    rig.display.focus(second)?;
+    exchange_tcp(&service, local)?;
+    stop(&rig, &port, local)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_manual_forwards() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let tcp = TcpListener::bind(("127.0.0.1", 0))?;
+    let port = tcp.local_addr()?.port().to_string();
+    let path = rig.path("reports.sock");
+    let socket = UnixListener::bind(&path)?;
+
+    let (_publisher, ticket) = rig.publish(&[
+        "--forward",
+        &port,
+        "--forward-socket",
+        &format!("reports={}", path.display()),
+    ])?;
+    let (_app, _) = rig.open(&["--iroh", ticket.trim()])?;
+    let main = rig.shell_pid("initial pane")?;
+
+    let first = start(&rig, &port)?;
+    exchange_tcp(&tcp, first)?;
+    ensure!(
+        start(&rig, &port)? == first,
+        "Opening a target replaced its listener"
+    );
+
+    rig.create_empty_session("Private")?;
+    rig.display.keys(&["Escape", "alt+t"])?;
+    let second = rig.shell_pid("new shell in Private")?;
+    ensure!(main != second);
+
+    let reports = start(&rig, "reports")?;
+    ensure!(reports != first);
+    let mut reader = TcpStream::connect(reports)?;
+    ensure!(fixture::readable(&socket, 12000)?);
+    let incoming = socket.accept()?.0;
+    incoming.set_read_timeout(Some(WAIT))?;
+    exchange(&mut reader, incoming)?;
+
+    rig.palette("Forward TCP port or socket")?;
+    rig.display.keys(&["Down", "Down", "Return", "Return"])?;
+    ensure!(
+        copy_address(&rig)? == reports,
+        "The session exposed another listener"
+    );
+
+    stop(&rig, "reports", reports)?;
+    ensure!(TcpStream::connect(first).is_ok());
+    stop(&rig, &port, first)?;
+    rig.expect_shell(second, "the session retained focus")?;
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_discovered_service() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    let opened = rig.record_opens()?;
+
+    let port_file = rig.path("listening");
+    let service = format!(
+        r#"python3 -c 'import socket,sys; s=socket.create_server(("127.0.0.1",0)); print(s.getsockname()[1],file=open(sys.argv[1],"w")); c,_=s.accept(); c.sendall(b"from main")' {}"#,
+        fixture::shell_path(&port_file)
+    );
+    rig.cli(&["block", "rename", "main", "Orders API"])?;
+    rig.cli(&["send", "--submit", "main", &service])?;
+    let port = fixture::nonempty(&port_file, "main pane service")?;
+    let port = port.trim();
+
+    let (_publisher, ticket) = rig.publish(&["--forward", port])?;
+    let (_app, window) = rig.open(&["--iroh", ticket.trim()])?;
+    fixture::until("attached to the service pane", || {
+        Ok(rig.viewers()?.values().any(|count| *count > 0))
+    })?;
+
+    rig.palette("Open a service in the browser")?;
+    rig.display.type_text(port, 4)?;
+    rig.accessible(&[&format!("http://127.0.0.1:{port}")])?;
+    rig.screenshot(Some(window), "service-discovered.png")?;
+    rig.display.keys(&["Return"])?;
+
+    let url = url::Url::parse(&fixture::nonempty(&opened, "automatic forward URL")?)?;
+    ensure!(url.host_str() == Some("127.0.0.1") && url.path() == "/");
+    let address = url
+        .socket_addrs(|| None)?
+        .pop()
+        .context("Missing address")?;
+    ensure!(address.port().to_string() != port);
+
+    let mut browser = TcpStream::connect(address)?;
+    browser.set_read_timeout(Some(WAIT))?;
+    let mut response = String::new();
+    browser.read_to_string(&mut response)?;
+    ensure!(response == "from main");
+    drop(browser);
+
+    rig.palette("Forward TCP port or socket")?;
+    let row = format!("{address} → Host port {port} (automatic) · Orders API");
+    rig.accessible(&[&row])?;
+    rig.screenshot(Some(window), "service-automatic-forward.png")?;
+    rig.display.type_text(&address.to_string(), 4)?;
+    rig.accessible(&[&row])?;
+    rig.display.keys(&["Escape"])?;
+
+    let main = rig.shell_pid("the service returned to its shell")?;
+    rig.display.keys(&["alt+t"])?;
+    let next = rig.shell_pid("a second pane")?;
+    ensure!(next != main);
+    rig.cli(&["send", "--submit", "main", "exit"])?;
+    fixture::until("the owning shell exited", || {
+        Ok(!rig.viewers()?.contains_key(&main))
+    })?;
+
+    rig.palette("Forward TCP port or socket")?;
+    rig.accessible(&["Remove abandoned forwards", "press"])?;
+
+    rig.accessible(&["Enter a port or a host socket name"])?;
+    rig.screenshot(Some(window), "service-forward-removed.png")?;
+    rig.display.keys(&["Escape"])?;
+    fixture::until("removed the abandoned forward", || {
+        Ok(TcpStream::connect(address).is_err())
+    })?;
+
+    rig.expect_shell(next, "the next pane kept focus")?;
+    Ok(())
+}
