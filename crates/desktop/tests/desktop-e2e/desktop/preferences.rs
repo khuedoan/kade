@@ -281,3 +281,309 @@ fn desktop_accessible_sidebar_width_respects_the_window_and_lua() -> Result<()> 
     width("480", "480", 58)?;
     rig.expect_shell(pid, "the width changed without restarting the terminal")
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_sidebar_resizes_live_cancels_and_remembers_its_width() -> Result<()> {
+    let rig = Rig::try_new()?;
+    configure_workspace(&rig, "")?;
+    let (mut app, window) = rig.open(&["--local"])?;
+    let display = &rig.display;
+    display.resize(window, 1120, 720)?;
+    let pid = rig.shell_pid("sidebar resize shell")?;
+
+    let grid = |window, cols, terminal_x: u32, sidebar_x: u32| -> Result<bool> {
+        if rig.pty_size(pid)?.columns != cols {
+            return Ok(false);
+        }
+
+        let frame = rig.pixels(window)?;
+        let terminal = |x| frame.get_pixel(x, 250).0 == [20, 60, 80];
+        Ok(frame.width() > terminal_x.max(sidebar_x)
+            && terminal(terminal_x)
+            && !terminal(sidebar_x))
+    };
+
+    fixture::until("default sidebar leaves 82 columns", || {
+        grid(window, 82, 240, 239)
+    })?;
+
+    let rect = display.geometry(window)?;
+    display.move_pointer_in(rect, 237, 220)?;
+    display.press()?;
+    display.move_pointer_in(rect, 337, 220)?;
+    fixture::until("the PTY resizes while the button is down", || {
+        grid(window, 72, 340, 339)
+    })?;
+    ensure!(rig.saved_view(|view| view.preferences.sidebar_width.is_none())?);
+    rig.screenshot(Some(window), "sidebar-held.png")?;
+
+    display.keys(&["Escape"])?;
+    fixture::until("Escape restores the original PTY size", || {
+        grid(window, 82, 240, 239)
+    })?;
+    display.release()?;
+
+    display.move_pointer_in(rect, 237, 220)?;
+    display.press()?;
+    display.move_pointer_in(rect, 337, 220)?;
+    display.release()?;
+    fixture::until("the release commits the new sidebar width", || {
+        Ok(grid(window, 72, 340, 339)?
+            && rig.saved_view(|view| view.preferences.sidebar_width == Some(340))?)
+    })?;
+
+    display.resize(window, 720, 720)?;
+    fixture::until("a small window reserves 480 pixels for terminals", || {
+        grid(window, 42, 240, 239)
+    })?;
+
+    display.resize(window, 1120, 720)?;
+    fixture::until("a wider window restores the preferred width", || {
+        grid(window, 72, 340, 339)
+    })?;
+
+    app.stop()?;
+    let (_app, window) = rig.open(&["--local"])?;
+    display.resize(window, 1120, 720)?;
+    ensure!(rig.shell_pid("same shell after restart")? == pid);
+    fixture::until("restart keeps the sidebar width", || {
+        grid(window, 72, 340, 339)
+    })?;
+
+    configure(&rig, 280, r#"sidebar_position = "right""#)?;
+    fixture::until("Lua takes precedence over the saved width", || {
+        grid(window, 78, 839, 840)
+    })?;
+
+    display.move_pointer(window, 843, 220)?;
+    display.press()?;
+    display.move_pointer(window, 743, 220)?;
+    fixture::until("the right edge follows the pointer", || {
+        grid(window, 68, 739, 740)
+    })?;
+    display.release()?;
+
+    display.click()?;
+    display.click()?;
+    fixture::until("double click resets to the Lua width", || {
+        grid(window, 78, 839, 840)
+    })?;
+
+    configure_workspace(&rig, "")?;
+    fixture::until("removing the setting restores the saved width", || {
+        grid(window, 72, 340, 339)
+    })
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_sidebar_restores_a_hidden_zoomed_terminal_on_cancel() -> Result<()> {
+    let rig = Rig::try_new()?;
+    configure_workspace(&rig, "")?;
+    let (_app, window) = rig.open(&["--local"])?;
+    let d = &rig.display;
+    d.resize(window, 1120, 720)?;
+    let first = rig.shell_pid("first pane")?;
+
+    rig.palette("Split pane right")?;
+    let second = rig.shell_pid("second pane")?;
+    ensure!(second != first);
+    fixture::until("both panes share the row", || {
+        Ok(rig.pty_size(first)?.columns < 42 && rig.pty_size(second)?.columns < 42)
+    })?;
+
+    let hidden = rig.pty_size(first)?;
+    d.keys(&["alt+f"])?;
+    fixture::until("the second pane is zoomed", || {
+        Ok(rig.pty_size(second)?.columns == 82)
+    })?;
+
+    d.move_pointer(window, 237, 220)?;
+    d.press()?;
+    d.move_pointer(window, 337, 220)?;
+    fixture::until("only the zoomed pane resizes", || {
+        Ok(rig.pty_size(second)?.columns == 72 && rig.pty_size(first)? == hidden)
+    })?;
+
+    d.keys(&["alt+t"])?;
+    d.release()?;
+    ensure!(rig.shell_pid("new tab")? != second);
+    fixture::until("the hidden zoomed pane has its original size", || {
+        Ok(rig.pty_size(second)?.columns == 82 && rig.pty_size(first)? == hidden)
+    })
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_sidebar_remembers_a_resize_on_a_later_host() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    rig.start_named_host(None, "Server")?;
+    let (_publisher, ticket) = rig.publish(&[])?;
+
+    configure_workspace(&rig, "")?;
+    let (mut app, window) = rig.open(&["--local"])?;
+    let d = &rig.display;
+    d.resize(window, 1120, 720)?;
+    let local = rig.shell_pid("initial local shell")?;
+
+    d.move_pointer(window, 237, 220)?;
+    d.press()?;
+    d.move_pointer(window, 337, 220)?;
+    d.release()?;
+    fixture::until("the local sidebar width was saved", || {
+        rig.saved_view(|view| view.preferences.sidebar_width == Some(340))
+    })?;
+
+    rig.palette("Add a machine")?;
+    d.write_clipboard(ticket.trim())?;
+    d.keys(&["ctrl+v", "Return"])?;
+    fixture::until("the new host is attached", || {
+        Ok(rig.viewers()?.values().any(|n| *n > 0))
+    })?;
+
+    let remote = rig.shell_pid("new host shell")?;
+    ensure!(remote != local);
+    fixture::until("the same width applies to the new host", || {
+        Ok(rig.pty_size(remote)?.columns == 72)
+    })?;
+
+    app.stop()?;
+    let (_app, window) = rig.open(&["--iroh", ticket.trim()])?;
+    d.resize(window, 1120, 720)?;
+    rig.expect_shell(remote, "reopened the remote shell alone")?;
+    fixture::until("the new host remembers the width on its own", || {
+        Ok(rig.pty_size(remote)?.columns == 72)
+    })
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_narrow_sidebar() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = rig.enable_accessibility()?;
+    configure(&rig, 160, "")?;
+    let (_app, window) = rig.open(&[])?;
+    let display = &rig.display;
+    display.resize(window, 1000, 700)?;
+
+    rig.cmd(r"printf '\033[2J\033[H\033[48;2;17;140;233m  \033[0m\r\n'")?;
+    fixture::until("the first terminal cell has the configured padding", || {
+        Ok(rig.pixels(window)?.get_pixel(188, 30).0 == [17, 140, 233])
+    })?;
+
+    let frame = rig.pixels(window)?;
+    ensure!(
+        frame.get_pixel(187, 30).0 == [20, 60, 80] && frame.get_pixel(188, 29).0 == [20, 60, 80]
+    );
+    ensure!(
+        rig.shell("size", "$(stty size)", "custom terminal geometry")?
+            .trim()
+            == "32 78"
+    );
+
+    rig.screenshot(Some(window), "narrow-sidebar.png")?;
+    ensure!(
+        (72..88).all(|x| (13..31).all(|y| frame.get_pixel(x, y).0 == [0, 0, 0])),
+        "toolbar actions overlap the sidebar toggle"
+    );
+
+    display.move_pointer(window, 56, 22)?;
+    for x in [28, 188] {
+        display.click()?;
+        fixture::until("the same button toggles the sidebar", || {
+            Ok(rig.pixels(window)?.get_pixel(x, 30).0 == [17, 140, 233])
+        })?;
+    }
+
+    display.move_pointer(window, 104, 22)?;
+    display.click()?;
+    rig.accessible(&["Command palette", "press"])?;
+    fixture::until("open the command palette from the narrow sidebar", || {
+        rig.picker_has_selection(window, 70)
+    })?;
+    display.keys(&["Escape"])?;
+
+    display.move_pointer(window, 136, 22)?;
+    display.click()?;
+    fixture::until("open a new tab from the narrow sidebar", || {
+        Ok(rig.local_panes()?.len() == 2)
+    })
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_status_line_fills_the_partial_cell_before_padding() -> Result<()> {
+    let rig = Rig::try_new()?;
+    configure(&rig, 160, "")?;
+    let (_app, window) = rig.open(&[])?;
+    let display = &rig.display;
+    display.resize(window, 1000, 700)?;
+    let shell = rig.shell_pid("editor shell")?;
+
+    rig.cmd(concat!(
+        r"printf '\033[?1049h\033[2J\033[H\033[48;2;17;140;233m\033[2K",
+        r"\033[1;12H\033[1mSTATUS\033[2;78H \033[3;1H\033[2K",
+        r"\033[3;42H\033[0m \033[4;1H'; read line"
+    ))?;
+
+    let bar = [17, 140, 233];
+    let canvas = [20, 60, 80];
+    fixture::until("the status line and both partial rows are visible", || {
+        let frame = rig.pixels(window)?;
+        Ok(frame.width() == 1000
+            && [40, 60, 80]
+                .iter()
+                .all(|&y| frame.get_pixel(967, y).0 == bar))
+    })?;
+
+    let frame = rig.pixels(window)?;
+    for x in 968..972 {
+        ensure!(
+            frame.get_pixel(x, 40).0 == bar,
+            "gap at x={x} after the status line"
+        );
+        ensure!(frame.get_pixel(x, 60).0 == canvas, "extended the last cell");
+        ensure!(
+            frame.get_pixel(x, 80).0 == canvas,
+            "extended a row with a gap"
+        );
+    }
+
+    ensure!(
+        frame.get_pixel(972, 40).0 == canvas,
+        "filled the right padding"
+    );
+
+    for (width, cols) in [(1050, 83), (1020, 80)] {
+        display.resize(window, width, 700)?;
+        fixture::until("the old band meets the padding at the new width", || {
+            let frame = rig.pixels(window)?;
+            let edge = width - 28;
+            Ok(rig.pty_size(shell)?.columns == cols
+                && frame.width() == width
+                && (968..edge).all(|x| frame.get_pixel(x, 40).0 == bar)
+                && frame.get_pixel(edge, 40).0 == canvas
+                && frame.get_pixel(968, 60).0 == canvas
+                && frame.get_pixel(968, 80).0 == canvas)
+        })?;
+    }
+
+    display.resize(window, 1000, 700)?;
+    fixture::until("the original grid and right padding are visible", || {
+        let frame = rig.pixels(window)?;
+        Ok(rig.pty_size(shell)?.columns == 78
+            && frame.width() == 1000
+            && frame.get_pixel(971, 40).0 == bar
+            && frame.get_pixel(972, 40).0 == canvas)
+    })?;
+
+    display.move_pointer(window, 300, 40)?;
+    display.press()?;
+    display.move_pointer(window, 965, 40)?;
+    fixture::until("the selection stops at the last cell", || {
+        let frame = rig.pixels(window)?;
+        Ok(frame.get_pixel(967, 40).0 == [255, 0, 128] && frame.get_pixel(968, 40).0 == bar)
+    })?;
+    display.release()
+}
