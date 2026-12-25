@@ -581,3 +581,208 @@ fn desktop_session_picker_reports_activity() -> Result<()> {
     rig.display.keys(&["Escape"])?;
     rig.expect_shell(second, "session status updates preserve input focus")
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_activity_sidebar_follows_split_panes() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = rig.enable_accessibility()?;
+    let (_app, window) = rig.open(&["--local"])?;
+    let d = &rig.display;
+    let first = rig.attached_shell()?;
+    rig.expect_shell(first, "first local shell")?;
+
+    rig.palette("Rename session")?;
+    rig.accessible(&["Find a session…"])?;
+    d.keys(&["Return"])?;
+    rig.accessible(&["Session name…"])?;
+    rig.cmd("Atlas")?;
+    rig.cmd(r"printf '\033]7501;state=working:app=Compile:progress=42\007'")?;
+
+    rig.palette("Split right")?;
+    let second = rig.shell_pid("second local shell")?;
+    ensure!(second != first);
+    rig.cmd(r"printf '\033]7501;state=blocked:app=Review:kind=question:msg=UmVhZHk/\007'")?;
+
+    rig.palette("Filter sidebar")?;
+    rig.cmd("missing-tab")?;
+    rig.accessible(&["No matching hosts or tabs"])?;
+
+    let bell = center(&rig, "Show Activity sidebar", "Show Activity sidebar")?;
+    d.move_pointer(window, bell[0], bell[1])?;
+    d.click()?;
+    rig.accessible(&[
+        "Review",
+        "description",
+        "This computer · Atlas · Question for you · Ready?",
+    ])?;
+    rig.accessible(&[
+        "Compile",
+        "description",
+        "This computer · Atlas · Working · 42%",
+    ])?;
+    rig.accessible(&["Review", "selected"])?;
+    let [x, y] = center(&rig, "Compile", "Compile")?;
+    ensure!(center(&rig, "Review", "Review")?[1] < y);
+    rig.screenshot(Some(window), "activity-sidebar-split.png")?;
+
+    d.move_pointer(window, x, y)?;
+    d.click()?;
+    rig.expect_shell(first, "the working pane accepts input after a click")?;
+    rig.cmd(r"printf '\033]7501;state=done:app=Compile\007'")?;
+    rig.accessible(&["Compile", "description", "This computer · Atlas · Done"])?;
+    rig.accessible(&["Compile", "selected"])?;
+
+    d.keys(&["alt+a"])?;
+    rig.accessible(&["Find activity…"])?;
+    rig.cmd("blocked")?;
+    rig.expect_shell(second, "Activity search still selects a blocked pane")?;
+    rig.accessible(&["Review", "selected"])?;
+
+    rig.palette("Mute tab")?;
+    rig.accessible(&[
+        "No processes are reporting activity",
+        "without",
+        "Compile",
+        "Review",
+    ])?;
+    rig.palette("Unmute tab")?;
+    rig.accessible(&["Review", "selected"])?;
+
+    rig.cmd(r"printf '\033]7501;state=clear\007'")?;
+    rig.expect_shell(second, "clearing activity keeps the same pane active")?;
+    rig.accessible(&["Compile", "without", "Review"])?;
+
+    ensure!(bell == center(&rig, "Show tab sidebar", "Show tab sidebar")?);
+    d.move_pointer(window, bell[0], bell[1])?;
+    d.click()?;
+    rig.accessible(&["No matching hosts or tabs"])?;
+    rig.accessible(&["Clear sidebar filter", "press"])?;
+    rig.accessible(&["Show Activity sidebar", "without", "Clear sidebar filter"])?;
+    rig.expect_shell(second, "returning to tabs preserves focus")?;
+
+    let report = || -> Result<()> {
+        rig.palette("Rename pane")?;
+        rig.cmd("Builder")?;
+        rig.cmd(r"printf '\033]7501;state=working:app=Deploy\007'")
+    };
+
+    report()?;
+    rig.palette("Mute tab")?;
+    d.keys(&["alt+t"])?;
+    let third = rig.shell_pid("another copy of Deploy in a new tab")?;
+    ensure!(third != second);
+    report()?;
+
+    rig.palette("Toggle Activity sidebar")?;
+    rig.accessible(&["2 · Builder · Deploy", "selected"])?;
+    rig.accessible(&["2 · Builder · Deploy", "without", "1 · Builder · Deploy"])?;
+    rig.palette("Toggle Activity sidebar")?;
+
+    d.keys(&["alt+a"])?;
+    rig.accessible(&["1 · Builder · Deploy"])?;
+    rig.accessible(&["2 · Builder · Deploy", "press"])?;
+
+    rig.accessible(&["Show Activity sidebar", "without", "Find activity…"])?;
+    rig.expect_shell(third, "the same numbered task receives input from search")
+}
+
+fn check_accessible_filters(rig: &Rig) -> Result<()> {
+    let choose = |option: &str| {
+        rig.accessible(&["Machines and filters", "press"])?;
+        rig.accessible(&[option, "press"])
+    };
+
+    choose("Online machines")?;
+    rig.accessible(&["Machines and filters", "selected"])?;
+
+    choose("Show Build machine")?;
+    rig.accessible(&["LocalCheck", "without", "Deploy"])?;
+    choose("Show only Build machine")?;
+    rig.accessible(&["Deploy", "without", "LocalCheck"])?;
+    choose("All machines")?;
+    rig.accessible(&["LocalCheck", "selected"])?;
+    rig.accessible(&["Deploy"])?;
+
+    choose("Group by session")?;
+    rig.accessible(&["Build machine · Release", "without", "Blocked"])?;
+    choose("Group by priority")?;
+    rig.accessible(&["Blocked"])?;
+
+    rig.cmd(r"printf '\033]7501;state=idle:app=LocalCheck\007'")?;
+    rig.accessible(&["Idle"])?;
+    choose("Show idle processes")?;
+    rig.accessible(&["Deploy", "without", "LocalCheck", "Idle"])?;
+    choose("Show idle processes")?;
+    rig.accessible(&["LocalCheck", "selected"])?;
+
+    rig.cmd(r"printf '\033]7501;state=working:app=LocalCheck:progress=60\007'")?;
+    rig.accessible(&["Working"])
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_activity_sidebar_switches_hosts() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    let directory = rig.session_dir();
+    let (_app, window) = rig.open(&[
+        "--local",
+        "--host-dir",
+        directory.to_str().context("Invalid host path")?,
+    ])?;
+    rig.display.resize(window, 1120, 720)?;
+    rig.accessible(&["Kade · This computer"])?;
+    let original = rig.shell_pid("local shell")?;
+    rig.cmd(r"printf '\033]7501;state=working:app=LocalCheck:progress=60\007'")?;
+
+    rig.cli(&["session", "new", "Release"])?;
+    let tab = rig.session_tab("Release")?;
+    rig.cli(&[
+        "send",
+        "--submit",
+        &tab.layout.blocks[0].to_string(),
+        r"export JOB=release; printf '\033]7501;state=blocked:app=Deploy:msg=UmVhZHk/\007'",
+    ])?;
+
+    rig.display.keys(&["alt+s", "alt+a"])?;
+    rig.accessible(&["Find activity…"])?;
+    rig.display.keys(&["Escape"])?;
+    rig.palette("Toggle Activity sidebar")?;
+    rig.accessible(&["LocalCheck", "selected"])?;
+    rig.accessible(&[
+        "Deploy",
+        "description",
+        "Build machine · Release · Blocked · Ready?",
+    ])?;
+    check_accessible_filters(&rig)?;
+    rig.expect_shell(original, "filter actions preserve the active shell")?;
+
+    rig.accessible(&["Deploy", "press"])?;
+    rig.accessible(&["Deploy", "selected"])?;
+    ensure!(rig.shell("job", "$JOB", "remote shell")?.trim() == "release");
+    rig.screenshot(Some(window), "activity-sidebar-hosts.png")?;
+
+    rig.accessible(&["LocalCheck", "press"])?;
+    rig.accessible(&["LocalCheck", "selected"])?;
+    rig.expect_shell(original, "return to the local shell")?;
+
+    rig.write_config(
+        r#"return { theme = { mode = "light" }, workspace = {
+        sidebar_width = 160, sidebar_position = "right", activity_indicators = { working = false },
+    } }"#,
+    )?;
+    rig.accessible(&["Sidebar width", "range", "160", "160", "480", "8"])?;
+    rig.accessible(&["Deploy", "without", "LocalCheck"])?;
+    rig.screenshot(Some(window), "activity-sidebar-narrow.png")?;
+
+    rig.accessible(&["More", "press"])?;
+    rig.accessible(&["Show tab sidebar", "press"])?;
+    rig.accessible(&[LOCAL])?;
+    rig.palette("Toggle Activity sidebar")?;
+    rig.accessible(&["Deploy"])?;
+
+    rig.palette("Filter sidebar")?;
+    rig.cmd("missing-tab")?;
+    rig.accessible(&["No matching hosts or tabs"])
+}
