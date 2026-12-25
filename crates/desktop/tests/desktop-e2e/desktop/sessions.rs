@@ -599,3 +599,226 @@ fn undo(rig: &Rig, first: &PaneShell, second: &PaneShell) -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_quick_terminal_keeps_its_session_until_the_host_confirms_the_tab() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    rig.write_config(
+        r#"return {shortcuts = {bindings = {["ctrl+alt+j"] = "terminal.toggle_quick"}}}"#,
+    )?;
+
+    let (_app, _) = rig.open_host()?;
+    let main = rig.shell_pid("the main terminal is ready")?;
+
+    let session = rig.create_empty_session("Notes")?;
+    rig.display.keys(&["alt+t"])?;
+    let first = rig.pane_shell("the first session tab is ready")?;
+    assert_ne!(first.pid, main);
+
+    let toggle = "ctrl+alt+j";
+    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+        rig.display.keys(&[toggle, toggle, toggle, "alt+p"])?;
+        rig.accessible(&["Find commands, tabs, panes, or hosts…"])?;
+        rig.display.keys(&["Escape"])
+    })?;
+
+    let scratch = rig.pane_shell("the quick terminal is ready")?;
+    assert_ne!(scratch.pid, first.pid);
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(rig.pane_shell("the tab shortcut stays in Notes")?, first);
+    ensure!(rig.saved_view(|view| view.preferences.session_scope == Some(session))?);
+
+    rig.display.keys(&[toggle])?;
+    assert_eq!(
+        rig.pane_shell("the quick terminal keeps its shell")?,
+        scratch
+    );
+
+    rig.display.keys(&[toggle])?;
+    assert_eq!(
+        rig.pane_shell("the shortcut returns to the session")?,
+        first
+    );
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_closing_sibling_tabs_respects_a_pending_session() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    let (_app, window) = rig.open_host()?;
+    let main = rig.pane_shell("the ungrouped shell is ready")?;
+
+    let session = rig.create_empty_session("Release")?;
+    rig.display.keys(&["alt+t"])?;
+    let first = rig.pane_shell("the first session tab is ready")?;
+    rig.wait_for_tabs(2)?;
+
+    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+        rig.display.keys(&["alt+t"])?;
+        fixture::wait("the pending tab is selected", WAIT, || {
+            rig.sidebar_tabs::<2>(window, 1)
+        })?;
+        ensure!(rig.saved_view(|view| view.tab_count() == 2)?);
+        rig.display.keys(&["alt+p"])?;
+        rig.display.type_text("Close other tabs", 4)?;
+        rig.accessible(&["Close other tabs", "press"])?;
+        rig.accessible(&[
+            "Pane actions",
+            "without",
+            "Find commands, tabs, panes, or hosts…",
+        ])
+    })?;
+
+    let last = rig.pane_shell("the new tab accepts input")?;
+    assert_ne!(last, first);
+    rig.wait_for_tabs(2)?;
+    rig.screenshot(Some(window), "session-sibling-closed.png")?;
+    ensure!(
+        rig.saved_view(|view| view.contains(&main.terminal))?,
+        "Close other tabs removed the ungrouped terminal"
+    );
+
+    fixture::until("only the new tab remains in the session", || {
+        let tabs = rig.session_tabs("Release")?;
+        Ok(tabs.len() == 1 && tabs[0].layout.blocks == [last.block])
+    })?;
+    ensure!(rig.saved_view(|view| view.preferences.session_scope == Some(session))?);
+
+    rig.palette("Undo close")?;
+    rig.wait_for_tabs(3)?;
+    assert_eq!(rig.pane_shell("undo returns to the closed sibling")?, first);
+    rig.screenshot(Some(window), "session-sibling-restored.png")?;
+
+    rig.pick_session(window, "All tabs")?;
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(rig.pane_shell("the ungrouped shell stays open")?, main);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_focus_history_and_quick_terminal_restore_the_session_filter() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    rig.write_config(
+        r#"return {shortcuts = {bindings = {["ctrl+alt+j"] = "terminal.toggle_quick"}}}"#,
+    )?;
+
+    let (_app, window) = rig.open_host()?;
+    let main = rig.pane_shell("the ungrouped shell is ready")?;
+    let toggle = "ctrl+alt+j";
+    rig.display.keys(&[toggle])?;
+    let scratch = rig.pane_shell("the quick terminal is ready")?;
+    assert_ne!(scratch, main);
+
+    let session = rig.create_empty_session("Release")?;
+    rig.display.keys(&[toggle])?;
+    assert_eq!(
+        rig.pane_shell("show the quick terminal from Release")?,
+        scratch
+    );
+
+    rig.display.keys(&[toggle])?;
+    fixture::until("the empty session is visible again", || {
+        rig.saved_view(|view| view.preferences.session_scope == Some(session))
+    })?;
+
+    rig.display.keys(&["alt+t"])?;
+    let work = rig.pane_shell("the session tab is ready")?;
+    assert_ne!(work, main);
+    assert_ne!(work, scratch);
+
+    for (back, forward) in [("alt+u", "alt+i"), (toggle, toggle)] {
+        rig.display.keys(&[back])?;
+        assert_eq!(
+            rig.pane_shell("visit the ungrouped quick terminal")?,
+            scratch,
+            "{back}"
+        );
+
+        rig.display.keys(&[forward])?;
+        assert_eq!(rig.pane_shell("return to the same tab")?, work, "{forward}");
+        rig.display.keys(&["alt+1"])?;
+        assert_eq!(rig.pane_shell("Alt+1 stays in Release")?, work, "{forward}");
+        ensure!(rig.saved_view(|view| view.preferences.session_scope == Some(session))?);
+    }
+
+    rig.pick_session(window, "All tabs")?;
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(
+        rig.pane_shell("Alt+1 selects the main shell in All tabs")?,
+        main
+    );
+
+    rig.display.keys(&["alt+u"])?;
+    assert_eq!(
+        rig.pane_shell("back restores the tab with the updated filter")?,
+        work
+    );
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(rig.pane_shell("All tabs stays selected")?, main);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_shortcuts_can_reselect_a_pending_session_tab() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let main = rig.pane_shell("the main terminal is ready")?;
+
+    let session = rig.create_empty_session("Release")?;
+    rig.display.keys(&["alt+t"])?;
+    let first = rig.pane_shell("the first session shell is ready")?;
+    assert_ne!(first, main);
+    rig.wait_for_tabs(2)?;
+
+    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
+        rig.display.keys(&["alt+t"])?;
+        fixture::wait("the new session tab is pending", WAIT, || {
+            rig.sidebar_tabs::<2>(window, 1)
+        })?;
+
+        for (keys, index) in [
+            (&["alt+1"][..], 1),
+            (&["alt+2"], 2),
+            (&["alt+bracketleft"], 1),
+            (&["alt+bracketright"], 2),
+            (&["alt+1"], 1),
+            (&["alt+shift+w", "Down", "Return"], 2),
+        ] {
+            rig.display.keys(keys)?;
+            fixture::wait(
+                &format!("{keys:?} selects tab {index} in Release"),
+                WAIT,
+                || rig.sidebar_tabs::<2>(window, index - 1),
+            )?;
+            ensure!(rig.saved_view(|view| view.tab_count() == 2)?);
+        }
+
+        Ok(())
+    })?;
+
+    let next = rig.pane_shell("the second tab receives the next command")?;
+    assert_ne!(next, first, "the picker missed the opening tab");
+    assert_ne!(next, main);
+    fixture::until("the confirmed session tab is saved", || {
+        rig.saved_view(|view| {
+            view.tab_count() == 3
+                && view.active_tab() == view.host_tab(2)
+                && view.preferences.session_scope == Some(session)
+        })
+    })?;
+
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(rig.pane_shell("the first tab is unchanged")?, first);
+
+    Ok(())
+}
