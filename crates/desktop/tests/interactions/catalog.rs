@@ -1,5 +1,6 @@
 //! What must be visible when each interaction starts and when it finishes.
 
+mod builtins;
 mod gestures;
 
 use kade_config::commands::Builtin;
