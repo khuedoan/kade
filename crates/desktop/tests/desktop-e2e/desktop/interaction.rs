@@ -48,3 +48,51 @@ impl Rig {
             == count)
     }
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_prompt_navigation() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&[])?;
+    let pid = rig.shell_pid("initial shell")?;
+
+    rig.cmd(r"for c in 45 90 135; do printf '\033]133;A\007\033[48;2;23;70;%sm  marked prompt  \033[0m\033]133;B\007\033]133;C\007\n' $c; seq 1 100; printf '\033]133;D;0\007'; done; printf '\033[48;2;23;70;180m    live    \033[0m\n'")?;
+    fixture::until("live output after the marked prompts", || {
+        rig.has_color(window, [23, 70, 180], 600)
+    })?;
+
+    for (key, color) in [
+        ("alt+Up", 135),
+        ("alt+Up", 90),
+        ("alt+Up", 45),
+        ("alt+Down", 90),
+        ("alt+Down", 135),
+        ("alt+Down", 180),
+    ] {
+        rig.display.keys(&[key])?;
+        fixture::until(&format!("{key} moves to marker {color}"), || {
+            rig.has_color(window, [23, 70, color], 600)
+        })?;
+    }
+
+    rig.expect_shell(pid, "input at the live prompt")?;
+    Ok(())
+}
+
+pub(super) fn activity(rig: &Rig) -> Result<Vec<PaneActivity>> {
+    use kade_protocol::api::framing::{ACTIVITY_CATALOG, CATALOG_SUBSCRIBE};
+
+    let mut stream = UnixStream::connect(rig.endpoint())?;
+    stream.set_read_timeout(Some(WAIT))?;
+    frame::write_frame(&mut stream, CATALOG_SUBSCRIBE, ACTIVITY_CATALOG)?;
+
+    let mut rows = Vec::new();
+    loop {
+        match frame::read_frame(&mut stream)? {
+            (b'm' | b'z', _) => (),
+            (b'a', data) => rows.push(serde_json::from_slice(&data)?),
+            (b'x', _) => return Ok(rows),
+            (op, _) => anyhow::bail!("Unexpected activity frame {op}"),
+        }
+    }
+}

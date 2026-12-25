@@ -1,7 +1,10 @@
 //! Shared fixtures for desktop tests. Each Rig owns its home and compositor.
 
+mod accessibility;
 mod catalog;
 mod interaction;
+mod panes;
+mod services;
 mod window;
 
 use crate::fixture::{self, Env, Process};
