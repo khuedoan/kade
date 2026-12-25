@@ -354,3 +354,248 @@ fn desktop_local_restored_tabs_keep_their_shells_and_follow_session_order() -> R
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_sessions() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    let (mut app, _) = rig.open_host()?;
+    rig.shell_pid("host shell is ready")?;
+
+    let session = rig.create_empty_session("Release")?;
+    let blocked = rig.path("input-before-session-tab");
+    rig.cmd(&format!(
+        "echo wrong-tab > {}",
+        fixture::shell_path(&blocked)
+    ))?;
+
+    rig.display.keys(&["Escape", "alt+t"])?;
+    let grouped = fixture::wait("tab is in the named session", WAIT, || {
+        Ok(rig
+            .host_tabs()?
+            .into_iter()
+            .find(|tab| tab.session == Some(session)))
+    })?;
+
+    let name = rig.terminal_name(grouped.layout.blocks[0])?;
+    fixture::until("new tab has a desktop attachment", || {
+        Ok(rig
+            .terminals()?
+            .iter()
+            .any(|row| row.name == name && row.attachments > 0))
+    })?;
+    let shell = rig.tab_shell(&grouped)?;
+
+    rig.display.keys(&["alt+F4"])?;
+    app.exited_cleanly()?;
+    let (_app, window) = rig.open_host()?;
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(
+        rig.tab_shell(&grouped)?,
+        shell,
+        "tab shortcut stays within the session"
+    );
+
+    rig.palette("Move tab to session")?;
+    rig.accessible(&["Find a session…"])?;
+    rig.filter_picker(window, "No session")?;
+    rig.display.keys(&["Return"])?;
+    fixture::until("move removes the session link", || {
+        Ok(rig
+            .host_tabs()?
+            .iter()
+            .any(|tab| tab.id == grouped.id && tab.session.is_none()))
+    })?;
+
+    rig.pick_session(window, "All tabs")?;
+    rig.display.keys(&["Escape"])?;
+    assert_eq!(
+        rig.tab_shell(&grouped)?,
+        shell,
+        "moving a tab keeps the same shell"
+    );
+
+    rig.palette("Remove empty session")?;
+    rig.accessible(&["Select an empty session to remove…"])?;
+    rig.filter_picker(window, "Release")?;
+    rig.display.keys(&["Return"])?;
+    fixture::until("empty session is removed", || {
+        Ok(rig.host_sessions()?.iter().all(|s| s.id != session))
+    })?;
+
+    let (first, second) = history(&rig, window)?;
+    undo(&rig, &first, &second)?;
+    ensure!(
+        !blocked.exists(),
+        "An empty session sent input to the previous tab"
+    );
+
+    Ok(())
+}
+
+fn history(rig: &Rig, window: u64) -> Result<(PaneShell, PaneShell)> {
+    rig.cli(&["session", "new", "Operations"])?;
+    let first = rig.session_tab("Operations")?;
+    let second = rig.session_tab("Operations")?;
+
+    rig.pick_session(window, "Operations")?;
+    let first = rig.tab_shell(&first)?;
+    rig.display.keys(&["alt+2"])?;
+    let second = rig.tab_shell(&second)?;
+    assert_ne!(first.pid, second.pid);
+
+    rig.cli(&["session", "new", "Deploy"])?;
+    let deploy = rig.session_tab("Deploy")?;
+    rig.pick_session(window, "Deploy")?;
+    let current = rig.tab_shell(&deploy)?;
+
+    rig.palette("Move session up")?;
+    fixture::until("session order changes on the host", || {
+        Ok(rig
+            .host_sessions()?
+            .windows(2)
+            .any(|pair| pair[0].name == "Deploy" && pair[1].name == "Operations"))
+    })?;
+
+    rig.display.keys(&["alt+u"])?;
+    assert_eq!(
+        rig.pane_shell("back restores the previous session and pane")?,
+        second
+    );
+    rig.display.keys(&["alt+i"])?;
+    assert_eq!(rig.pane_shell("forward returns to Deploy")?, current);
+
+    rig.pick_session(window, "Operations")?;
+    assert_eq!(
+        rig.pane_shell("session remembers its last active pane")?,
+        second
+    );
+
+    rig.palette("Rename session")?;
+    rig.accessible(&["Find a session…"])?;
+    rig.cmd("Deploy")?;
+    rig.accessible(&["Session name…"])?;
+    rig.cmd("Launch")?;
+    fixture::until("another session is renamed", || {
+        Ok(rig
+            .host_sessions()?
+            .iter()
+            .any(|session| session.name == "Launch" && Some(session.id) == deploy.session))
+    })?;
+    assert_eq!(
+        rig.pane_shell("renaming another session keeps focus")?,
+        second
+    );
+
+    Ok((first, second))
+}
+
+fn undo(rig: &Rig, first: &PaneShell, second: &PaneShell) -> Result<()> {
+    let listed = || -> Result<bool> {
+        Ok(rig
+            .host_sessions()?
+            .iter()
+            .any(|session| session.name == "Operations"))
+    };
+
+    let tabs = || rig.session_tabs("Operations");
+    let contains = |pane: &PaneShell| -> Result<bool> {
+        Ok(tabs()?
+            .iter()
+            .any(|tab| tab.layout.blocks.contains(&pane.block)))
+    };
+
+    rig.palette("Close session")?;
+    fixture::until("the session and both tabs close together", || {
+        Ok(!listed()? && rig.host_tabs()?.len() == 3)
+    })?;
+
+    rig.palette("Undo close")?;
+    fixture::until("both tabs return to the session", || {
+        Ok(listed()? && tabs()?.len() == 2)
+    })?;
+    assert_eq!(&rig.pane_shell("restore the same shell")?, second);
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(&rig.pane_shell("restore the session scope")?, first);
+
+    let view = rig.saved_layout()?;
+    let saved = || View::read(&view);
+    let restored = || Ok(contains(first)? && saved()?.contains(&first.terminal));
+
+    rig.palette("Close pane")?;
+    fixture::until("only the second tab remains", || {
+        let tabs = tabs()?;
+        Ok(tabs.len() == 1
+            && tabs[0].layout.blocks.contains(&second.block)
+            && !saved()?.contains(&first.terminal))
+    })?;
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(&rig.pane_shell("focus the remaining tab")?, second);
+
+    rig.palette("Close tab")?;
+    fixture::until("the session is empty", || Ok(tabs()?.is_empty()))?;
+    rig.palette("Close session")?;
+    fixture::until("the empty session closes", || Ok(!listed()?))?;
+
+    rig.palette("Undo close")?;
+    fixture::until("the empty session returns", listed)?;
+    ensure!(tabs()?.is_empty());
+
+    rig.palette("Undo close")?;
+    fixture::until("the second tab returns", || contains(second))?;
+    assert_eq!(&rig.pane_shell("restore the second shell")?, second);
+
+    rig.palette("Undo close")?;
+    fixture::until("the first pane returns", restored)?;
+    assert_eq!(&rig.pane_shell("focus the restored pane")?, first);
+
+    rig.palette("Close pane")?;
+    fixture::until("the first pane closes again", || Ok(!contains(first)?))?;
+    rig.palette("Close session")?;
+    fixture::until("the session closes on all clients", || {
+        Ok(!listed()? && saved()?.preferences.session_scope.is_none())
+    })?;
+
+    let denied = rig.cli(&["session", "undo", "Operations"]).unwrap_err();
+    ensure!(
+        format!("{denied:#}").contains("No recent close for this session in the CLI history"),
+        "Unexpected CLI Undo result. {denied:#}"
+    );
+    ensure!(!listed()?);
+    rig.palette("Undo close")?;
+    fixture::until("the desktop restores its own session", || {
+        Ok(listed()? && contains(second)?)
+    })?;
+    rig.palette("Undo close")?;
+    fixture::until(
+        "the earlier pane close remains in the desktop history",
+        restored,
+    )?;
+
+    rig.palette("Close pane")?;
+    fixture::until(
+        "desktop closes the pane before the remote session close",
+        || Ok(!saved()?.contains(&first.terminal)),
+    )?;
+
+    rig.cli(&["session", "close", "Operations"])?;
+    rig.palette("Undo close")?;
+    rig.accessible(&["Find a tab…"])?;
+    rig.display.keys(&["Escape"])?;
+
+    rig.cli(&["session", "undo", "Operations"])?;
+    ensure!(
+        !contains(first)?,
+        "Session undo also restored a separately closed pane"
+    );
+
+    rig.palette("Undo close")?;
+    fixture::until(
+        "retry restores the pane after its session returns",
+        restored,
+    )?;
+    assert_eq!(&rig.pane_shell("retry restores the same shell")?, first);
+
+    Ok(())
+}
