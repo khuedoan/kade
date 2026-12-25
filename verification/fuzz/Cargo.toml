@@ -1,0 +1,21 @@
+[package]
+name = "kade-protocol-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+kade-protocol = { path = "../../crates/protocol" }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "protocol"
+path = "protocol.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
