@@ -21,6 +21,7 @@ mod panes;
 mod preferences;
 mod restore;
 mod services;
+mod sessions;
 mod shared_hosts;
 mod shortcuts;
 mod theme_palette;
