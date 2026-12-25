@@ -573,3 +573,326 @@ fn desktop_host_restart_preserves_the_selected_tab_and_pane() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_sessions_distinguish_matching_host_names() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    rig.start_named_host(None, "This computer")?;
+    let _services = rig.enable_accessibility()?;
+    let directory = rig.session_dir();
+    let (_app, window) = rig.open(&[
+        "--local",
+        "--host-dir",
+        directory.to_str().context("Invalid host path")?,
+    ])?;
+    let local = rig.shell_pid("local shell")?;
+
+    rig.cli(&["session", "new", "Atlas"])?;
+    let hosted = rig.session_tab("Atlas")?;
+    rig.accessible(&["Atlas"])?;
+
+    rig.palette("Rename session")?;
+    rig.accessible(&["Find a session…"])?;
+    rig.display.keys(&["Return"])?;
+    rig.accessible(&["Session name…"])?;
+    rig.cmd("Atlas")?;
+
+    rig.display.keys(&["alt+s", "alt+m"])?;
+    rig.accessible(&["Find a session…"])?;
+
+    for host in ["1 · This computer", "2 · This computer"] {
+        rig.accessible(&["Atlas", "description", host])?;
+    }
+    rig.screenshot(Some(window), "session-matching-hosts.png")?;
+
+    rig.filter_picker(window, "2 This computer Atlas")?;
+    rig.display.keys(&["Return"])?;
+    rig.tab_shell(&hosted)?;
+
+    rig.display.keys(&["alt+m"])?;
+    rig.accessible(&["Find a session…"])?;
+    rig.accessible(&["Atlas", "description", "2 · This computer"])?;
+    rig.filter_picker(window, "1 This computer Atlas")?;
+    rig.display.keys(&["Return"])?;
+    rig.expect_shell(local, "the original shell on the first host")
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_session_navigation() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let initial = rig.shell_pid("initial shell")?;
+
+    let alpha = "Alpha Build";
+    let bravo = "Bravo Test";
+    let charlie = "Charlie Deploy";
+    rig.cli(&["session", "new", alpha])?;
+    rig.cli(&["session", "new", bravo])?;
+    rig.cli(&["session", "new", charlie])?;
+
+    let first = rig.session_tab(alpha)?;
+    let moved = rig.session_tab(alpha)?;
+    let last = rig.session_tab(bravo)?;
+    let deploy = rig.session_tab(charlie)?;
+    rig.cli(&["window", "rename", &moved.id.to_string(), "Green Raven"])?;
+    rig.cli(&[
+        "block",
+        "rename",
+        &first.layout.blocks[0].to_string(),
+        "White Orchid",
+    ])?;
+
+    rig.pick_session(window, alpha)?;
+    let first_shell = rig.tab_shell(&first)?;
+    rig.palette("Previous session")?;
+    rig.expect_shell(initial, "the initial session precedes Alpha")?;
+    rig.palette("Previous session")?;
+    rig.tab_shell(&deploy)?;
+    rig.palette("Next session")?;
+    rig.expect_shell(initial, "the session list wraps to the initial shell")?;
+    rig.palette("Next session")?;
+    ensure!(rig.tab_shell(&first)? == first_shell);
+
+    rig.cmd(r"printf '\033[48;2;12;207;123m          \033[0m\n'")?;
+    let first_visible = || rig.has_color(window, [12, 207, 123], 500);
+    fixture::until("the first Alpha tab displays its marker", first_visible)?;
+
+    rig.display.keys(&["alt+2"])?;
+    let moved_shell = rig.tab_shell(&moved)?;
+
+    rig.palette("Next session")?;
+    let last_shell = rig.tab_shell(&last)?;
+    rig.cmd(r"printf '\033[48;2;207;12;123m          \033[0m\n'")?;
+    let last_visible = || rig.has_color(window, [207, 12, 123], 500);
+    fixture::until("the Bravo tab displays its marker", last_visible)?;
+
+    rig.palette("Previous session")?;
+    ensure!(rig.tab_shell(&moved)? == moved_shell);
+    ensure!(!first_visible()?);
+
+    rig.palette("Move tab to next session")?;
+    fixture::until("only the second Alpha tab moves to Bravo", || {
+        Ok(members(&rig, alpha)? == BTreeSet::from([first.id])
+            && members(&rig, bravo)? == BTreeSet::from([last.id, moved.id]))
+    })?;
+    ensure!(
+        rig.tab_shell(&moved)? == moved_shell,
+        "the window follows the tab"
+    );
+    rig.palette("Previous session")?;
+    fixture::until("the surviving Alpha tab is visible", first_visible)?;
+    ensure!(rig.tab_shell(&first)? == first_shell);
+
+    rig.pick_session(window, "test bravo")?;
+    rig.display.keys(&["alt+shift+w"])?;
+    rig.cmd("raven green")?;
+    ensure!(rig.tab_shell(&moved)? == moved_shell);
+
+    rig.palette("previous move tab session")?;
+    fixture::until("the moved tab returns to Alpha", || {
+        Ok(
+            members(&rig, alpha)? == BTreeSet::from([first.id, moved.id])
+                && members(&rig, bravo)? == BTreeSet::from([last.id]),
+        )
+    })?;
+    ensure!(
+        rig.tab_shell(&moved)? == moved_shell,
+        "the window follows the tab back"
+    );
+    rig.palette("Next session")?;
+    fixture::until("the surviving Bravo tab is visible", last_visible)?;
+    ensure!(rig.tab_shell(&last)? == last_shell);
+
+    rig.palette("orchid white")?;
+    ensure!(rig.tab_shell(&first)? == first_shell);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_session_prompt_keeps_its_original_target() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    let config = rig.path("config/kade");
+    fs::create_dir_all(&config)?;
+    fs::write(
+        config.join("config.lua"),
+        r#"return { actions = {
+            ["Send answer"] = {
+                args = { text = { type = "string", prompt = "Answer" } },
+                run = function(ctx) return { send = ctx.args.text .. "\r" } end,
+            },
+        } }"#,
+    )?;
+
+    let (_app, window) = rig.open_host()?;
+    rig.shell_pid("initial shell")?;
+
+    rig.cli(&["session", "new", "Source"])?;
+    rig.cli(&["session", "new", "Target"])?;
+    let first = rig.session_tab("Source")?;
+    let second = rig.session_tab("Source")?;
+
+    rig.pick_session(window, "Target")?;
+    unavailable(
+        &rig,
+        window,
+        &[
+            "Move tab to session",
+            "Rename tab",
+            "Move pane to tab",
+            "Balance splits",
+        ],
+    )?;
+
+    rig.pick_session(window, "Source")?;
+    let original = rig.tab_shell(&first)?;
+    rig.palette("answer send")?;
+    rig.accessible(&["Enter a value…"])?;
+    rig.cmd("MARK=original")?;
+    let mark = || rig.shell("mark", "${MARK:-unset}", "the shell reports its marker");
+    ensure!(mark()?.trim() == "original");
+
+    rig.display.keys(&["alt+2"])?;
+    let other = rig.tab_shell(&second)?;
+    let active = |tab: &WindowView| rig.saved_view(|view| view.active_tab() == Some(tab.id));
+    fixture::until("the second tab has focus", || active(&second))?;
+
+    rig.palette("answer send")?;
+    rig.accessible(&["Enter a value…"])?;
+    rig.cli(&["window", "session", "Target", &second.id.to_string()])?;
+    fixture::until("focus changes while the prompt is open", || active(&first))?;
+    rig.accessible(&["Enter a value…"])?;
+
+    rig.cmd("MARK=redirected")?;
+    ensure!(rig.tab_shell(&first)? == original);
+    ensure!(
+        mark()?.trim() == "original",
+        "Reply reached the replacement shell"
+    );
+
+    rig.palette("Next session")?;
+    ensure!(rig.tab_shell(&second)? == other);
+    ensure!(mark()?.trim() == "unset", "Reply reached the moved shell");
+
+    let remaining = rig.session_tab("Target")?;
+    rig.cli(&["window", "rename", &remaining.id.to_string(), "Destination"])?;
+    rig.accessible(&["Destination"])?;
+    rig.palette("Move pane to tab")?;
+    rig.display.type_text("Destination", 4)?;
+    fixture::until("the original pane can move to Destination", || {
+        rig.picker_has_selection(window, 70)
+    })?;
+
+    rig.cli(&["window", "session", "Source", &second.id.to_string()])?;
+    fixture::until("the remaining tab gets focus", || active(&remaining))?;
+    fixture::until("the move picker cannot act on the replacement pane", || {
+        Ok(!rig.picker_has_selection(window, 70)?)
+    })?;
+
+    rig.display.keys(&["Return", "Escape"])?;
+    rig.tab_shell(&remaining)?;
+    ensure!(members(&rig, "Target")? == BTreeSet::from([remaining.id]));
+    ensure!(members(&rig, "Source")? == BTreeSet::from([first.id, second.id]));
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_session_search_skips_a_stalled_host() -> Result<()> {
+    use kade_protocol::frame;
+    use std::io::Read as _;
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::os::unix::net::UnixListener;
+
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+
+    let name = "Ready Orchid";
+    rig.cli(&["session", "new", name])?;
+    let tab = rig.session_tab(name)?;
+    rig.cli(&[
+        "send",
+        "--submit",
+        &tab.layout.blocks[0].to_string(),
+        r"printf '\033[48;2;12;207;123m          \033[0m\n'",
+    ])?;
+    let (_ready, ticket) = rig.publish(&[])?;
+
+    let dir = rig.path("stalled");
+    fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let listener = UnixListener::bind(dir.join("tty.sock"))?;
+    let (_stalled, slow) = rig.publish_at(&dir, &[])?;
+    rig.save_host("A Stalled", &slow)?;
+    rig.save_host("This computer", &ticket)?;
+    let host = format!("{:.8} · This computer", address::public_id(ticket.trim())?);
+
+    let (_app, window) = rig.open(&["--local"])?;
+    let remote_visible = || rig.has_color(window, [12, 207, 123], 500);
+    let local = rig.shell_pid("local shell")?;
+
+    for (query, label, key) in [
+        ("Missing", "Searching saved hosts…", "Escape"),
+        ("Orchid", name, "Return"),
+    ] {
+        rig.display.keys(&["alt+m"])?;
+        rig.display.type_text(query, 4)?;
+        ensure!(
+            fixture::readable(&listener, 4000)?,
+            "Missing session search"
+        );
+
+        let (mut probe, _) = listener.accept()?;
+        probe.set_read_timeout(Some(WAIT))?;
+        let (tag, _) = frame::read_frame(&mut probe)?;
+        assert_eq!(tag, PUBLISHED_PEER);
+
+        let (op, data) = frame::read_frame(&mut probe)?;
+        assert_eq!(op, CATALOG_SUBSCRIBE);
+        assert_eq!(data, WORKSPACE_CATALOG);
+
+        rig.accessible(&[label])?;
+        if label == name {
+            rig.accessible(&[name, "description", &host])?;
+        }
+
+        ensure!(
+            !fixture::readable(&probe, 0)?,
+            "A stalled host delayed {label} until timeout"
+        );
+
+        rig.display.keys(&[key])?;
+        ensure!(
+            fixture::readable(&probe, 2000)?,
+            "The picker kept probing after {key}"
+        );
+        assert_eq!(probe.read(&mut [0])?, 0, "Expected EOF after {key}");
+    }
+
+    fixture::until("the remote session opens", || {
+        Ok(rig
+            .display
+            .windows()?
+            .iter()
+            .any(|w| w.name.as_deref() == Some("Kade · Build machine")))
+    })?;
+    fixture::until("Return displays the selected terminal", remote_visible)?;
+    let remote = rig.tab_shell(&tab)?;
+
+    rig.palette("Previous host")?;
+    rig.expect_shell(local, "local shell after session search")?;
+
+    rig.display.keys(&["alt+m"])?;
+    rig.accessible(&[name, "press"])?;
+    fixture::until(
+        "the accessibility action displays the terminal",
+        remote_visible,
+    )?;
+    ensure!(rig.tab_shell(&tab)? == remote);
+
+    Ok(())
+}
