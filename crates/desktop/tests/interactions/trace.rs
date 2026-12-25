@@ -151,3 +151,6 @@ pub(crate) enum Defect {
     WrongInput,
     UnexpectedPaint,
 }
+
+#[cfg(test)]
+mod tests;
