@@ -283,3 +283,313 @@ fn selection(hosted: bool) -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_local_tab_close_with_undo_disabled_reaps_every_pty() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let config = rig.path("config/kade");
+    fs::create_dir_all(&config)?;
+    fs::write(
+        config.join("config.lua"),
+        "return {workspace={undo_seconds=0}}",
+    )?;
+
+    let (_app, _) = rig.open(&[])?;
+    rig.shell_pid("the first terminal accepts input")?;
+    rig.display.keys(&["alt+t"])?;
+    rig.shell_pid("the second shell accepts input")?;
+    rig.display.keys(&["alt+t"])?;
+    let last = rig.shell_pid("the third shell accepts input")?;
+    ensure!(rig.local_panes()?.len() == 3);
+
+    rig.display
+        .keys(&["alt+g", "Home", "space", "Right", "space", "Delete"])?;
+    fixture::until("both selected helpers exit", || {
+        Ok(rig.local_panes()?.len() == 1)
+    })?;
+    rig.expect_shell(last, "the unselected terminal remains active")?;
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_undo_all_tabs_keeps_the_replacement_shell_separate() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let config = rig.path("config/kade");
+    fs::create_dir_all(&config)?;
+    fs::write(
+        config.join("config.lua"),
+        r#"return {workspace={last_tab_action="new_terminal"}}"#,
+    )?;
+
+    let (_app, _) = rig.open(&[])?;
+    let first = rig.shell_pid("the first tab is active")?;
+    rig.display.keys(&["alt+t"])?;
+    let second = rig.shell_pid("the second tab is active")?;
+    rig.wait_for_tabs(2)?;
+
+    rig.display
+        .keys(&["alt+g", "Home", "space", "Right", "space", "Delete"])?;
+    rig.wait_for_tabs(1)?;
+    let replacement = rig.shell_pid("the replacement terminal is ready")?;
+    ensure!(replacement != first && replacement != second);
+
+    rig.palette("Undo close")?;
+    rig.wait_for_tabs(3)?;
+    rig.expect_shell(second, "the previous active tab has focus")?;
+
+    for (key, pid) in [("alt+1", first), ("alt+2", second), ("alt+3", replacement)] {
+        rig.display.keys(&[key])?;
+        rig.expect_shell(pid, &format!("{key} selects the original terminal"))?;
+    }
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_tab_picker_follows_the_shell_during_host_reorder() -> Result<()> {
+    pick_during_reorder(&["Return", "Escape"], |rig, window, main, target| {
+        fixture::until("Main is active and the target is next", || {
+            rig.saved_view(|view| {
+                view.active_tab() == Some(main) && view.host_tab(1) == Some(target)
+            })
+        })?;
+        let highlighted = |index: u32| {
+            const FIRST_ROW_TOP: u32 = 99;
+            const ROW_HEIGHT: u32 = 34;
+            let mut strip = rig.display.geometry(window)?;
+            strip.x += strip.width / 2 - 50;
+            strip.y += FIRST_ROW_TOP + index * ROW_HEIGHT + 3;
+            strip.width = 100;
+            strip.height = 2;
+            Ok(rig.display.pixels(strip)?.pixels().all(|p| p.0 == MARKED))
+        };
+
+        rig.display.send_key("alt+shift+w")?;
+        fixture::until("the highlight on Main", || highlighted(0))?;
+        rig.display.send_key("Down")?;
+        fixture::until("the highlight on the target shell", || highlighted(1))
+    })
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_overview_keeps_the_clicked_card_under_the_pointer() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&[])?;
+    let display = &rig.display;
+    display.resize(window, 1120, 720)?;
+
+    paint(&rig, RED)?;
+    display.keys(&["alt+t"])?;
+    paint(&rig, GREEN)?;
+    display.keys(&["alt+t"])?;
+    let last = paint(&rig, BLUE)?;
+
+    let last_row = |margin_y, selected| {
+        let mut observed = None;
+        fixture::wait("the last preview and selection", fixture::WAIT, || {
+            let image = rig.pixels(window)?;
+
+            let first = image.get_pixel(66, 135).0;
+            let margin = image.get_pixel(18, margin_y).0;
+            let last = (0..image.height()).find(|&y| image.get_pixel(66, y).0 == BLUE);
+            observed = Some((image.dimensions(), first, margin, last));
+            Ok(last.filter(|_| first == RED && (margin == MARKED) == selected))
+        })
+        .with_context(|| {
+            format!("At y={margin_y}, expected selected={selected}. Saw (size, first, margin, last) {observed:?}")
+        })
+    };
+
+    display.keys(&["alt+g"])?;
+    let before = last_row(150, false)?;
+    rig.screenshot(Some(window), "overview-open.png")?;
+
+    display.move_pointer(window, 66, 150)?;
+    let after = display.control_click(|| last_row(150, true))?;
+    rig.screenshot(Some(window), "overview-mark.png")?;
+    ensure!(
+        before == after,
+        "the last row moved from {before} to {after}"
+    );
+    display.keys(&["Escape"])?;
+
+    display.resize(window, 580, 380)?;
+    display.keys(&["alt+g", "Home"])?;
+    let before = last_row(360, false)?;
+    rig.screenshot(Some(window), "overview-partial.png")?;
+
+    display.move_pointer(window, 66, 360)?;
+    let after = display.control_click(|| last_row(360, true))?;
+    rig.screenshot(Some(window), "overview-partial-mark.png")?;
+    ensure!(
+        before == after,
+        "marking a partial row scrolled from {before} to {after}"
+    );
+
+    display.keys(&["q"])?;
+    ensure!(
+        last_row(360, true)? == before,
+        "a key with no overview action scrolled the partial preview"
+    );
+    rig.screenshot(Some(window), "overview-unbound.png")?;
+
+    display.keys(&["End"])?;
+    fixture::until("keyboard navigation reveals the last preview", || {
+        Ok(rig.pixels(window)?.get_pixel(66, before - 8).0 == BLUE)
+    })?;
+    rig.screenshot(Some(window), "overview-reveal.png")?;
+
+    display.keys(&["Return"])?;
+    rig.expect_shell(last, "Enter selects the last preview")
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_overview_navigates_a_short_last_row_and_marks_only_selected_tabs() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&[])?;
+    let display = &rig.display;
+    display.resize(window, 1100, 700)?;
+
+    let first = rig.shell_pid("the first tab is ready")?;
+    display.keys(&["alt+t"])?;
+    let second = rig.shell_pid("the second tab is ready")?;
+    display.keys(&["alt+t"])?;
+    let third = rig.shell_pid("the third tab is ready")?;
+
+    display.keys(&["alt+g", "Up", "Return"])?;
+    rig.expect_shell(first, "Up reaches the first column")?;
+    display.keys(&["alt+g", "Right", "Down", "Return"])?;
+    rig.expect_shell(third, "Down reaches the only tab on the last row")?;
+
+    display.keys(&["alt+g", "Tab", "Return"])?;
+    rig.expect_shell(first, "Tab wraps to the first tab")?;
+    display.keys(&["alt+g", "shift+Tab", "Return"])?;
+    rig.expect_shell(third, "Shift+Tab wraps to the last tab")?;
+
+    let check = |expected| {
+        fixture::until(
+            "the saved mute and unread flags match the marked tabs",
+            || rig.saved_view(|view| view.tab_flags().eq(expected)),
+        )
+    };
+
+    let clear = (false, false);
+    let muted = (true, false);
+    let both = (true, true);
+    display.keys(&["alt+g", "Home", "space", "End", "space", "m", "u"])?;
+    check([both, clear, both])?;
+
+    display.keys(&["space", "Left", "space", "m", "r"])?;
+    check([muted, muted, both])?;
+    display.keys(&["m"])?;
+    check([clear, clear, both])?;
+
+    display.keys(&["Return"])?;
+    rig.expect_shell(second, "Enter goes to the highlighted tab")
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_overview_follows_the_shell_during_host_reorder() -> Result<()> {
+    pick_during_reorder(&["Return"], |rig, _, _, _| {
+        rig.display.keys(&["alt+g", "Right"])
+    })
+}
+
+fn pick_during_reorder(
+    after_close: &[&str],
+    pick: impl Fn(&Rig, u64, WindowId, WindowId) -> Result<()>,
+) -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let main = rig.shell_pid("the main pane is ready")?;
+
+    rig.display.keys(&["alt+t"])?;
+    let chosen = rig.shell_pid("the first hosted pane is ready")?;
+    rig.display.keys(&["alt+t"])?;
+    let other = rig.shell_pid("the second hosted pane is ready")?;
+    ensure!(chosen != other && chosen != main);
+
+    let [main_tab, chosen_tab, other_tab] = rig
+        .host_tabs()?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Expected three tabs"))?;
+    let pick_first_hosted = |target| {
+        rig.display.keys(&["alt+1"])?;
+        pick(&rig, window, main_tab.id, target)
+    };
+
+    let id = chosen_tab.id;
+    pick_first_hosted(id)?;
+    rig.cli(&["window", "move", &id.to_string()])?;
+    wait_for_position(&rig, id, 2)?;
+
+    rig.display.keys(&["Return"])?;
+    let actual = rig.shell_pid("the selected pane receives the command")?;
+    ensure!(
+        actual == chosen,
+        "Expected PID {chosen}, got {actual} (main {main}, other {other})"
+    );
+
+    pick_first_hosted(other_tab.id)?;
+    rig.cli(&["window", "close", &other_tab.id.to_string()])?;
+    rig.wait_for_tabs(2)?;
+    rig.display.keys(after_close)?;
+    rig.expect_shell(
+        main,
+        "Enter keeps the old focus after the selected row closes",
+    )
+}
+
+fn wait_for_position(rig: &Rig, id: WindowId, index: usize) -> Result<()> {
+    fixture::until(
+        "the desktop applies the host reorder with the picker open",
+        || rig.saved_view(|view| view.host_tab(index) == Some(id)),
+    )
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_pane_move_retains_the_destination_during_host_reorder() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    rig.shell_pid("the first shell is ready")?;
+
+    let next_tab = |description| {
+        rig.display.keys(&["alt+t"])?;
+        rig.shell_pid(description)
+    };
+    next_tab("the alternative destination is ready")?;
+    let moving = next_tab("the source tab is ready")?;
+    let [target, other, source] = rig
+        .host_tabs()?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Expected three tabs"))?;
+
+    rig.palette("Move pane to tab")?;
+    fixture::until("the first destination is selected", || {
+        rig.picker_has_selection(window, 70)
+    })?;
+
+    rig.cli(&["window", "move", &target.id.to_string()])?;
+    wait_for_position(&rig, target.id, 2)?;
+
+    rig.display.keys(&["Return"])?;
+    fixture::until("the original destination receives the pane", || {
+        let tabs = rig.host_tabs()?;
+        Ok(tabs.len() == 2
+            && tabs.iter().any(|tab| tab == &other)
+            && tabs.iter().any(|tab| {
+                tab.id == target.id && tab.layout.blocks.contains(&source.layout.blocks[0])
+            }))
+    })?;
+    rig.expect_shell(moving, "the moved shell keeps focus")?;
+
+    Ok(())
+}
