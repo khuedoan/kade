@@ -828,3 +828,200 @@ fn desktop_external_pane_moves_preserve_the_shell_and_destination_focus() -> Res
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_overview_keeps_focus_when_another_client_moves_the_highlighted_tab() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    rig.shell_pid("the main shell is ready")?;
+
+    rig.cli(&["session", "new", "Source"])?;
+    rig.cli(&["session", "new", "Target"])?;
+    let first = rig.session_tab("Source")?;
+    let middle = rig.session_tab("Source")?;
+    let last = rig.session_tab("Source")?;
+
+    rig.pick_session(window, "Source")?;
+    rig.tab_shell(&first)?;
+    rig.display.keys(&["alt+2"])?;
+    let moved = rig.tab_shell(&middle)?;
+    assert_eq!(paint(&rig, GREEN)?, moved.pid);
+
+    rig.display.keys(&["alt+3"])?;
+    let active = rig.tab_shell(&last)?;
+    rig.display.keys(&["alt+g", "Left"])?;
+    let middle_visible = || rig.has_color(window, GREEN, 500);
+    fixture::until("the middle preview is visible", middle_visible)?;
+
+    rig.cli(&["window", "session", "Target", &middle.id.to_string()])?;
+    fixture::until("the middle preview leaves the session", || {
+        Ok(!middle_visible()?)
+    })?;
+
+    rig.display.keys(&["Return"])?;
+    assert_eq!(
+        rig.pane_shell("Enter keeps the active shell after the selected tab leaves")?,
+        active
+    );
+
+    rig.pick_session(window, "Target")?;
+    assert_eq!(rig.tab_shell(&middle)?, moved);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_unopened_tab_actions_preserve_the_active_shell() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = rig.enable_accessibility()?;
+    rig.write_config("return {workspace={close_confirmation='always'}}")?;
+    rig.start_host(None)?;
+    let (_app, window) = rig.open_host()?;
+    let d = &rig.display;
+    d.resize(window, 1100, 700)?;
+    let active = rig.pane_shell("original shell is ready")?;
+    let tab = rig
+        .host_tabs()?
+        .into_iter()
+        .next()
+        .context("original tab")?;
+    let original = tab.id;
+    let session = rig
+        .host_sessions()?
+        .into_iter()
+        .find(|session| Some(session.id) == tab.session)
+        .context("the original tab has a session")?;
+    let build = rig.session_tab(&session.name)?;
+    let check = rig.session_tab(&session.name)?;
+    let rows = || {
+        fixture::wait(
+            "three rows with the original tab selected",
+            fixture::WAIT,
+            || rig.sidebar_tabs::<3>(window, 0),
+        )
+    };
+    let menu = |row: u32, action: &str| -> Result<()> {
+        d.move_pointer(window, 80, row)?;
+        d.right_click()?;
+        rig.accessible(&[action, "press"])
+    };
+
+    menu(rows()?[1], "Rename tab")?;
+    rig.accessible(&["Tab name…"])?;
+    d.keys(&["ctrl+a"])?;
+    rig.cmd("Review")?;
+    fixture::until("the host renames the unopened tab", || {
+        Ok(rig
+            .host_tabs()?
+            .iter()
+            .any(|tab| tab.id == build.id && tab.layout.name == "Review"))
+    })?;
+    rig.accessible(&["Review"])?;
+    let [_, from, to] = rows()?;
+    d.move_pointer(window, 80, from)?;
+    d.press()?;
+    d.move_pointer(window, 110, from)?;
+    d.move_pointer(window, 110, to)?;
+    d.release()?;
+    fixture::until("the unopened tabs exchange positions", || {
+        Ok(rig
+            .host_tabs()?
+            .iter()
+            .map(|tab| tab.id)
+            .eq([original, check.id, build.id]))
+    })?;
+
+    rig.cli(&["session", "new", "Other"])?;
+    rig.accessible(&["Other"])?;
+    menu(rows()?[2], "Move to session…")?;
+    rig.accessible(&["Find a session…"])?;
+    rig.cmd("Other")?;
+    fixture::until("the renamed tab moves to Other", || {
+        Ok(rig
+            .session_tabs("Other")?
+            .iter()
+            .map(|tab| tab.id)
+            .eq([build.id]))
+    })?;
+    let viewers = rig.viewers()?;
+    ensure!(viewers.len() == 3);
+    for (pid, count) in viewers {
+        assert_eq!(count, usize::from(pid == active.pid));
+    }
+    rig.expect_shell(active.pid, "editing other tabs keeps the original shell")?;
+
+    rig.palette("Close other tabs")?;
+    rig.accessible(&["Close tab?"])?;
+    rig.accessible(&["Confirm"])?;
+    ensure!(rig.host_tabs()?.len() == 3);
+    d.keys(&["Tab", "Return"])?;
+    fixture::until("only the other tab in the original session closes", || {
+        let tabs = rig.host_tabs()?;
+        Ok(tabs.len() == 2
+            && tabs
+                .iter()
+                .all(|tab| tab.id == original || tab.id == build.id))
+    })?;
+    rig.expect_shell(active.pid, "the original shell still accepts input")
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_close_confirmation_preserves_selection_and_undo() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = rig.enable_accessibility()?;
+    rig.write_config("return {workspace={close_confirmation='always'}}")?;
+    rig.start_host(None)?;
+    let (_app, window) = rig.open_host()?;
+    rig.display.resize(window, 1100, 700)?;
+    let first = rig.pane_shell("first shell is ready")?;
+    rig.display.keys(&["alt+t"])?;
+    let second = rig.pane_shell("second shell is ready")?;
+    rig.display.keys(&["alt+t"])?;
+    let last = rig.pane_shell("remaining shell is ready")?;
+    let before = rig.host_tabs()?;
+    ensure!(before.len() == 3);
+
+    rig.display
+        .keys(&["alt+g", "Home", "space", "Right", "space", "Delete"])?;
+    rig.accessible(&["Close selected tabs?"])?;
+    rig.accessible(&["Confirm"])?;
+    assert_eq!(rig.host_tabs()?, before);
+    rig.screenshot(Some(window), "close-review.png")?;
+
+    let [x, y] = super::accessibility::leftmost(&rig, "Cancel")?;
+    rig.display.move_pointer(window, x, y)?;
+    rig.display.click()?;
+    rig.accessible(&["Close selected tabs · Delete"])?;
+    assert_eq!(rig.host_tabs()?, before);
+    rig.screenshot(Some(window), "close-cancelled.png")?;
+
+    rig.accessible(&["Close selected tabs · Delete", "press"])?;
+    rig.accessible(&["Close selected tabs?"])?;
+    rig.display.keys(&["Tab", "Return"])?;
+    fixture::until("the original two marked tabs close together", || {
+        Ok(rig.host_tabs()? == [before[2].clone()])
+    })?;
+    rig.expect_shell(last.pid, "the unmarked shell still receives input")?;
+    rig.screenshot(Some(window), "close-confirmed.png")?;
+
+    rig.palette("Undo close")?;
+    fixture::until(
+        "one undo restores the exact two marked tabs in order",
+        || {
+            Ok(rig
+                .host_tabs()?
+                .iter()
+                .map(|tab| (tab.id, &tab.layout))
+                .eq(before.iter().map(|tab| (tab.id, &tab.layout))))
+        },
+    )?;
+    rig.expect_shell(first.pid, "Undo focuses the first restored shell")?;
+    rig.display.keys(&["alt+2"])?;
+    rig.expect_shell(second.pid, "the second restored shell receives input")?;
+    rig.screenshot(Some(window), "close-undone.png")?;
+
+    Ok(())
+}
