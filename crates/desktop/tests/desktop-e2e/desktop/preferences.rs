@@ -587,3 +587,355 @@ fn desktop_status_line_fills_the_partial_cell_before_padding() -> Result<()> {
     })?;
     display.release()
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_wide_sidebar_keeps_both_panes_visible() -> Result<()> {
+    let rig = Rig::try_new()?;
+    configure(&rig, 480, "dim_unfocused = false")?;
+    let (_app, window) = rig.open(&[])?;
+    rig.display.resize(window, 1080, 700)?;
+
+    let first = rig.shell_pid("first terminal")?;
+    rig.cmd(r"printf '\033[2J\033[H\033[48;2;17;140;233m        \033[0m\r\n'")?;
+    rig.display.keys(&["alt+Return"])?;
+    ensure!(rig.shell_pid("second terminal")? != first);
+    rig.cmd(r"printf '\033[2J\033[H\033[48;2;220;110;33m        \033[0m\r\n'")?;
+
+    for width in [900, 1080] {
+        rig.display.resize(window, width, 700)?;
+        fixture::until(
+            "the second marker stays below the first after resize",
+            || {
+                let frame = rig.pixels(window)?;
+                let middle = frame.height() as usize / 2;
+                let mut top = frame.rows().take(middle).flatten();
+                let mut bottom = frame.rows().skip(middle).flatten();
+                Ok(frame.width() == width
+                    && top.any(|p| p.0 == [17, 140, 233])
+                    && bottom.any(|p| p.0 == [220, 110, 33]))
+            },
+        )?;
+    }
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_pane_borders_after_zoom() -> Result<()> {
+    let rig = Rig::try_new()?;
+    rig.write_config(
+        r##"return {
+            workspace = { compact = false, pane_headers = false, dim_unfocused = false, pane_focus_highlight = true },
+            theme = { mode = "dark", dark = { focus = "#e32a9c" } }
+        }"##,
+    )?;
+
+    let (_app, window) = rig.open(&[])?;
+    rig.display.resize(window, 1113, 713)?;
+
+    let mark = |name: &str, [r, g, b]: [u8; 3]| -> Result<()> {
+        rig.shell_pid(name)?;
+        rig.cmd(&format!(
+            r"printf '\033[?25l\033[2J\033[H\033[48;2;{r};{g};{b}m    \033[0m'; read -r line"
+        ))?;
+        fixture::until("color marker in the pane", || {
+            rig.has_color(window, [r, g, b], 100)
+        })
+    };
+
+    let left = [170, 34, 17];
+    let right = [44, 153, 68];
+    mark("left", left)?;
+    rig.palette("Split pane right")?;
+    mark("right", right)?;
+    fixture::until("the focused pane has a border", || {
+        rig.has_color(window, [227, 42, 156], 500)
+    })?;
+    let panes = || -> Result<RgbImage> {
+        let frame = rig.pixels(window)?;
+        let sidebar = 240;
+        let (width, height) = (frame.width() - sidebar, frame.height());
+        Ok(imageops::crop_imm(&frame, sidebar, 0, width, height).to_image())
+    };
+    let before = panes()?;
+    rig.screenshot(Some(window), "pane-borders.png")?;
+    ensure!(before.pixels().any(|p| p.0 == left));
+
+    rig.display.keys(&["alt+f"])?;
+    fixture::until("zoom shows only the right pane", || {
+        let frame = rig.pixels(window)?;
+        Ok(frame.pixels().any(|p| p.0 == right) && !frame.pixels().any(|p| p.0 == left))
+    })?;
+
+    rig.display.keys(&["alt+f"])?;
+    fixture::until("zoom restores every pane pixel", || Ok(panes()? == before))
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_inactive_pane() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let opacity = |content, background| {
+        configure(
+            &rig,
+            160,
+            &format!(
+                "focus_follows_mouse = true, dim_unfocused = true, inactive_content_opacity = {content}, inactive_background_opacity = {background}"
+            ),
+        )
+    };
+
+    opacity(1, 0.)?;
+    let (_app, window) = rig.open(&[])?;
+    let first = rig.shell_pid("first terminal")?;
+    rig.cmd(r"printf '\033[2J\033[H\033[38;2;20;60;80mSECRET\033[0;38;2;230;80;40;48;2;230;80;40mabcd\033[0;38;2;250;200;40mVISIBLE\033[0m\r\n'")?;
+    fixture::until("colored text and background appear", || {
+        rig.has_color(window, [230, 80, 40], 700)
+    })?;
+
+    rig.palette("Split pane right")?;
+    fixture::until("the first pane has a transparent background", || {
+        Ok(rig.pixels(window)?.get_pixel(200, 90).0 == [0, 0, 0])
+    })?;
+    let second = rig.shell_pid("second terminal")?;
+    ensure!(first != second);
+
+    let frame = rig.pixels(window)?;
+    rig.screenshot(Some(window), "inactive-pane.png")?;
+    ensure!(
+        (188..248).all(|x| (30..50).all(|y| frame.get_pixel(x, y).0 == [0, 0, 0])),
+        "blending the background revealed hidden text"
+    );
+    ensure!(frame.get_pixel(268, 40).0 == [230, 80, 40]);
+    ensure!(frame.pixels().any(|pixel| pixel.0 == [250, 200, 40]));
+
+    opacity(1, 0.5)?;
+    fixture::until("only the background changes at half opacity", || {
+        let frame = rig.pixels(window)?;
+        Ok(frame.get_pixel(200, 90).0 == [10, 30, 40]
+            && frame.get_pixel(268, 40).0 == [230, 80, 40])
+    })?;
+
+    opacity(0, 0.5)?;
+    fixture::until("opacity hides only the inactive pane content", || {
+        let frame = rig.pixels(window)?;
+        Ok(frame.get_pixel(268, 40).0 == [10, 30, 40]
+            && !frame.pixels().any(|pixel| pixel.0 == [250, 200, 40]))
+    })?;
+
+    rig.expect_line("é", || {
+        rig.display.keys_with_delay(&["dead_acute"], 80)?;
+        rig.display.move_pointer(window, 300, 300)?;
+        rig.display.keys(&["e", "Return"])
+    })?;
+
+    rig.display.move_pointer(window, 800, 300)?;
+    rig.display.move_pointer(window, 300, 300)?;
+    fixture::until("hover restores the first pane content", || {
+        rig.has_color(window, [230, 80, 40], 700)
+    })?;
+    rig.expect_shell(first, "input after hover")?;
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_composition_ends_with_the_original_pane() -> Result<()> {
+    let rig = Rig::with_host()?;
+    configure(&rig, 160, "dim_unfocused = false")?;
+    let (_app, window) = rig.open_host()?;
+
+    let output = rig.path("text");
+    rig.cmd(&format!(
+        r#"printf '\033[2J\033[H\033[48;2;12;207;123m\033[K\033[0m\n'; IFS= read -r line; printf '%s' "$line" > {}"#,
+        fixture::shell_path(&output)
+    ))?;
+
+    let full_width = || -> Result<bool> {
+        let frame = rig.pixels(window)?;
+        Ok(frame.get_pixel(frame.width() - 100, 40).0 == [12, 207, 123])
+    };
+    fixture::until("the first pane is ready", full_width)?;
+
+    rig.palette("Split pane right")?;
+    let other = rig.pane_shell("second pane is ready")?;
+    fixture::until("the split is visible", || Ok(!full_width()?))?;
+
+    rig.display.keys_with_delay(&["dead_acute"], 80)?;
+    rig.cli(&["send", "--submit", &other.terminal, "exit"])?;
+    fixture::until("the original pane has focus", full_width)?;
+
+    rig.display.keys(&["e", "Return"])?;
+    let text = fixture::nonempty(&output, "input after the other pane exited")?;
+    ensure!(
+        text == "e",
+        "Composition reached a different shell. Got {text:?}"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_focus_history_skips_closed_shells_and_discards_forward_entries() -> Result<()> {
+    let rig = Rig::try_new()?;
+    configure(&rig, 240, "focus_previous_on_exit = true")?;
+    let (_app, _window) = rig.open(&[])?;
+    let pid = || rig.shell_pid("PID of the shell that received the command");
+    let d = &rig.display;
+
+    let first = pid()?;
+    d.keys(&["alt+t"])?;
+    let second = pid()?;
+    d.keys(&["alt+t"])?;
+    let third = pid()?;
+    ensure!(first != second && second != third && first != third);
+    rig.wait_for_tabs(3)?;
+
+    d.keys(&["alt+1"])?;
+    ensure!(pid()? == first);
+    d.keys(&["alt+3"])?;
+    ensure!(pid()? == third);
+
+    rig.cmd("exit")?;
+    rig.wait_for_tabs(2)?;
+    ensure!(pid()? == first, "exit selected the adjacent tab");
+
+    d.keys(&["alt+u"])?;
+    ensure!(pid()? == second, "back did not skip the closed shell");
+    d.keys(&["alt+i"])?;
+    ensure!(pid()? == first, "forward did not restore the live shell");
+
+    d.keys(&["alt+u", "alt+t"])?;
+    let next = pid()?;
+    ensure!(next != first && next != second);
+    d.keys(&["alt+i"])?;
+    ensure!(pid()? == next, "a new tab kept a stale forward entry");
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_quick_terminal_returns_to_the_same_process() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let config = rig.path("config/kade");
+    fs::create_dir_all(&config)?;
+    let work = rig.path("work files");
+    fs::create_dir(&work)?;
+    fs::write(
+        config.join("config.lua"),
+        format!(
+            r#"return {{
+        terminal = {{
+            initial_directory = "{}",
+            startup_command = {{"sh", "-c", "export KADE_PROBE=ready; exec sh"}},
+        }},
+        shortcuts = {{ bindings = {{ ["ctrl+alt+j"] = "terminal.toggle_quick" }} }},
+    }}"#,
+            work.display()
+        ),
+    )?;
+
+    let (_app, _window) = rig.open(&[])?;
+    let identity = || {
+        rig.shell(
+            "identity",
+            "$$ $KADE_PROBE \"$PWD\"",
+            "local shell identity",
+        )
+    };
+
+    let original = identity()?;
+    ensure!(
+        original
+            .trim_end()
+            .ends_with(&format!(" ready {}", work.display()))
+    );
+
+    rig.display.keys(&["ctrl+alt+j"])?;
+    let scratch = identity()?;
+    ensure!(
+        original != scratch
+            && scratch
+                .trim_end()
+                .ends_with(&format!(" ready {}", work.display()))
+    );
+
+    rig.palette("Toggle quick terminal")?;
+    ensure!(identity()? == original);
+    rig.display.keys(&["ctrl+alt+j"])?;
+    ensure!(identity()? == scratch);
+
+    rig.wait_for_tabs(2)?;
+    rig.display.keys(&["ctrl+alt+j"])?;
+    ensure!(identity()? == original);
+
+    rig.cmd("exit")?;
+    rig.wait_for_tabs(1)?;
+    ensure!(identity()? == scratch);
+    rig.display.keys(&["ctrl+alt+j"])?;
+    ensure!(identity()? == scratch);
+
+    rig.display.keys(&["ctrl+alt+j"])?;
+    rig.wait_for_tabs(2)?;
+    let replacement = identity()?;
+    ensure!(replacement != original && replacement != scratch);
+    rig.display.keys(&["ctrl+alt+j"])?;
+    ensure!(identity()? == scratch);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_early_failure_keeps_the_error_until_enter() -> Result<()> {
+    fn dismiss(rig: &Rig) -> Result<()> {
+        fixture::until("command error and exit code are visible", || {
+            rig.display.keys(&["ctrl+shift+a", "ctrl+shift+c"])?;
+            Ok(rig.display.read_clipboard().is_ok_and(|screen| {
+                screen.contains("build failed")
+                    && screen.contains("status 17. Press Enter to close.")
+            }))
+        })?;
+
+        rig.display.keys(&["Escape", "Return"])
+    }
+
+    let rig = Rig::with_host()?;
+    let (app, _) = rig.open_host()?;
+    let original = rig.shell_pid("original shell")?;
+
+    rig.cli(&[
+        "window",
+        "new",
+        "--focus",
+        "--",
+        "sh",
+        "-c",
+        "echo build failed >&2; exit 17",
+    ])?;
+
+    dismiss(&rig)?;
+    fixture::until("the failed tab closes", || Ok(rig.viewers()?.len() == 1))?;
+    rig.expect_shell(original, "focus returns to the original shell")?;
+    drop(app);
+
+    let rig = Rig::try_new()?;
+    let config = rig.path("config/kade");
+    fs::create_dir_all(&config)?;
+    fs::write(
+        config.join("config.lua"),
+        r#"return {
+        terminal = {startup_command = {"sh", "-c", "echo build failed >&2; exit 17"}},
+        workspace = {last_tab_action = "close"},
+    }"#,
+    )?;
+
+    let (mut app, _) = rig.open(&[])?;
+    dismiss(&rig)?;
+    app.exited_cleanly()
+}
