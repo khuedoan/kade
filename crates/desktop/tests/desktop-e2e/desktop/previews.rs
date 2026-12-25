@@ -1,3 +1,5 @@
+mod animation;
+
 use super::{Rig, rgb};
 use crate::fixture::{self, WAIT};
 use anyhow::{Context as _, Result, ensure};
@@ -293,6 +295,98 @@ fn preview_from_shell(rig: &Rig, window: u64) -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_file_previews() -> Result<()> {
+    let mut rig = Rig::with_host()?;
+    let opened = rig.record_opens()?;
+    fixture::set(&mut rig.display.env, "TMPDIR", rig.root.path());
+    let (_publisher, ticket) = rig.publish(&[])?;
+    let (_app, window) = rig.open(&["--iroh", ticket.trim()])?;
+    rig.shell_pid("file preview shell accepts input")?;
+
+    let first = rig.path("first-preview.txt");
+    let second = rig.path("second-preview.txt");
+    let image = rig.path("image-preview.png");
+    let pdf = rig.path("untrusted-name.desktop");
+    fs::write(&pdf, PDF)?;
+    let image_color = image::Rgb([20, 207, 123]);
+    image::RgbImage::from_pixel(160, 120, image_color).save(&image)?;
+
+    let older = UNIX_EPOCH + Duration::from_secs(3600);
+    let set_old_access_time = |path: &Path| -> Result<()> {
+        File::open(path)?.set_times(fs::FileTimes::new().set_accessed(older))?;
+        Ok(())
+    };
+
+    for path in [&first, &second] {
+        fs::write(path, "Preview")?;
+        set_old_access_time(path)?;
+    }
+
+    rig.cmd(&format!(
+        "printf '\\033]8;;file://%s\\007first\\033]8;;\\007\\r\\n\\033]8;;file://%s\\007second\\033]8;;\\007\\r\\n\\033]8;;file://%s\\007image\\033]8;;\\007\\r\\n\\033]8;;file://%s\\007pdf\\033]8;;\\007\\r\\n\\033[48;2;46;95;180m        \\033[0m\\r\\n' {} {} {} {}",
+        fixture::shell_path(&first),
+        fixture::shell_path(&second),
+        fixture::shell_path(&image),
+        fixture::shell_path(&pdf)
+    ))?;
+    fixture::until("the desktop renders the links", || {
+        rig.has_color(window, [46, 95, 180], 100)
+    })?;
+
+    rig.palette("Preview visible file")?;
+    fixture::until("the file link picker shows a selection", || {
+        rig.picker_has_selection(window, 70)
+    })?;
+    rig.screenshot(Some(window), "file-preview-picker.png")?;
+
+    rig.cli(&[
+        "send",
+        "--submit",
+        "main",
+        "printf '\\033[2J\\033[12;1H\\033[48;2;211;75;31m        \\033[0m\\r\\n'",
+    ])?;
+    fixture::until("the desktop renders the replacement viewport", || {
+        Ok(rig
+            .pixels(window)?
+            .pixels()
+            .filter(|pixel| {
+                let [red, green, blue] = pixel.0;
+                red.saturating_sub(green) > 45 && green < 85 && blue < 68
+            })
+            .take(100)
+            .count()
+            == 100)
+    })?;
+
+    rig.display.type_text("first-preview.txt", 4)?;
+    rig.display.keys(&["space"])?;
+    fixture::until("initial preview reads the first file", || {
+        Ok(fs::metadata(&first)?.accessed()? > older)
+    })?;
+
+    rig.display.keys(&["Right"])?;
+    fixture::until("next preview reads the second file", || {
+        Ok(fs::metadata(&second)?.accessed()? > older)
+    })?;
+
+    set_old_access_time(&first)?;
+    rig.display.keys(&["Left"])?;
+    fixture::until("previous preview returns to the first file", || {
+        Ok(fs::metadata(&first)?.accessed()? > older)
+    })?;
+
+    rig.display.keys(&["Right", "Right"])?;
+    fixture::until("preview displays the host image", || {
+        rig.has_color(window, image_color.0, 100)
+    })?;
+
+    pdf_pages(&rig, window, &pdf, &opened)?;
+    named_images(&rig, window, &image, image_color)?;
+    empty_session(&rig, window)
+}
+
 const PDF: &[u8] = include_bytes!("../two-pages.pdf");
 
 fn pdf_pages(rig: &Rig, window: u64, pdf: &Path, opened: &Path) -> Result<()> {
@@ -339,6 +433,78 @@ fn pdf_pages(rig: &Rig, window: u64, pdf: &Path, opened: &Path) -> Result<()> {
     let next = fixture::nonempty(opened, "reopened viewer path")?;
     ensure!(Path::new(&next) == copy);
     rig.display.keys(&["End", "Escape"])?;
+
+    Ok(())
+}
+
+fn named_images(rig: &Rig, window: u64, image: &Path, image_color: image::Rgb<u8>) -> Result<()> {
+    rig.palette("quick look")?;
+    rig.cmd(image.to_str().context("Invalid image path")?)?;
+    fixture::until("preview opens from an absolute path", || {
+        rig.has_color(window, image_color.0, 100)
+    })?;
+    rig.display.keys(&["Escape"])?;
+
+    let quoted = rig.path("release #1.png");
+    let quoted_color = image::Rgb([239, 87, 43]);
+    image::RgbImage::from_pixel(160, 120, quoted_color).save(&quoted)?;
+    let fixture = rig.path("preview-names");
+    fs::write(
+        &fixture,
+        format!(
+            "\x1b[2J\x1b[H\x1b]8;;file://{}\x07first\x1b]8;;\x07\r\n\"{}\"\r\n\x1b[48;2;37;81;117m        \x1b[0m\r\n",
+            image.display(),
+            quoted.display()
+        ),
+    )?;
+
+    rig.cmd(&format!("cat {}", fixture::shell_path(&fixture)))?;
+    fixture::until("the remote terminal shows the new file paths", || {
+        rig.has_color(window, [37, 81, 117], 100)
+    })?;
+
+    for direct in [false, true] {
+        if direct {
+            rig.palette("Preview file")?;
+            rig.cmd(image.to_str().context("Image path")?)?;
+        } else {
+            rig.display.keys(&["alt+shift+q"])?;
+        }
+
+        fixture::until(
+            if direct {
+                "Preview file opens the image"
+            } else {
+                "Quick Preview opens the image"
+            },
+            || rig.has_color(window, image_color.0, 100),
+        )?;
+
+        rig.display.keys(&["Right"])?;
+        fixture::until("the next quoted path opens", || {
+            rig.has_color(window, quoted_color.0, 100)
+        })?;
+        rig.display.keys(&["Escape"])?;
+    }
+
+    Ok(())
+}
+
+fn empty_session(rig: &Rig, window: u64) -> Result<()> {
+    rig.create_empty_session("Empty")?;
+
+    for command in ["Quick preview", "Preview visible file", "Insert file"] {
+        rig.display.keys(&["alt+p"])?;
+        fixture::until("the command palette shows a selection", || {
+            rig.picker_has_selection(window, 70)
+        })?;
+
+        rig.display.type_text(command, 8)?;
+        fixture::until("the empty session hides pane file commands", || {
+            Ok(!rig.picker_has_selection(window, 70)?)
+        })?;
+        rig.display.keys(&["Escape"])?;
+    }
 
     Ok(())
 }
