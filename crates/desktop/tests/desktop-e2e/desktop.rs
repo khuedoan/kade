@@ -9,6 +9,7 @@ mod connection;
 mod forwarding;
 mod graphics;
 mod history;
+mod image_paste;
 pub(super) mod input;
 mod interaction;
 mod liveprefs;
