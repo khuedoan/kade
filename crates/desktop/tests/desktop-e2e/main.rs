@@ -4,12 +4,19 @@
 
 mod desktop;
 mod fixture;
+mod frame_latency;
 mod mesh;
 #[path = "../../src/ui_trace.rs"]
 mod ui_trace;
 mod wayland;
 
 use std::env;
+
+#[test]
+#[ignore = "use just measure-frame-latency to run the profiled Linux release build"]
+fn frame_latency() -> anyhow::Result<()> {
+    frame_latency::run()
+}
 
 #[test]
 #[ignore = "requires a fresh network namespace and the Linux desktop test shell"]
