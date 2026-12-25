@@ -332,3 +332,169 @@ fn desktop_request_control_during_initial_snapshot() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_undo_waits_for_the_restored_screen() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let dir = rig.path("link");
+    fs::create_dir(&dir)?;
+    let endpoint = dir.join("tty.sock");
+    unix::symlink(rig.endpoint(), &endpoint)?;
+    let (_app, window) = rig.open(&["--host-dir", dir.to_str().context("Invalid proxy path")?])?;
+
+    let original = || rig.has_color(window, [12, 207, 123], 500);
+    let restored = || rig.has_color(window, [123, 12, 207], 500);
+    rig.cmd(r"printf '\033[48;2;12;207;123m                    \033[0m\n'")?;
+    fixture::until("first tab marker", original)?;
+
+    rig.display.keys(&["alt+t"])?;
+    let pid = rig.shell_pid("second shell")?;
+    let path = rig.path("received");
+    rig.cmd(&format!(
+        r#"printf '\033[48;2;123;12;207m                    \033[0m\n'; IFS= read -r input; echo "$input" > {}"#,
+        fixture::shell_path(&path)
+    ))?;
+    fixture::until("second tab marker", restored)?;
+
+    rig.palette("Close tab")?;
+    fixture::until("the original shell returns", original)?;
+
+    fs::remove_file(&endpoint)?;
+    let proxy = Link::intercept(&endpoint, rig.endpoint())?;
+    rig.palette("Undo close")?;
+    let link = proxy.join().expect("socket proxy")?;
+    fs::remove_file(&endpoint)?;
+    unix::symlink(rig.endpoint(), &endpoint)?;
+
+    rig.cmd("during-undo")?;
+    ensure!(
+        original()? && !restored()?,
+        "Replaced the old tab before receiving the new screen"
+    );
+    ensure!(!path.exists());
+
+    link.relay()?;
+    fixture::until("the restored terminal is visible", restored)?;
+    ensure!(fixture::nonempty(&path, "input after screen load")? == "during-undo\n");
+    rig.expect_shell(pid, "same process after Undo")?;
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_manual_retry() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let dir = rig.path("link");
+    fs::create_dir(&dir)?;
+    let endpoint = dir.join("tty.sock");
+    let proxy = Link::intercept(&endpoint, rig.endpoint())?;
+
+    let (_app, window) = rig.open(&["--host-dir", dir.to_str().context("Invalid proxy path")?])?;
+    let stream = proxy.join().expect("socket proxy")?.relay()?;
+    let pid = rig.shell_pid("initial remote shell")?;
+
+    rig.display.keys_with_delay(&["dead_acute"], 80)?;
+
+    stream.shutdown(Shutdown::Both)?;
+    fixture::until("retry button appears after automatic retries stop", || {
+        let img = rig.pixels(window)?;
+        let height = img.height();
+        Ok(img
+            .enumerate_pixels()
+            .any(|(_, y, p)| y > height - 80 && p.0 == rgb(DARK.error)))
+    })?;
+
+    rig.cli(&[
+        "send",
+        "main",
+        "printf '\\033[48;2;12;207;123m                    \\033[0m\\n'\r",
+    ])?;
+
+    fs::remove_file(&endpoint)?;
+    unix::symlink(rig.endpoint(), &endpoint)?;
+    let rect = rig.display.geometry(window)?;
+    rig.display
+        .move_pointer(window, rect.width - 48, rect.height - 31)?;
+    rig.display.click()?;
+
+    fixture::until("the recovered screen shows output from the outage", || {
+        Ok(rig.has_color(window, [12, 207, 123], 1000)? && rig.viewers()?.get(&pid) == Some(&1))
+    })?;
+    rig.expect_shell(pid, "input after retry")?;
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_confirm_paste() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&["--local"])?;
+    rig.attached_shell()?;
+
+    let plain = rig.path("plain");
+    let bracketed = rig.path("bracketed");
+    rig.cmd(&format!(
+        "stty raw -echo; printf '\\033[?2004l\\033[48;2;17;121;39m    \\033[0m'; \
+         dd bs=1 count=8 of={} 2>/dev/null; printf '\\033[?2004h\\033[48;2;17;39;121m    \\033[0m'; cat > {}",
+        fixture::shell_path(&plain), fixture::shell_path(&bracketed)
+    ))?;
+    fixture::until("the terminal displays the unbracketed mode marker", || {
+        Ok(plain.exists() && rig.has_color(window, [17, 121, 39], 100)?)
+    })?;
+
+    let display = &rig.display;
+    let prompt = |visible| {
+        fixture::until("the paste prompt changes visibility", || {
+            Ok(rig.has_color(window, ACCENT, 1500)? == visible)
+        })
+    };
+
+    for text in ["cancel\n", "cancel\r"] {
+        display.write_clipboard(text)?;
+        display.keys(&["ctrl+shift+v"])?;
+        prompt(true)?;
+        display.keys(&["Return", "Escape"])?;
+        prompt(false)?;
+        ensure!(
+            fs::read(&plain)?.is_empty(),
+            "Canceled input reached the shell"
+        );
+    }
+
+    display.write_clipboard("ready")?;
+    display.keys(&["ctrl+shift+v"])?;
+    fixture::until("only the single line was pasted", || {
+        Ok(fs::read(&plain)? == b"ready")
+    })?;
+
+    display.write_clipboard("ok\n")?;
+    display.keys(&["ctrl+shift+v"])?;
+    prompt(true)?;
+    ensure!(fs::read(&plain)? == b"ready");
+
+    display.write_clipboard("changed")?;
+    display.keys(&["ctrl+Return"])?;
+    fixture::until("confirmation sends the original clipboard text", || {
+        Ok(bracketed.exists()
+            && fs::read(&plain)? == b"readyok\r"
+            && rig.has_color(window, [17, 39, 121], 100)?)
+    })?;
+
+    display.write_clipboard("cancel\x1b[201~")?;
+    display.keys(&["ctrl+shift+v"])?;
+    prompt(true)?;
+    display.keys(&["Escape"])?;
+    prompt(false)?;
+    ensure!(fs::read(&bracketed)?.is_empty());
+
+    display.write_clipboard("two\nlines")?;
+    display.keys(&["ctrl+shift+v"])?;
+    fixture::until("a bracketed multiline paste needs no confirmation", || {
+        Ok(fs::read(&bracketed)? == b"\x1b[200~two\nlines\x1b[201~")
+    })?;
+
+    Ok(())
+}
