@@ -34,6 +34,80 @@ fn prepare_drop(rig: &Rig, window: u64) -> Result<PathBuf> {
     Ok(result)
 }
 
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_file_drop() -> Result<()> {
+    for remote in [false, true] {
+        let mut rig = Rig::try_new()?;
+        let publisher = if remote {
+            rig.start_host(None)?;
+            Some(rig.publish(&[])?)
+        } else {
+            None
+        };
+
+        let args = publisher
+            .as_ref()
+            .map(|(_, ticket)| ["--iroh", ticket.trim()]);
+        let (_app, window) = rig.open(args.as_ref().map_or(&[], |a| a.as_slice()))?;
+        rig.display.resize(window, 840, 600)?;
+        rig.attached_shell()?;
+
+        let source = rig.path("test's file.txt");
+        fs::write(&source, b"exact\0bytes")?;
+        let result = prepare_drop(&rig, window)?;
+
+        let drop_file = || -> Result<()> {
+            drag(&rig, window, &source)?;
+            rig.display.focus(window)?;
+
+            if remote {
+                fixture::until("upload confirmation", || {
+                    rig.has_color(window, ACCENT, 1500)
+                })?;
+            }
+
+            Ok(())
+        };
+
+        drop_file()?;
+        if remote {
+            rig.display.keys(&["Escape"])?;
+            fixture::until("upload confirmation dismissed", || {
+                Ok(!rig.has_color(window, ACCENT, 1500)?)
+            })?;
+            ensure!(super::collect_files(&rig.session_dir(), "txt")?.is_empty());
+
+            drop_file()?;
+            ensure!(!rig.cli(&["capture", "main"])?.contains("file.txt"));
+            rig.display.keys(&["ctrl+Return"])?;
+            fixture::until("confirmed drop reaches the remote shell", || {
+                Ok(rig
+                    .cli(&["capture", "main"])?
+                    .replace('\n', "")
+                    .contains("file.txt"))
+            })?;
+        }
+
+        ensure!(!result.exists(), "a drop must not submit the command");
+        rig.display.keys(&["Return"])?;
+        let inserted = PathBuf::from(fixture::nonempty(&result, "shell parses the dropped path")?);
+
+        if remote {
+            ensure!(uploaded_file(&rig, "txt")? == inserted);
+        } else {
+            ensure!(inserted == source);
+        }
+        ensure!(fs::read(inserted)? == b"exact\0bytes");
+
+        if let Some((publisher, _)) = publisher {
+            cancel_upload(&rig, window, &publisher)?;
+        }
+    }
+
+    Ok(())
+}
+
 pub(super) fn create_project(folder: &Path) -> Result<UnixListener> {
     fs::create_dir(folder)?;
     fs::create_dir(folder.join("nested"))?;
@@ -186,6 +260,227 @@ fn paste_files(rig: &Rig, window: u64, paths: &[&Path]) -> Result<()> {
     fixture::until("upload confirmation", || {
         rig.has_color(window, ACCENT, 1500)
     })
+}
+
+pub(super) fn upload_outage(rig: &Rig, args: &[&str]) -> Result<()> {
+    let (_app, window) = rig.open(args)?;
+    let pid = rig.attached_shell()?;
+
+    let input = rig.path("input");
+    let resume = rig.path("resume");
+    rig.cmd(&format!(
+        r#"until test -e {}; do sleep 0.2; done; printf '\033[48;2;207;12;123m          \033[0m\n'; IFS= read -r line; printf '%s\n' "$line" > {}"#,
+        fixture::shell_path(&resume),
+        fixture::shell_path(&input)
+    ))?;
+
+    let upload = |source: &Path| -> Result<()> {
+        paste_files(rig, window, &[source])?;
+        rig.display.keys(&["ctrl+Return"])
+    };
+
+    let archive = rig.path("interrupted.bin");
+    File::create(&archive)?.set_len(64 * 1024 * 1024)?;
+    upload(&archive)?;
+    wait_for_transfer(&rig.session_dir())?;
+
+    mesh::with_udp_blocked(|| {
+        ensure!(
+            staged_bytes(&rig.session_dir())?.is_some(),
+            "upload finished before the outage"
+        );
+        rig.display.write_clipboard("keep clipboard")?;
+
+        fixture::wait(
+            "host discards the upload and detaches the shell",
+            Duration::from_secs(45),
+            || {
+                ensure!(super::collect_files(&rig.session_dir(), "bin")?.is_empty());
+                Ok((staged_bytes(&rig.session_dir())?.is_none()
+                    && rig.viewers()?.get(&pid) == Some(&0))
+                .then_some(()))
+            },
+        )
+    })?;
+
+    fs::write(resume, [])?;
+    fixture::until("desktop displays fresh output from the same shell", || {
+        Ok(rig.viewers()?.get(&pid) == Some(&1) && rig.has_color(window, [207, 12, 123], 500)?)
+    })?;
+
+    rig.cmd("after outage")?;
+    ensure!(fixture::nonempty(&input, "first input after reconnect")? == "after outage\n");
+    ensure!(rig.display.read_clipboard()? == "keep clipboard");
+    rig.expect_shell(pid, "recovered shell")?;
+
+    let retry = rig.path("retry.txt");
+    fs::write(&retry, b"complete transfer")?;
+    let result = prepare_drop(rig, window)?;
+    upload(&retry)?;
+    fixture::until("retry inserts the new path", || {
+        Ok(rig
+            .cli(&["capture", "main"])?
+            .replace('\n', "")
+            .contains("retry.txt"))
+    })?;
+
+    ensure!(!result.exists(), "the retry submitted the command");
+    rig.display.keys(&["Return"])?;
+    let inserted = PathBuf::from(fixture::nonempty(&result, "shell reads the new path")?);
+    let saved = uploaded_file(rig, "txt")?;
+    ensure!(
+        inserted == saved,
+        "Shell received {inserted:?}, host saved {saved:?}"
+    );
+    ensure!(fs::read(saved)? == b"complete transfer");
+
+    ensure!(!rig.cli(&["capture", "main"])?.contains("interrupted.bin"));
+    ensure!(super::collect_files(&rig.session_dir(), "bin")?.is_empty());
+    ensure!(staged_bytes(&rig.session_dir())?.is_none());
+
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Cancel<'pane> {
+    Escape,
+    Click,
+    SwitchTab,
+    ClosePane(&'pane str),
+}
+
+fn interrupt(rig: &Rig, window: u64, publisher: &Process, action: Cancel<'_>) -> Result<()> {
+    let bar = || -> Result<bool> {
+        let frame = rig.pixels(window)?;
+        Ok((95..152).any(|y| {
+            (520..810)
+                .filter(|x| frame.get_pixel(*x, y).0 == ACCENT)
+                .count()
+                >= 5
+        }))
+    };
+
+    rig.display.keys(&["ctrl+Return"])?;
+    wait_for_transfer(&rig.session_dir())?;
+
+    super::while_paused(publisher, || {
+        rig.display.write_clipboard("keep clipboard")?;
+        fixture::until("progress shows bytes sent", bar)?;
+        ensure!(super::collect_files(&rig.session_dir(), "bin")?.is_empty());
+        rig.cmd(&format!(
+            "echo wrong > {}",
+            fixture::shell_path(&rig.path("ran-during-upload"))
+        ))?;
+
+        match action {
+            Cancel::Escape => {
+                rig.screenshot(Some(window), "upload-progress.png")?;
+                rig.display.keys(&["Escape"])?;
+            }
+            Cancel::Click => {
+                rig.display.move_pointer(window, 802, 78)?;
+                rig.display.click()?;
+            }
+            Cancel::SwitchTab => rig.display.keys(&["alt+1"])?,
+            Cancel::ClosePane(name) => {
+                rig.cli(&["send", "--submit", name, "exit"])?;
+                return Ok(());
+            }
+        }
+
+        fixture::until("cancel dismisses the progress bar", || Ok(!bar()?))
+    })?;
+
+    fixture::until("publisher discards the partial file", || {
+        Ok(staged_bytes(&rig.session_dir())?.is_none())
+    })?;
+    ensure!(super::collect_files(&rig.session_dir(), "bin")?.is_empty());
+    assert_eq!(rig.display.read_clipboard()?, "keep clipboard");
+
+    Ok(())
+}
+
+fn cancel_upload(rig: &Rig, window: u64, publisher: &Process) -> Result<()> {
+    let notes = rig.path("notes.md");
+    let archive = rig.path("archive.bin");
+    fs::write(&notes, "first file")?;
+    File::create(&archive)?.set_len(64 * 1024 * 1024)?;
+
+    paste_files(rig, window, &[&notes, &archive])?;
+    interrupt(rig, window, publisher, Cancel::Escape)?;
+    ensure!(
+        super::collect_files(&rig.session_dir(), "md")?.is_empty(),
+        "Canceling the second item left the first file on the host"
+    );
+
+    let main = rig.pane_shell("original terminal accepts input")?;
+    rig.display.keys(&["alt+t"])?;
+    let other = rig.pane_shell("second terminal accepts input")?;
+    assert_ne!(main.terminal, other.terminal);
+    assert_ne!(main.pid, other.pid);
+
+    for action in [Cancel::Click, Cancel::SwitchTab] {
+        paste_files(rig, window, &[&archive])?;
+        interrupt(rig, window, publisher, action)?;
+    }
+
+    assert_eq!(rig.pane_shell("switch returns to the first shell")?, main);
+
+    for pane in [&main.terminal, &other.terminal] {
+        let screen = rig.cli(&["capture", pane])?;
+        ensure!(!screen.contains("archive.bin") && !screen.contains("notes.md"));
+        ensure!(
+            !screen.contains("ran-during-upload"),
+            "Canceled input reached {pane}"
+        );
+    }
+
+    rig.display.keys(&["alt+2"])?;
+    paste_files(rig, window, &[&archive])?;
+    interrupt(rig, window, publisher, Cancel::ClosePane(&other.terminal))?;
+    assert_eq!(rig.pane_shell("remaining shell")?, main);
+    ensure!(
+        !rig.path("ran-during-upload").exists(),
+        "A canceled upload submitted pending keys"
+    );
+    ensure!(
+        !rig.cli(&["capture", &main.terminal])?
+            .contains("archive.bin")
+    );
+
+    finish_in_palette(rig, window, publisher, &main)
+}
+
+fn finish_in_palette(rig: &Rig, window: u64, publisher: &Process, main: &PaneShell) -> Result<()> {
+    let report = rig.path("modal report.dat");
+    fs::write(&report, "completed")?;
+    paste_files(rig, window, &[&report])?;
+
+    super::while_paused(publisher, || {
+        rig.display.keys(&["ctrl+Return", "alt+p"])?;
+        fixture::until("palette open during upload", || {
+            rig.picker_has_selection(window, 70)
+        })
+    })?;
+
+    fixture::until("clipboard offers the uploaded report", || {
+        Ok(rig
+            .display
+            .read_clipboard()
+            .is_ok_and(|text| text.contains("modal report.dat")))
+    })?;
+    let saved = uploaded_file(rig, "dat")?;
+    assert_eq!(fs::read(&saved)?, b"completed");
+
+    let quoted = kade_terminal::Emulator::quote_file_paths(&[saved.display().to_string()])?;
+    rig.display.expect_clipboard(&quoted)?;
+    rig.display.keys(&["Escape"])?;
+    ensure!(
+        !rig.cli(&["capture", &main.terminal])?
+            .contains("report.dat")
+    );
+
+    Ok(())
 }
 
 fn drag(rig: &Rig, window: u64, file: &Path) -> Result<()> {
