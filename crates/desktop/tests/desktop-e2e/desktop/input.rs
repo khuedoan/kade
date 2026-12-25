@@ -141,3 +141,180 @@ pub(super) fn cell(frame: &RgbImage, color: [u8; 3]) -> Result<(u32, u32)> {
     let (right, bottom, _) = pixels.last().context("Incomplete terminal cell")?;
     Ok((left.midpoint(right), top.midpoint(bottom)))
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_pixel_mouse_follows_the_host_grid_after_zoom() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let initial = rig.fitted_shell("initial")?;
+
+    for zoom in [false, true] {
+        if zoom {
+            rig.display.keys(&["ctrl+equal", "ctrl+equal"])?;
+            fixture::until("a larger font gives the same shell fewer columns", || {
+                let after = rig.shell_geometry("zoomed")?;
+                ensure!(after.pid == initial.pid);
+                Ok(after.size.columns < initial.size.columns)
+            })?;
+        }
+
+        let bytes = rig.capture_input(window, "pixels", || {
+            let (x, y) = cell(&rig.pixels(window)?, [125, 37, 119])?;
+            rig.display.move_pointer(window, x, y)?;
+            rig.display.click()
+        })?;
+
+        let report = String::from_utf8(bytes)?;
+        let (press, release) = report.split_once('M').context("missing pixel press")?;
+        ensure!(release == format!("{press}m"), "{report:?}");
+        let (x, y) = press
+            .strip_prefix("\x1b[<0;")
+            .and_then(|s| s.split_once(';'))
+            .context("missing pixel coordinates")?;
+
+        let (width, height) = if zoom { (9, 17) } else { (7, 14) };
+        ensure!(
+            (6 * width..7 * width).contains(&x.parse::<u32>()?),
+            "{report:?}"
+        );
+        ensure!(
+            (5 * height..6 * height).contains(&y.parse::<u32>()?),
+            "{report:?}"
+        );
+    }
+
+    ensure!(rig.shell_geometry("after")?.pid == initial.pid);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_application_input() -> Result<()> {
+    // The Wayland backend scales finger motion by three. Cross the default
+    // 19-pixel row boundary even when the compositor rounds the delta.
+    const LINE: f64 = 19.1 / 3.;
+
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&["--local"])?;
+    let pid = rig.shell_pid("active shell")?;
+    assert_eq!(
+        rig.shell(
+            "terminal-env",
+            r#""$TERM/$COLORTERM/$TERM_PROGRAM""#,
+            "terminal capabilities"
+        )?,
+        "xterm-256color/truecolor/Kade\n"
+    );
+
+    let display = &rig.display;
+
+    let mouse = rig.capture_input(window, "mouse", || {
+        let frame = rig.pixels(window)?;
+        let (x, y) = cell(&frame, [125, 37, 119])?;
+        display.move_pointer(window, x, y)?;
+        display.press()?;
+
+        let (x, y) = cell(&frame, [97, 155, 70])?;
+        display.move_pointer(window, x, y)?;
+        display.release()?;
+
+        display.scroll_vertical(-LINE)?;
+        display.scroll_vertical(LINE)
+    })?;
+    assert_eq!(
+        String::from_utf8(mouse)?,
+        "\x1b[<0;7;6M\x1b[<32;17;10M\x1b[<0;17;10m\x1b[<64;17;10M\x1b[<65;17;10M"
+    );
+
+    let alternate = rig.capture_input(window, "alternate", || {
+        display.scroll_vertical(-2. * LINE)?;
+        display.scroll_vertical(LINE)
+    })?;
+    assert_eq!(String::from_utf8(alternate)?, "\x1bOA\x1bOA\x1bOB");
+
+    let composed = rig.capture_input(window, "associated", || {
+        display.keys_with_delay(&["dead_acute", "e"], 70)
+    })?;
+    assert_eq!(String::from_utf8(composed)?, "\x1b[0;1;233u");
+
+    assert_eq!(rig.shell_pid("normal input after raw modes")?, pid);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_reports_focus_only_to_a_terminal_that_requests_it() -> Result<()> {
+    for hosted in [false, true] {
+        let rig = if hosted {
+            Rig::with_host()?
+        } else {
+            Rig::try_new()?
+        };
+        let (_app, window) = if hosted {
+            rig.open_host()?
+        } else {
+            rig.open(&["--local"])?
+        };
+        let shell = rig.shell_pid("the first tab")?;
+
+        let d = &rig.display;
+        d.keys(&["alt+t"])?;
+        rig.wait_for_tabs(2)?;
+        ensure!(rig.shell_pid("the second tab")? != shell);
+        d.keys(&["alt+1"])?;
+        rig.expect_shell(shell, "back on the first tab")?;
+
+        for (mode, expected) in [("focus", b"\x1b[O\x1b[Ix".as_slice()), ("text", b"x")] {
+            let bytes = rig.capture_input(window, mode, || {
+                let visible = || rig.has_color(window, [17, 198, 93], 500);
+                d.keys(&["alt+2"])?;
+                fixture::until("the first tab lost focus", || Ok(!visible()?))?;
+                d.keys(&["alt+1"])?;
+                fixture::until("the first tab regained focus", visible)?;
+                d.keys(&["x"])
+            })?;
+            assert_eq!(bytes, expected, "hosted={hosted}, mode={mode}");
+        }
+
+        rig.palette("Split pane right")?;
+        let right = rig.shell_pid("right pane")?;
+        d.keys(&["alt+h"])?;
+        rig.expect_shell(shell, "left pane")?;
+
+        let bytes = rig.capture_input(window, "focus-mouse", || {
+            let (x, y) = cell(&rig.pixels(window)?, [125, 37, 119])?;
+            d.keys(&["alt+l"])?;
+            rig.expect_shell(right, "the right pane has focus")?;
+            d.move_pointer(window, x, y)?;
+            d.click()
+        })?;
+        assert_eq!(
+            String::from_utf8(bytes)?,
+            "\x1b[O\x1b[I\x1b[<0;7;6M\x1b[<0;7;6m",
+            "focus must reach the editor before the click, hosted={hosted}"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_key_release_reaches_the_shell_with_a_picker_open() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let shell = rig.shell_pid("the original shell")?;
+    let display = &rig.display;
+
+    let bytes = rig.capture_input(window, "events", || {
+        display.hold_key(b'a', || display.send_key("alt+p"))?;
+        fixture::until("the command picker has focus", || {
+            rig.picker_has_selection(window, 70)
+        })?;
+        display.keys(&["Escape"])
+    })?;
+
+    assert_eq!(bytes, b"a\x1b[97;1:3u");
+    rig.expect_shell(shell, "typing returns to the same shell after Escape")
+}
