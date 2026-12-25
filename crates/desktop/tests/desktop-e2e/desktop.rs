@@ -1,6 +1,7 @@
 //! Shared fixtures for desktop tests. Each Rig owns its home and compositor.
 
 mod accessibility;
+mod actions;
 mod activity_sidebar;
 mod catalog;
 mod client_control;
