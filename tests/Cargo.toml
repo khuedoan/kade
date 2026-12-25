@@ -14,6 +14,10 @@ docker = ["dep:testcontainers"]
 name = "architecture"
 path = "architecture/main.rs"
 
+[[example]]
+name = "container"
+required-features = ["docker"]
+
 [dependencies]
 testcontainers = { version = "0.29.2", features = ["blocking"], optional = true }
 
