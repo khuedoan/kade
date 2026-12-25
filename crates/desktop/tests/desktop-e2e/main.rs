@@ -5,5 +5,6 @@
 mod fixture;
 #[path = "../../src/ui_trace.rs"]
 mod ui_trace;
+mod wayland;
 
 use std::env;
