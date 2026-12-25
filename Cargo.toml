@@ -12,6 +12,7 @@ members = [
     "crates/session",
     "crates/terminal",
     "crates/transport",
+    "tests",
 ]
 exclude = [
     ".gpui/gpui",
