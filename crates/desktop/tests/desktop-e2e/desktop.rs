@@ -2,6 +2,7 @@
 
 mod accessibility;
 mod catalog;
+pub(super) mod input;
 mod interaction;
 mod panes;
 mod services;
