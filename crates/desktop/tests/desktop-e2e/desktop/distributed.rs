@@ -1,6 +1,8 @@
 //! Two clients use independent device keys, processes and routes to the same hosts.
 
+mod history;
 mod selection;
+mod windows;
 
 use super::Rig;
 use crate::fixture::{self, Process};
@@ -76,4 +78,98 @@ impl Device<'_> {
 fn publish(route: &Route, host: &Rig, clients: &[&Rig]) -> Result<(Process, String)> {
     let mut command = route.publisher(host, clients)?;
     mesh::start_address(command.args(["--direct-only", "--port", "49153"]))
+}
+
+fn directory(desk: &Device<'_>, laptop: &Device<'_>, forge: &Device<'_>) -> Result<()> {
+    let id = fixture::text(
+        forge
+            .rig
+            .display
+            .cmd(fixture::bin("kade")?)
+            .env("KADE_IDENTITY_FILE", forge.rig.path("host.key"))
+            .args(["peer", "id"]),
+    )?;
+    let id = id.trim();
+    let entry = json!({"id":id, "name":"Build box", "route":forge.address});
+    let mut save = entry.clone();
+    save["edit"] = json!("save");
+    let reply = desk.shared(&json!({"op":"edit_hosts","edits":[save]}))?;
+    ensure!(reply["result"] == "saved");
+    ensure!(laptop.shared(&json!({"op":"hosts"}))?["value"] == json!([entry]));
+    laptop.shared(&json!({"op":"edit_hosts","edits":[{"edit":"forget","id":id}]}))?;
+    ensure!(desk.shared(&json!({"op":"hosts"}))?["value"] == json!([]));
+    ensure!(forge.catalog()?.catalog.host_name.as_deref() == Some("forge"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires four private network stacks"]
+fn iroh_workspace() -> Result<()> {
+    let studio = Route::direct()?;
+    let network = studio.second_client()?;
+    let forge = Route::second_host(&network)?;
+    let mut first = Rig::with_test_renderer()?;
+    let mut second = Rig::with_test_renderer()?;
+    fixture::set(&mut first.display.env, "KADE_RESUME", "1");
+    first.start_named_host(Some(&studio), "studio")?;
+    second.start_named_host(Some(&forge), "forge")?;
+    let (mut publisher, address) = publish(&studio, &first, &[&first, &second])?;
+    let (_forge_publisher, other) = publish(&forge, &second, &[&first, &second])?;
+    let desk = Device {
+        rig: &first,
+        network: None,
+        address: &address,
+    };
+    let laptop = Device {
+        rig: &second,
+        network: Some(&network),
+        address: &address,
+    };
+    let other_desk = Device {
+        rig: &first,
+        network: None,
+        address: &other,
+    };
+    let other_laptop = Device {
+        address: &other,
+        ..laptop
+    };
+    for (client, host) in [
+        (&desk, "studio"),
+        (&laptop, "studio"),
+        (&other_desk, "forge"),
+        (&other_laptop, "forge"),
+    ] {
+        ensure!(client.catalog()?.catalog.host_name.as_deref() == Some(host));
+    }
+    directory(&desk, &laptop, &other_laptop)?;
+    history::check(&desk, &laptop)?;
+    let restored = windows::check(&desk, &laptop, &other_desk)?;
+    let old = desk.catalog()?.catalog.version.epoch;
+
+    publisher.stop()?;
+    first.host.take().context("missing workspace")?.stop()?;
+    first.start_named_host(Some(&studio), "studio")?;
+    let (_restarted, address) = publish(&studio, &first, &[&first, &second])?;
+    let desk = Device {
+        rig: &first,
+        network: None,
+        address: &address,
+    };
+    let laptop = Device {
+        address: &address,
+        ..laptop
+    };
+    let snapshot = laptop.catalog()?;
+    ensure!(snapshot.catalog.version.epoch != old);
+    ensure!(desk.windows(restored.session.context("missing session")?)? == [restored]);
+    ensure!(
+        snapshot
+            .catalog
+            .terminals
+            .iter()
+            .any(|p| p.name == "logs" && p.label.as_deref() == Some("Logs"))
+    );
+    ensure!(desk.record("logs", "pwd", "recovered")? == "/tmp");
+    Ok(())
 }
