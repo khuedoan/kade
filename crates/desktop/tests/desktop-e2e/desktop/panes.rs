@@ -545,3 +545,213 @@ fn desktop_resizing_a_clipped_float_keeps_its_visible_origin() -> Result<()> {
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_pane_movement_local() -> Result<()> {
+    super::pane_drop::move_between_tabs(false)
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_pane_movement_hosted() -> Result<()> {
+    super::pane_drop::move_between_tabs(true)
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_tab_overview() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&[])?;
+    let display = &rig.display;
+    display.resize(window, 1100, 700)?;
+    rig.shell_pid("the initial terminal accepts input")?;
+
+    display.move_pointer(window, display.geometry(window)?.width - 35, 25)?;
+    display.click()?;
+    rig.cmd("Split right")?;
+    let split = rig.shell_pid("the new split accepts input")?;
+
+    display.keys(&["alt+h"])?;
+    rig.cmd(r"printf '\033[48;2;150;42;21m\033[2J'")?;
+    display.keys(&["alt+l"])?;
+    let signal = rig.path("repaint");
+
+    rig.cmd(&format!(
+        r"until test -f {}; do sleep 0.05; done; printf '\033[?2026h\033[48;2;20;145;82m\033[2J'",
+        fixture::shell_path(&signal)
+    ))?;
+
+    display.keys(&["alt+t"])?;
+    let second = rig.shell_pid("the second tab accepts input")?;
+    let resize = rig.path("resize");
+    rig.cmd(&format!(
+        "trap \"touch {}\" WINCH",
+        fixture::shell_path(&resize)
+    ))?;
+
+    display.keys(&["alt+g", "Left"])?;
+    fixture::until("the first tab shows its left split", || {
+        Ok(rig.pixels(window)?.get_pixel(125, 180).0 == [150, 42, 21])
+    })?;
+
+    fs::write(signal, "")?;
+    fixture::until("the redraw timeout in the idle overview", || {
+        let frame = rig.pixels(window)?;
+        Ok(frame.get_pixel(125, 180).0 == [150, 42, 21]
+            && frame.get_pixel(390, 180).0 == [20, 145, 82])
+    })?;
+    rig.screenshot(Some(window), "tab-overview.png")?;
+
+    display.keys(&["x", "Escape"])?;
+    rig.expect_shell(second, "Escape keeps the current shell")?;
+    ensure!(!resize.exists(), "The overview resized the shell");
+
+    rig.palette("peek")?;
+    display.keys(&["Left", "Return"])?;
+    rig.expect_shell(split, "Enter restores the last focused split")?;
+
+    display.keys(&["alt+g"])?;
+    fixture::until("the overview opens again", || {
+        Ok(rig.pixels(window)?.get_pixel(125, 180).0 == [150, 42, 21])
+    })?;
+    display.move_pointer(window, 820, 175)?;
+    display.click()?;
+    rig.expect_shell(second, "clicking opens the second tab")?;
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_compact_pane_drag() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&[])?;
+    rig.display.resize(window, 630, 630)?;
+    let source = rig.shell_pid("the source shell accepts input")?;
+
+    rig.display.keys(&["alt+t"])?;
+    let target = rig.shell_pid("the target shell accepts input")?;
+    ensure!(source != target);
+    rig.display.keys(&["alt+1"])?;
+
+    rig.display.move_pointer(window, 289, 606)?;
+    rig.display.press()?;
+    rig.display.move_pointer(window, 300, 595)?;
+    thread::sleep(Duration::from_millis(60));
+    rig.display.move_pointer(window, 51, 28)?;
+    rig.display.move_pointer(window, 52, 28)?;
+
+    let has_picker_color = |x, y, color| {
+        let pixels = rig.pixels(window)?;
+        Ok(pixels.get_pixel(x, y).0 == color)
+    };
+    fixture::until(
+        "the compact tab selector opens the picker during the drag",
+        || has_picker_color(470, 70, [0x26, 0x26, 0x26]),
+    )?;
+
+    rig.display.move_pointer(window, 160, 163)?;
+    fixture::until("the compact tab picker highlights the destination", || {
+        has_picker_color(400, 163, [0x39, 0x39, 0x39])
+    })?;
+    rig.screenshot(Some(window), "compact-pane-drop.png")?;
+
+    rig.display.release()?;
+    let moved = rig.shell_pid("the moved pane accepts input")?;
+    ensure!(moved == source);
+
+    rig.palette("Next pane")?;
+    let previous = rig.shell_pid("the destination still has its original pane")?;
+    ensure!(previous == target);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_follows_cli_detach_and_place_without_restarting_the_shell() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    rig.start_host(None)?;
+    let (_app, _window) = rig.open_host()?;
+    rig.shell_pid("initial terminal")?;
+    rig.display.keys(&["alt+t"])?;
+    let left = rig.pane_shell("first member of the tab")?;
+    rig.palette("Split pane best fit")?;
+    let right = rig.pane_shell("second member of the tab")?;
+    let tab = rig
+        .host_tabs()?
+        .into_iter()
+        .find(|entry| entry.layout.blocks.contains(&right.block))
+        .context("Missing the split tab")?;
+    let catalog: Catalog = serde_json::from_str(&rig.cli(&["api", "catalog"])?)?;
+    let process = catalog
+        .process(&right.terminal)
+        .context("Missing the split process")?;
+    let block = process.block.to_string();
+
+    rig.cli(&["block", "detach", &block, &tab.id.to_string()])?;
+    fixture::until("the desktop leaves the detached terminal", || {
+        Ok(rig.viewers()?.get(&right.pid) == Some(&0)
+            && rig.saved_view(|view| !view.contains(&right.terminal))?)
+    })?;
+    rig.expect_shell(left.pid, "the remaining split receives input")?;
+
+    rig.cli(&["block", "place", &block, &tab.id.to_string(), "right"])?;
+    fixture::until("the original process returns in the same tab", || {
+        rig.saved_view(|view| view.process(&right.terminal) == Some(process))
+    })?;
+    rig.palette("Next pane")?;
+    assert_eq!(rig.pane_shell("the placed pane receives input")?, right);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_detach_running_split() -> Result<()> {
+    for hosted in [false, true] {
+        let mut rig = Rig::try_new()?;
+        let (_app, window) = if hosted {
+            rig.start_host(None)?;
+            rig.open_host()?
+        } else {
+            rig.open(&[])?
+        };
+
+        let main = rig.shell_pid("initial tab")?;
+        rig.display.keys(&["alt+t"])?;
+        let source = rig.pane_shell("source pane")?;
+
+        rig.palette("Split pane best fit")?;
+        let split = rig.pane_shell("split pane")?;
+        assert_ne!(source.pid, split.pid);
+
+        rig.palette("Move pane to new tab")?;
+        fixture::wait("the split has its own selected tab", WAIT, || {
+            rig.sidebar_tabs::<3>(window, 2)
+        })?;
+        assert_eq!(rig.pane_shell("detached split keeps focus")?, split);
+
+        if hosted {
+            let tabs = rig.host_tabs()?;
+            for block in [source.block, split.block] {
+                assert_eq!(
+                    tabs.iter().filter(|t| t.layout.blocks == [block]).count(),
+                    1
+                );
+            }
+        }
+
+        rig.display.keys(&["alt+2"])?;
+        assert_eq!(rig.pane_shell("source still accepts input")?, source);
+        rig.palette("Close tabs to the right")?;
+        fixture::wait("only the detached tab closes", WAIT, || {
+            rig.sidebar_tabs::<2>(window, 1)
+        })?;
+
+        rig.display.keys(&["alt+1"])?;
+        rig.expect_shell(main, "initial tab was not closed")?;
+    }
+
+    Ok(())
+}
