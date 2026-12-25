@@ -26,6 +26,7 @@
       ];
       systems = linux ++ [ "aarch64-darwin" ];
       sourceId = self.rev or (self.narHash or "");
+      accountsModule = import ./nix/accounts.nix self;
 
       forSystem =
         system:
@@ -53,6 +54,7 @@
       outputs = lib.genAttrs systems forSystem;
     in
     {
+      nixosModules.accounts = accountsModule;
       formatter = lib.mapAttrs (_: system: system.formatter) outputs;
       devShells = lib.mapAttrs (_: system: system.devShells) outputs;
       packages = lib.genAttrs linux (system: outputs.${system}.packages);
