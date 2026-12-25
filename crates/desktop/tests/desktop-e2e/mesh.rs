@@ -201,6 +201,54 @@ pub(crate) fn start_address(command: &mut Command) -> Result<(Process, String)> 
     Ok((process, line.trim().to_owned()))
 }
 
+pub(crate) fn run(delayed: bool) -> Result<()> {
+    let mut route = Route::direct()?;
+    let env = Env::new();
+    let in_host = |program: &str| route.host.command(&env, Path::new(program));
+    let client = |program: &str| fixture::command(&env, program);
+
+    if delayed {
+        let delay = env::var("KADE_TEST_DELAY_MS")
+            .unwrap_or_else(|_| "150".into())
+            .parse::<NonZeroU16>()
+            .context("KADE_TEST_DELAY_MS must be a positive number of milliseconds")?;
+        let duration = format!("{delay}ms");
+        println!("Add {delay} ms of delay in each direction");
+
+        for (mut tc, name) in [(client("tc"), "client0"), (in_host("tc"), "host0")] {
+            fixture::output(tc.args([
+                "qdisc", "add", "dev", name, "root", "netem", "delay", &duration,
+            ]))?;
+        }
+
+        route.mode = Mode::Delayed;
+        desktop::run_mesh(&route)?;
+
+        for (mut tc, name) in [(client("tc"), "client0"), (in_host("tc"), "host0")] {
+            let stats = fixture::text(tc.args(["-s", "qdisc", "show", "dev", name]))?;
+            ensure!(
+                positive_counter(&stats, "Sent"),
+                "No traffic traversed delayed interface {name}"
+            );
+        }
+
+        println!("PASS · delayed Iroh on independent network stacks");
+    } else {
+        desktop::run_mesh(&route)?;
+        println!("PASS · direct Iroh survives publisher restart");
+
+        route.mode = Mode::UploadOutage;
+        desktop::run_mesh(&route)?;
+        println!("PASS · interrupted Iroh upload is discarded and the same shell recovers");
+
+        route.mode = Mode::Relay;
+        with_udp_blocked(|| desktop::run_mesh(&route))?;
+        println!("PASS · Iroh relay fallback with direct UDP blocked");
+    }
+
+    Ok(())
+}
+
 pub(crate) fn with_udp_blocked(action: impl FnOnce() -> Result<()>) -> Result<()> {
     let env = Env::new();
     let nft = || fixture::command(&env, "nft");

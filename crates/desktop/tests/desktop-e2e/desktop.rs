@@ -32,6 +32,7 @@ mod tab_selection;
 mod theme_palette;
 mod upload;
 mod window;
+mod workflow;
 
 use crate::fixture::{self, Env, Process};
 use crate::mesh::Route;
@@ -56,6 +57,7 @@ use std::time::Duration;
 use std::{env, iter, thread};
 
 const SELECTION: [u8; 3] = [0x45, 0x41, 0x3e];
+pub(crate) use workflow::run_mesh;
 
 const ACCENT: [u8; 3] = rgb(DARK.accent);
 const FLOAT_EDGE: [u8; 3] = [0x30, 0x30, 0x30];

@@ -12,6 +12,18 @@ mod wayland;
 use std::env;
 
 #[test]
+#[ignore = "requires a fresh network namespace and the Linux desktop test shell"]
+fn iroh_mesh() -> anyhow::Result<()> {
+    mesh::run(false)
+}
+
+#[test]
+#[ignore = "requires a fresh network namespace, netem, and the Linux desktop test shell"]
+fn iroh_delayed() -> anyhow::Result<()> {
+    mesh::run(true)
+}
+
+#[test]
 #[ignore = "started by the desktop tests inside a live terminal"]
 fn tty_probe_child() -> anyhow::Result<()> {
     let Some(output) = env::var_os("KADE_TEST_TTY_OUTPUT") else {
