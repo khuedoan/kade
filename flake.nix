@@ -35,15 +35,26 @@
             overlays = [ rust-overlay.overlays.default ];
           };
           toolchain = import ./nix/toolchain.nix { inherit pkgs; };
+          build = import ./nix/packages.nix {
+            inherit
+              pkgs
+              crane
+              toolchain
+              sourceId
+              ;
+          };
         in
         {
           formatter = pkgs.nixfmt-tree;
           devShells = import ./nix/shells.nix { inherit pkgs toolchain sourceId; };
+          packages = build.packages // {
+          };
         };
       outputs = lib.genAttrs systems forSystem;
     in
     {
       formatter = lib.mapAttrs (_: system: system.formatter) outputs;
       devShells = lib.mapAttrs (_: system: system.devShells) outputs;
+      packages = lib.genAttrs linux (system: outputs.${system}.packages);
     };
 }
