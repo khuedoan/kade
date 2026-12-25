@@ -277,3 +277,179 @@ fn activate_notice(rig: &Rig, window: u64, pid: Pid, host: &str) -> Result<()> {
     rig.expect_shell(pid, "input in the reporting pane")?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_notifications_follow_the_host_across_windows() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = Services::start(&mut rig)?;
+    rig.write_config("return { workspace = { program_notifications = true } }")?;
+    rig.start_host(None)?;
+    let dir = rig.session_dir();
+    let (app, first) = rig.open(&["--host-dir", dir.to_str().unwrap(), "--local"])?;
+    let main = rig.shell_pid("the reporting shell")?;
+    rig.palette("Open tab in new window")?;
+    let second = super::navigation::other_window(&rig, first, app.0.id())?;
+    rig.display.focus(second)?;
+    rig.expect_shell(main, "second window on the reporting host")?;
+    rig.display.keys(&["alt+t"])?;
+    let other = rig.shell_pid("a tab opened only in the second window")?;
+    ensure!(main != other);
+    rig.wait_for_tabs(2)?;
+    let tabs = rig.host_tabs()?;
+    let [original, job] = tabs.as_slice() else {
+        anyhow::bail!("expected two tabs on the reporting host");
+    };
+    let pane = rig.terminal_name(job.layout.blocks[0])?;
+    rig.palette("Mute tab")?;
+    rig.palette("Mark tab unread")?;
+    let marked = |active| {
+        rig.saved_view(|view| {
+            view.active_tab() == Some(active)
+                && view.host_tab(1) == Some(job.id)
+                && view.tab_flags().nth(1) == Some((true, true))
+        })
+    };
+    fixture::until("the second window saves both marks", || marked(job.id))?;
+    rig.cli(&[
+        "send",
+        "--submit",
+        "main",
+        r"printf '\033]9;Foreground\007\033]7501;state=working\007'",
+    ])?;
+    fixture::until("the foreground report", || {
+        Ok(interaction::activity(&rig)?
+            .iter()
+            .any(|row| row.pane == "main" && row.activity == Activity::Working))
+    })?;
+
+    rig.display.focus(first)?;
+    fixture::until(
+        "the first window keeps both marks on the unopened tab",
+        || marked(original.id),
+    )?;
+    rig.palette("Next host")?;
+    ensure!(rig.shell_pid("the local shell")? != other);
+    let notices = rig.path("notices");
+    ensure!(!notices.exists(), "The second window was in front");
+
+    rig.cli(&[
+        "send",
+        "--submit",
+        &pane,
+        r"printf '\033]9;Muted\007\033]7501;state=blocked\007'",
+    ])?;
+    fixture::until("the muted tab reports a blocked program", || {
+        Ok(interaction::activity(&rig)?
+            .iter()
+            .any(|row| row.pane == pane && row.activity == Activity::Blocked))
+    })?;
+    rig.cli(&["send", "--submit", "main", r"printf '\033]9;Finished\007'"])?;
+    let receipt = fixture::nonempty(&notices, "background alert")?;
+    ensure!(check_notice(&receipt)?["body"] == "Finished", "{receipt}");
+
+    rig.display.keys(&["alt+F4"])?;
+    fixture::until("first window closed", || {
+        Ok(rig.display.windows()?.iter().all(|w| w.id != first))
+    })?;
+    rig.display.focus(second)?;
+    rig.expect_shell(other, "surviving window before activation")?;
+    activate_notice(&rig, second, main, "Build machine")
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_terminal_notifications_open_the_reporting_pane() -> Result<()> {
+    for (request, titled) in [("9", false), ("777;notify;Build", true)] {
+        let mut rig = Rig::try_new()?;
+        let _services = Services::start(&mut rig)?;
+        rig.write_config(
+            "return { workspace = {
+                program_notifications = true,
+                notification_sounds = { notification = false }
+            } }",
+        )?;
+
+        rig.start_host(None)?;
+        let directory = rig.session_dir();
+        let (_app, window) = rig.open(&["--host-dir", directory.to_str().unwrap(), "--local"])?;
+        let pid = rig.shell_pid("the reporting shell")?;
+
+        rig.display.keys(&["alt+Return"])?;
+        ensure!(rig.shell_pid("another pane")? != pid);
+        rig.palette("Next host")?;
+        ensure!(rig.shell_pid("the local shell")? != pid);
+        fixture::until("the reporting pane has no viewer", || {
+            Ok(rig.viewers()?.get(&pid) == Some(&0))
+        })?;
+
+        rig.cli(&[
+            "send",
+            "--submit",
+            "main",
+            &format!(r"printf '\033]{request};a < b & c > d\007'"),
+        ])?;
+
+        let receipt = fixture::nonempty(&rig.path("notices"), "a terminal notification")?;
+        let notice = check_notice(&receipt)?;
+        ensure!(
+            notice["title"]
+                .as_str()
+                .is_some_and(|title| title.ends_with(" · Build") == titled),
+            "{notice}"
+        );
+        ensure!(notice["body"] == "a &lt; b &amp; c &gt; d", "{notice}");
+        ensure!(
+            notice["silent"] == true && notice["sound"].is_null(),
+            "{notice}"
+        );
+
+        activate_notice(&rig, window, pid, "Build machine")?;
+        assert_eq!(rig.viewers()?.get(&pid), Some(&1));
+    }
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_local_program_notification_opens_the_reporting_pane() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = Services::start(&mut rig)?;
+    rig.write_config("return { workspace = { program_notifications = true } }")?;
+    rig.start_host(None)?;
+    let directory = rig.session_dir();
+    let (_app, window) = rig.open(&["--host-dir", directory.to_str().unwrap(), "--local"])?;
+    let host = rig.shell_pid("host shell")?;
+
+    rig.palette("Next host")?;
+    let local = rig.shell_pid("local shell")?;
+    ensure!(local != host);
+
+    let go = rig.path("report");
+    rig.cmd(&format!(
+        r"while ! test -f {}; do sleep 0.02; done; printf '\033]7501;state=blocked:app=Build:msg=UmVhZHk/\007'",
+        fixture::shell_path(&go)
+    ))?;
+
+    rig.display.keys(&["alt+t"])?;
+    ensure!(rig.shell_pid("another local tab")? != local);
+    rig.palette("Previous host")?;
+    rig.expect_shell(host, "the host is in front")?;
+
+    fs::write(go, [])?;
+    let receipt = fixture::nonempty(&rig.path("notices"), "the local program notification")?;
+    let notice: Value = serde_json::from_str(&receipt)?;
+    ensure!(
+        notice["title"]
+            .as_str()
+            .is_some_and(|s| s.contains("This computer")),
+        "{notice}"
+    );
+    ensure!(notice["body"] == "Blocked · Ready?", "{notice}");
+
+    rig.palette("Next host")?;
+    rig.display.keys(&["alt+p"])?;
+    rig.filter_picker(window, "Toggle sidebar")?;
+    activate_notice(&rig, window, local, "This computer")
+}
