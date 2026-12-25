@@ -242,3 +242,306 @@ fn desktop_losing_focus_cancels_a_live_pane_resize() -> Result<()> {
     let edge = sidebar + (rect.width - sidebar) * 4 / 5 - 2;
     check(edge, edge + 60, float.size)
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_zoom_after_the_last_shell_exits_keeps_the_window_usable() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&["--local"])?;
+    rig.display.resize(window, 1120, 720)?;
+    let first = rig.shell_pid("initial shell")?;
+
+    rig.cmd("exit")?;
+    fixture::until("the last local shell is gone", || {
+        Ok(rig.local_panes()?.is_empty())
+    })?;
+
+    rig.display.keys(&["alt+f", "alt+equal", "alt+-"])?;
+    rig.palette("New terminal")?;
+    ensure!(rig.shell_pid("new shell in the empty tab")? != first);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_float_edge_gestures_and_header_zoom() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&["--local"])?;
+    let d = &rig.display;
+    d.resize(window, 1100, 720)?;
+    rig.shell_pid("initial shell")?;
+
+    rig.palette("Split pane right")?;
+    let split = rig.fitted_shell("split")?;
+
+    rig.palette("Float or dock pane")?;
+    let rect = d.geometry(window)?;
+    let sidebar = kade_desktop::WORKSPACE_SIDEBAR_WIDTH as u32;
+    let width = rect.width - sidebar;
+    let left = sidebar + width / 5;
+    let top = rect.height / 7;
+    let right = left + width * 3 / 5;
+    let edge =
+        |x, y| -> Result<bool> { Ok(rig.pixels(window)?.get_pixel(x, y).0 == super::FLOAT_EDGE) };
+    fixture::until("the original floating edge", || edge(left, top + 80))?;
+    let float = rig.resized_shell("floating", Some(split.size))?;
+
+    d.move_pointer_in(rect, right - 2, top + 90)?;
+    d.press()?;
+    d.move_pointer_in(rect, right - 2, top + 127)?;
+    fixture::until("motion along the edge moves the pane", || {
+        edge(left + 95, top + 37)
+    })?;
+
+    d.move_pointer_in(rect, right + 38, top + 127)?;
+    fixture::until("the same gesture remains a move", || {
+        edge(left + 40, top + 90)
+    })?;
+    d.release()?;
+    let moved = rig.shell_geometry("moved")?;
+    ensure!(moved.size == float.size && moved.pid == float.pid);
+
+    d.move_pointer_in(rect, right + 38, top + 127)?;
+    d.press()?;
+    d.move_pointer_in(rect, right + 88, top + 127)?;
+    fixture::until("motion across an edge resizes the pane", || {
+        edge(right + 89, top + 115)
+    })?;
+    let held = fixture::wait("the floating PTY resizes before release", WAIT, || {
+        let size = rig.pty_size(moved.pid)?;
+        Ok((size.columns > moved.size.columns && size.rows == moved.size.rows).then_some(size))
+    })?;
+
+    d.keys(&["Escape"])?;
+    d.release()?;
+    fixture::until("cancel restores the floating PTY without input", || {
+        Ok(rig.pty_size(moved.pid)? == moved.size && edge(right + 39, top + 115)?)
+    })?;
+
+    d.move_pointer_in(rect, right + 38, top + 127)?;
+    d.press()?;
+    d.move_pointer_in(rect, right + 88, top + 127)?;
+    d.release()?;
+    fixture::until("release keeps the floating preview size", || {
+        Ok(rig.pty_size(moved.pid)? == held)
+    })?;
+    let resized = rig.resized_shell("resized", Some(moved.size))?;
+    ensure!(resized.size == held);
+
+    d.move_pointer_in(rect, left + 250, top + 53)?;
+    d.click()?;
+    d.click()?;
+    let large = rig.resized_shell("zoomed", Some(resized.size))?;
+    ensure!(large.pid == resized.pid && large.size.rows > resized.size.rows);
+    rig.screenshot(Some(window), "float-zoom.png")?;
+
+    d.move_pointer_in(rect, sidebar + 200, 24)?;
+    d.click()?;
+    d.click()?;
+    fixture::until("the floating pane returns to its previous bounds", || {
+        edge(right + 89, top + 115)
+    })?;
+    let restored = rig.resized_shell("restored", Some(large.size))?;
+    ensure!(restored.pid == resized.pid && restored.size == resized.size);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_editor_colors_the_whole_floating_pane() -> Result<()> {
+    let rig = Rig::try_new()?;
+    rig.write_config("return { terminal = { line_height = 14 } }")?;
+    let (_app, window) = rig.open(&["--local"])?;
+    rig.display.resize(window, 1100, 720)?;
+    rig.shell_pid("first shell")?;
+
+    rig.palette("Split pane right")?;
+    let split = rig.fitted_shell("second")?;
+
+    rig.palette("Float or dock pane")?;
+    let rect = rig.display.geometry(window)?;
+    let sidebar = kade_desktop::WORKSPACE_SIDEBAR_WIDTH as u32;
+    let width = rect.width - sidebar;
+    let left = sidebar + width / 5;
+    let top = rect.height / 7;
+    let right = left + width * 3 / 5;
+    let bottom = top + rect.height * 2 / 3;
+    let center = u32::midpoint(left, right);
+
+    fixture::until("a neutral frame surrounds the floating shell", || {
+        Ok(rig.pixels(window)?.get_pixel(center, top).0 == super::FLOAT_EDGE)
+    })?;
+    let floating = rig.resized_shell("floating", Some(split.size))?;
+    ensure!(
+        floating.size.rows == 31,
+        "A 480-pixel floating pane should fit 31 lines of 14 pixels, got {}",
+        floating.size.rows
+    );
+
+    rig.cmd(r"printf '\033[?1049h\033[48;2;20;21;27m\033[2J\033[H'; read -r line; printf '\033[0m\033[?1049l'")?;
+    let editor = [20, 21, 27];
+    fixture::until("the editor fills the floating pane", || {
+        Ok(rig.pixels(window)?.get_pixel(center, top + 75).0 == editor)
+    })?;
+    rig.screenshot(Some(window), "floating-editor.png")?;
+
+    let pixels = rig.pixels(window)?;
+    ensure!(
+        pixels.get_pixel(center, top + 4).0 == editor
+            && (top + 65..bottom - 2).all(|y| pixels.get_pixel(center, y).0 == editor)
+            && (left + 2..right - 2).all(|x| pixels.get_pixel(x, top + 75).0 == editor),
+        "The editor background must extend through partial cells and padding to the frame"
+    );
+
+    rig.display.move_pointer_in(rect, right - 2, top + 90)?;
+    rig.display.press()?;
+    rig.display.move_pointer_in(rect, right + 48, top + 90)?;
+    let wider = fixture::wait("the editor fills the wider floating frame", WAIT, || {
+        let size = rig.pty_size(floating.pid)?;
+        let image = rig.pixels(window)?;
+        Ok((size.columns > floating.size.columns
+            && image.get_pixel(right + 49, top + 75).0 == super::FLOAT_EDGE
+            && image.get_pixel(center, top + 4).0 == editor
+            && (left + 2..right + 48).all(|x| image.get_pixel(x, top + 75).0 == editor))
+        .then_some(size))
+    })?;
+    rig.screenshot(Some(window), "floating-editor-drag.png")?;
+    rig.display.release()?;
+
+    rig.display.keys(&["Return"])?;
+    fixture::until("the floating header returns to the shell color", || {
+        Ok(rig.pixels(window)?.get_pixel(center, top + 4).0 == [0x17, 0x17, 0x17])
+    })?;
+
+    rig.write_config("return { terminal = { line_height = 14, padding_y = 20 } }")?;
+    let padded = rig.resized_shell("padded", Some(wider))?;
+    ensure!(
+        padded.size.rows == 29,
+        "Custom padding must apply above and below the terminal"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_reopened_split_receives_resize_without_focus() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (mut app, window) = rig.open_host()?;
+    rig.shell_pid("initial hosted shell")?;
+    rig.display.resize(window, 1140, 700)?;
+
+    rig.display.keys(&["alt+t"])?;
+    let left = rig.pane_shell("new hosted tab")?;
+    rig.palette("Split pane right")?;
+    let right = rig.shell_geometry("right")?;
+    app.stop()?;
+
+    let script = rig.path("watch-size.py");
+    let rows = rig.path("rows");
+    fs::write(
+        &script,
+        r"import os, signal, sys
+def resized(*_):
+    with open(sys.argv[1], 'w') as out:
+        print(os.get_terminal_size().lines, file=out)
+signal.signal(signal.SIGWINCH, resized)
+resized()
+while True:
+    signal.pause()
+",
+    )?;
+
+    let run = format!(
+        "python3 {} {}",
+        fixture::shell_path(&script),
+        fixture::shell_path(&rows)
+    );
+    rig.cli(&["send", "--submit", &left.terminal, &run])?;
+    fixture::nonempty(&rows, "unfocused program starts")?;
+
+    let (_app, window) = rig.open_host()?;
+    let restored = rig.shell_geometry("restored")?;
+    ensure!(restored.pid == right.pid);
+    fixture::until("the restored split has matching rows", || {
+        Ok(fs::read_to_string(&rows)?.trim() == restored.size.rows.to_string())
+    })?;
+
+    rig.display.resize(window, 1140, 860)?;
+    let resized = fixture::wait("the focused terminal changes height", WAIT, || {
+        let after = rig.shell_geometry("resized")?;
+        ensure!(after.pid == right.pid);
+        Ok((after.size.rows != restored.size.rows).then_some(after.size.rows))
+    })?;
+
+    fixture::until("SIGWINCH also reaches the unfocused split", || {
+        Ok(fs::read_to_string(&rows)?.trim() == resized.to_string())
+    })?;
+
+    let control: PaneControlStatus =
+        serde_json::from_str(&rig.cli(&["block", "control", &left.terminal, "status"])?)?;
+    ensure!(control.controller.is_none(), "Resizing took input control");
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_resizing_a_clipped_float_keeps_its_visible_origin() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    rig.display.resize(window, 1100, 700)?;
+    rig.shell_pid("first shell")?;
+
+    rig.display.keys(&["alt+t"])?;
+    rig.shell_pid("tab")?;
+    rig.palette("Split pane right")?;
+    let pid = rig.shell_pid("second shell")?;
+    rig.palette("Float or dock pane")?;
+
+    let saved = || -> Result<_> {
+        Ok(rig
+            .host_tabs()?
+            .iter()
+            .find_map(|entry| entry.layout.floating.first().map(|group| group.bounds)))
+    };
+    fixture::until("the host saves the initial floating pane", || {
+        Ok(saved()?.is_some())
+    })?;
+    let initial = saved()?.context("Missing floating pane")?;
+
+    rig.display.resize(window, 880, 480)?;
+    let rect = rig.display.geometry(window)?;
+    let sidebar = kade_desktop::WORKSPACE_SIDEBAR_WIDTH as u32;
+    let left = rect.width - u32::from(initial.width);
+    let y = u32::from(initial.y) + 90;
+    ensure!(left < sidebar + u32::from(initial.x));
+    ensure!(rect.height < u32::from(initial.y) + u32::from(initial.height));
+    let anchored =
+        || -> Result<_> { Ok(rig.pixels(window)?.get_pixel(left, y).0 == super::FLOAT_EDGE) };
+    fixture::until("the smaller window clips the floating position", anchored)?;
+
+    rig.display.move_pointer_in(rect, rect.width - 7, y)?;
+    rig.display.press()?;
+    rig.display.move_pointer_in(rect, rect.width - 97, y)?;
+    rig.display.release()?;
+    fixture::until("the host receives the narrower width", || {
+        Ok(saved()?.is_some_and(|b| b.width == initial.width - 90))
+    })?;
+
+    let resized = saved()?.context("Missing resized pane")?;
+    ensure!(
+        sidebar + u32::from(resized.x) == left,
+        "Saved {resized:?}, expected left edge {left}"
+    );
+    rig.expect_shell(pid, "same running shell")?;
+    ensure!(anchored()?, "The host reply moved the left edge");
+    ensure!(
+        (resized.y, resized.height) == (initial.y, initial.height),
+        "A horizontal resize changed the saved vertical bounds from {initial:?} to {resized:?}"
+    );
+
+    Ok(())
+}
