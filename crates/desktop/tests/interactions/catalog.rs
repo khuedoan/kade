@@ -184,3 +184,34 @@ const fn quiet(setup: &'static str, reason: Reason, reply: Option<Change>) -> Co
         fixed: &[Region::Window],
     }
 }
+
+pub(crate) fn cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for &builtin in Builtin::ALL {
+        let name = builtin.label();
+        for route in builtins::routes(builtin) {
+            let id = format!("command.{}", builtin.invocation().replace(['_', ' '], "-"));
+            cases.push(Case {
+                action: Action::Command(builtin),
+                id,
+                name,
+                route,
+                contract: builtins::contract(builtin, route),
+            });
+        }
+    }
+
+    for &gesture in Gesture::ALL {
+        for route in gesture.routes() {
+            cases.push(Case {
+                action: Action::Direct(gesture),
+                id: gesture.id().to_owned(),
+                name: gesture.name(),
+                route,
+                contract: gesture.contract(),
+            });
+        }
+    }
+
+    cases
+}
