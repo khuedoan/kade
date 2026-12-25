@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 
 mod fixture;
+mod mesh;
 #[path = "../../src/ui_trace.rs"]
 mod ui_trace;
 mod wayland;
