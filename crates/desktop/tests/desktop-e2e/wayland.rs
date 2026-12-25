@@ -1,3 +1,5 @@
+mod input_method;
+
 use super::fixture::{self, Env, Process, WAIT};
 use anyhow::{Context as _, Result, ensure};
 use serde::Deserialize;
@@ -370,4 +372,262 @@ impl Desktop {
             Ok((rect.width == width && rect.height == height).then_some(()))
         })
     }
+
+    pub(crate) fn keys(&self, chords: &[&str]) -> Result<()> {
+        self.keys_with_delay(chords, 35)
+    }
+
+    pub(crate) fn hold_key(&self, byte: u8, during: impl FnOnce() -> Result<()>) -> Result<()> {
+        let (code, modifiers) = character(byte)?;
+        ensure!(modifiers == 0, "Use an unmodified key");
+
+        self.input.keyboard.key(self.input.now(), code, 1);
+        self.input.sync()?;
+
+        let result = during();
+
+        self.input.keyboard.key(self.input.now(), code, 0);
+        self.input.sync()?;
+
+        result
+    }
+
+    pub(crate) fn keys_with_delay(&self, chords: &[&str], delay: u64) -> Result<()> {
+        for chord in chords {
+            self.send_key(chord)?;
+            thread::sleep(Duration::from_millis(delay));
+        }
+
+        self.input.sync()
+    }
+
+    pub(crate) fn send_key(&self, chord: &str) -> Result<()> {
+        let mut parts = chord.rsplit('+');
+        let key = parts.next().context("Missing key")?;
+
+        let mut modifiers = 0;
+        for part in parts {
+            modifiers |= match part {
+                "shift" => 1,
+                "ctrl" => CONTROL,
+                "alt" => 8,
+                _ => anyhow::bail!("Unknown modifier {part:?}"),
+            };
+        }
+
+        let code = match key {
+            "Escape" => 1,
+            "Tab" => 15,
+            "Return" => 28,
+            "BackSpace" => 14,
+            "space" => 57,
+            "F4" => 62,
+            "Home" => 102,
+            "Up" => 103,
+            "Left" => 105,
+            "Right" => 106,
+            "End" => 107,
+            "Down" => 108,
+            "PageDown" => 109,
+            "Delete" => 111,
+            "dead_acute" => 183,
+            "bracketleft" => 26,
+            "bracketright" => 27,
+            "equal" => 13,
+            _ => {
+                ensure!(key.len() == 1, "Unknown key {key:?}");
+                let (code, shift) = character(key.as_bytes()[0])?;
+                modifiers |= shift;
+                code
+            }
+        };
+
+        self.input.key(code, modifiers);
+        self.input.connection.flush()?;
+
+        Ok(())
+    }
+
+    pub(crate) fn type_text(&self, text: &str, delay: u64) -> Result<()> {
+        for byte in text.bytes() {
+            let (code, shift) = character(byte)?;
+            self.input.key(code, shift);
+            self.input.connection.flush()?;
+            thread::sleep(Duration::from_millis(delay));
+        }
+
+        self.input.sync()
+    }
+
+    pub(crate) fn move_pointer(&self, id: u64, x: u32, y: u32) -> Result<()> {
+        self.move_pointer_in(self.geometry(id)?, x, y)
+    }
+
+    pub(crate) fn move_pointer_in(&self, rect: Rect, x: u32, y: u32) -> Result<()> {
+        self.input
+            .pointer
+            .motion_absolute(self.input.now(), rect.x + x, rect.y + y, WIDTH, HEIGHT);
+        self.input.frame()
+    }
+
+    fn button(&self, code: u32, state: wl_pointer::ButtonState) -> Result<()> {
+        self.input.pointer.button(self.input.now(), code, state);
+        self.input.frame()
+    }
+
+    pub(crate) fn press(&self) -> Result<()> {
+        self.button(BTN_LEFT, wl_pointer::ButtonState::Pressed)
+    }
+
+    pub(crate) fn release(&self) -> Result<()> {
+        self.button(BTN_LEFT, wl_pointer::ButtonState::Released)
+    }
+
+    pub(crate) fn click(&self) -> Result<()> {
+        self.press()?;
+        self.release()
+    }
+
+    pub(crate) fn right_click(&self) -> Result<()> {
+        self.button(BTN_RIGHT, wl_pointer::ButtonState::Pressed)?;
+        self.button(BTN_RIGHT, wl_pointer::ButtonState::Released)
+    }
+
+    pub(crate) fn middle_click(&self) -> Result<()> {
+        self.button(BTN_MIDDLE, wl_pointer::ButtonState::Pressed)?;
+        self.button(BTN_MIDDLE, wl_pointer::ButtonState::Released)
+    }
+
+    pub(crate) fn platform_drag(
+        &self,
+        control: bool,
+        motion: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let mods = if control { SUPER | CONTROL } else { SUPER };
+        self.with_modifiers(mods, || {
+            self.press()?;
+            let result = motion();
+            self.release()?;
+            result
+        })
+    }
+
+    pub(crate) fn control_click<T>(&self, observe: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.with_modifiers(CONTROL, || {
+            self.click()?;
+            observe()
+        })
+    }
+
+    pub(crate) fn control_press(&self) -> Result<()> {
+        self.with_modifiers(CONTROL, || self.press())
+    }
+
+    fn with_modifiers<T>(&self, mods: u32, action: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.input.keyboard.modifiers(mods, 0, 0, 0);
+        self.input.sync()?;
+
+        let result = action();
+
+        self.input.keyboard.modifiers(0, 0, 0, 0);
+        self.input.sync()?;
+
+        result
+    }
+
+    pub(crate) fn scroll_horizontal(&self, pixels: f64) -> Result<()> {
+        self.scroll(wl_pointer::Axis::HorizontalScroll, pixels)
+    }
+
+    pub(crate) fn scroll_vertical(&self, pixels: f64) -> Result<()> {
+        self.scroll(wl_pointer::Axis::VerticalScroll, pixels)
+    }
+
+    fn scroll(&self, axis: wl_pointer::Axis, pixels: f64) -> Result<()> {
+        self.input
+            .pointer
+            .axis_source(wl_pointer::AxisSource::Finger);
+        self.input.pointer.axis(self.input.now(), axis, pixels);
+        self.input.frame()?;
+
+        self.input.pointer.axis_stop(self.input.now(), axis);
+        self.input.frame()
+    }
+
+    pub(crate) fn pixels(&self, rect: Rect) -> Result<image::RgbImage> {
+        let bytes = self.capture(Some(rect), Path::new("-"))?;
+        Ok(image::load_from_memory(&bytes)?.into_rgb8())
+    }
+
+    pub(crate) fn capture(&self, rect: Option<Rect>, path: &Path) -> Result<Vec<u8>> {
+        let mut grab = self.cmd("grim");
+        if let Some(rect) = rect {
+            grab.arg("-g").arg(format!(
+                "{},{} {}x{}",
+                rect.x, rect.y, rect.width, rect.height
+            ));
+        }
+
+        fixture::output(grab.arg(path))
+    }
+
+    pub(crate) fn read_clipboard(&self) -> Result<String> {
+        fixture::text(self.cmd("wl-paste").arg("--no-newline"))
+    }
+
+    // The old Wayland owner can release the clipboard before the new offer arrives.
+    pub(crate) fn expect_clipboard(&self, expected: &str) -> Result<()> {
+        let mut last = None;
+        fixture::wait("the clipboard offer", WAIT, || {
+            let value = self.read_clipboard();
+            let matches = value.as_ref().is_ok_and(|text| text == expected);
+            last = Some(value);
+            Ok(matches.then_some(()))
+        })
+        .with_context(|| format!("Expected clipboard text {expected:?}, last read {last:?}"))
+    }
+
+    pub(crate) fn write_clipboard(&self, content: &str) -> Result<()> {
+        self.write_clipboard_bytes("text/plain;charset=utf-8", content.as_bytes())
+    }
+
+    pub(crate) fn write_clipboard_bytes(&self, mime: &str, content: &[u8]) -> Result<()> {
+        let mut copy = Process::spawn(
+            self.cmd("wl-copy")
+                .args(["--type", mime])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )?;
+
+        copy.0
+            .stdin
+            .take()
+            .context("Missing clipboard input")?
+            .write_all(content)?;
+        ensure!(copy.0.wait()?.success(), "Clipboard copy failed");
+
+        Ok(())
+    }
+}
+
+fn character(byte: u8) -> Result<(u32, u32)> {
+    if byte == b' ' {
+        return Ok((57, 0));
+    }
+
+    for (start, normal, shifted) in [
+        (2, &b"1234567890-="[..], &b"!@#$%^&*()_+"[..]),
+        (16, &b"qwertyuiop[]"[..], &b"QWERTYUIOP{}"[..]),
+        (30, &b"asdfghjkl;'`"[..], &b"ASDFGHJKL:\"~"[..]),
+        (43, &b"\\zxcvbnm,./"[..], &b"|ZXCVBNM<>?"[..]),
+    ] {
+        for (keys, modifiers) in [(normal, 0), (shifted, 1)] {
+            if let Some(offset) = keys.iter().position(|key| *key == byte) {
+                return Ok((start + u32::try_from(offset)?, modifiers));
+            }
+        }
+    }
+
+    anyhow::bail!("Cannot type byte {byte:#x} on the test keyboard")
 }
