@@ -1,0 +1,20 @@
+name = "verification"
+defaultTargets = ["Tests", "Model", "Protocol"]
+leanOptions = { warningAsError = true }
+
+[[lean_lib]]
+name = "Model"
+globs = ["Model.+"]
+
+[[lean_lib]]
+name = "Protocol"
+globs = ["Protocol.+"]
+
+[[lean_lib]]
+name = "Tests"
+globs = ["Tests.+"]
+
+[[require]]
+name = "veil"
+git = "https://github.com/verse-lab/veil.git"
+rev = "v4.35.0"
