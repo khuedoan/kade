@@ -20,6 +20,12 @@ frame-trace = [
 visual-tests = ["scene", "gpui/test-support", "gpui_platform/test-support"]
 
 [[test]]
+name = "visual"
+path = "tests/visual/main.rs"
+required-features = ["visual-tests"]
+harness = false
+
+[[test]]
 name = "physical_shortcuts"
 required-features = ["visual-tests"]
 harness = false
