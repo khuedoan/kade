@@ -1,5 +1,7 @@
 //! Small, synthetic traces exercise the verifier. They never count as display results.
 
+mod gestures;
+
 use super::super::catalog::{self, Action, Case, Gesture, Region, Route};
 use super::super::report;
 use super::{
