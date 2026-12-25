@@ -318,3 +318,185 @@ fn desktop_key_release_reaches_the_shell_with_a_picker_open() -> Result<()> {
     assert_eq!(bytes, b"a\x1b[97;1:3u");
     rig.expect_shell(shell, "typing returns to the same shell after Escape")
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_modifiers_match_send_key_in_live_keyboard_modes() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let pid = rig.shell_pid("the original shell")?;
+
+    let chords = [
+        "ctrl+d",
+        "alt+d",
+        "ctrl+alt+d",
+        "space",
+        "shift+space",
+        "ctrl+space",
+    ];
+
+    for (mode, expected) in [
+        ("text", "\x04\x1bd\x1b\x04  \0"),
+        (
+            "events",
+            concat!(
+                "\x1b[100;5u\x1b[100;5:3u",
+                "\x1b[100;3u\x1b[100;3:3u",
+                "\x1b[100;7u\x1b[100;7:3u",
+                " \x1b[32;1:3u",
+                "\x1b[32;2u\x1b[32;2:3u",
+                "\x1b[32;5u\x1b[32;5:3u",
+            ),
+        ),
+        (
+            "associated",
+            concat!(
+                "\x1b[100;5u\x1b[100;5:3u",
+                "\x1b[100;3u\x1b[100;3:3u",
+                "\x1b[100;7u\x1b[100;7:3u",
+                "\x1b[32;;32u\x1b[32;1:3u",
+                "\x1b[32;2;32u\x1b[32;2:3u",
+                "\x1b[32;5u\x1b[32;5:3u",
+            ),
+        ),
+    ] {
+        let desktop = rig.capture_input(window, mode, || rig.display.keys(&chords))?;
+        assert_eq!(desktop, expected.as_bytes(), "desktop {mode}");
+
+        let cli = rig.capture_input(window, mode, || {
+            for chord in chords {
+                for action in ["press", "release"] {
+                    rig.cli(&["send-key", "main", chord, "--action", action])?;
+                }
+            }
+
+            Ok(())
+        })?;
+        assert_eq!(cli, desktop, "send-key {mode}");
+    }
+
+    assert_eq!(rig.shell_pid("normal input after raw modes")?, pid);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_input_method_commits_only_accepted_text() -> Result<()> {
+    let rig = Rig::with_host()?;
+    rig.write_config(PREEDIT_THEME)?;
+    let mut method = rig.display.input_method()?;
+    let (_app, window) = rig.open_host()?;
+    let unselected = || rig.unselected_preedit(window);
+
+    for (mode, expected) in [
+        ("text", "猫😀é"),
+        ("associated", "\x1b[0;1;29483:128512u\x1b[0;1;233u"),
+    ] {
+        let received = rig.capture_input(window, mode, || {
+            ensure!(unselected()? == 0);
+            method.update(None, "😀MMMMMM", 0..0)?;
+            let full = fixture::wait("the complete preedit", fixture::WAIT, || {
+                let width = unselected()?;
+                Ok((width > 0).then_some(width))
+            })?;
+
+            // Wayland sends byte offsets. The emoji occupies four bytes but two UTF-16 units.
+            method.update(None, "😀MMMMMM", 4..10)?;
+            fixture::until("only the emoji remains unselected", || {
+                Ok((1..=full / 2).contains(&unselected()?))
+            })?;
+
+            method.update(None, "", 0..0)?;
+            fixture::until(
+                "a cancelled preedit to disappear",
+                || Ok(unselected()? == 0),
+            )?;
+
+            method.update(None, "neko", 0..0)?;
+            fixture::until("the next preedit", || Ok(unselected()? > 0))?;
+
+            method.update(Some("猫😀"), "accent", 1..3)?;
+            method.update(Some("é"), "", 0..0)?;
+            fixture::until("the final commit to clear the preedit", || {
+                Ok(unselected()? == 0)
+            })
+        })?;
+        assert_eq!(received, expected.as_bytes(), "{mode}");
+    }
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_input_method_hides_preedit_while_echo_is_disabled() -> Result<()> {
+    let rig = Rig::with_host()?;
+    rig.write_config(PREEDIT_THEME)?;
+    let mut method = rig.display.input_method()?;
+    let (_app, window) = rig.open_host()?;
+
+    let script = rig.path("prompt");
+    let hide = rig.path("hide");
+    let received = rig.path("received");
+
+    fs::write(
+        &script,
+        r#"set -eu
+stty icanon echo
+printf '\033[2J\033[2;2H\033[48;2;17;198;93m        \033[0m'
+while [ ! -f "$1" ]; do sleep 0.02; done
+stty -echo
+while [ ! -f "$1.show" ]; do sleep 0.02; done
+stty echo
+printf '\0337\033[5;2H\033[48;2;83;107;207m        \033[0m\0338'
+while [ ! -f "$1.read" ]; do sleep 0.02; done
+stty -echo
+printf '\0337\033[5;2H\033[48;2;67;134;86m        \033[0m\0338'
+IFS= read -r value
+stty echo
+printf '\0337\033[5;2H\033[48;2;90;145;42m        \033[0m\0338'
+printf '%s' "$value" > "$2"
+"#,
+    )?;
+
+    rig.cmd(&format!(
+        "sh {} {} {}",
+        fixture::shell_path(&script),
+        fixture::shell_path(&hide),
+        fixture::shell_path(&received),
+    ))?;
+    fixture::until("a visible input prompt", || {
+        rig.has_color(window, [17, 198, 93], 500)
+    })?;
+
+    let width = || rig.unselected_preedit(window);
+    method.update(None, "sample", 0..0)?;
+    fixture::until("composition with echo", || Ok(width()? > 0))?;
+
+    fs::write(&hide, [])?;
+    fixture::until("the hidden composition", || Ok(width()? == 0))?;
+    method.update(None, "changed", 0..0)?;
+
+    fs::write(hide.with_extension("show"), [])?;
+    fixture::until("echo on during the same edit", || {
+        rig.has_color(window, [83, 107, 207], 500)
+    })?;
+    ensure!(width()? == 0, "The private edit became visible again");
+
+    fs::write(hide.with_extension("read"), [])?;
+    fixture::until("the private line reader", || {
+        rig.has_color(window, [67, 134, 86], 500)
+    })?;
+
+    method.update(Some("sample"), "", 0..0)?;
+    rig.display.keys(&["Return"])?;
+    assert_eq!(fixture::nonempty(&received, "the accepted text")?, "sample");
+
+    fixture::until("echo on for the next edit", || {
+        rig.has_color(window, [90, 145, 42], 500)
+    })?;
+
+    method.update(None, "visible", 0..0)?;
+    fixture::until("composition after the prompt", || Ok(width()? > 0))?;
+    method.update(None, "", 0..0)
+}
