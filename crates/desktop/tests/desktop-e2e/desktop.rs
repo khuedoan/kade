@@ -27,6 +27,7 @@ mod shared_hosts;
 mod shortcuts;
 mod tab_selection;
 mod theme_palette;
+mod upload;
 mod window;
 
 use crate::fixture::{self, Env, Process};
