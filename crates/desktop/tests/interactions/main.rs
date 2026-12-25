@@ -2,3 +2,4 @@
 
 mod catalog;
 mod inventory;
+mod trace;
