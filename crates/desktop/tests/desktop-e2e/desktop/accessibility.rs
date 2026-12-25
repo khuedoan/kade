@@ -786,3 +786,185 @@ fn desktop_activity_sidebar_switches_hosts() -> Result<()> {
     rig.cmd("missing-tab")?;
     rig.accessible(&["No matching hosts or tabs"])
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_program_header_keeps_the_pane_menu_visible() -> Result<()> {
+    use image::GenericImageView as _;
+
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+
+    let theme = |mode| {
+        rig.write_config(&format!(
+            r##"return {{
+                workspace = {{ pane_headers = true }},
+                terminal = {{ padding_x = 4, padding_y = 4 }},
+                theme = {{ mode = "{mode}", dark = {{ muted = "#e0e0e0" }},
+                    light = {{ muted = "#202020" }} }}
+            }}"##
+        ))
+    };
+
+    theme("dark")?;
+    let (_app, window) = rig.open_host()?;
+    let d = &rig.display;
+    d.move_pointer(window, 300, 300)?;
+    let original = rig.fitted_shell("plain")?;
+
+    let report = |fields: &str| {
+        rig.cli(&[
+            "send",
+            "--submit",
+            "main",
+            &format!(r"printf '\033]7501;state=done{fields}\007'"),
+        ])
+    };
+
+    let [x, y] = center(&rig, "Pane actions", "Pane actions")?;
+    let check = |shade: u8| -> Result<()> {
+        report(&format!(
+            ":padding=32:header={shade:02x}{shade:02x}{shade:02x}"
+        ))?;
+        let image = fixture::wait("the program colors the pane header", WAIT, || {
+            let image = rig.pixels(window)?;
+            Ok((image.get_pixel(x - 9, y - 9).0 == [shade; 3]).then_some(image))
+        })?;
+
+        let ink = image
+            .view(x - 9, y - 9, 18, 18)
+            .pixels()
+            .filter(|(_, _, p)| p.0[0].abs_diff(shade) > 100)
+            .count();
+        ensure!(
+            ink >= 6,
+            "Menu on {shade:02x} at {x},{y} has only {ink} contrasting pixels"
+        );
+
+        Ok(())
+    };
+
+    check(0xe0)?;
+    let padded = rig.resized_shell("padded", Some(original.size))?;
+    ensure!(
+        padded.pid == original.pid
+            && padded.size.columns < original.size.columns
+            && padded.size.rows < original.size.rows
+    );
+
+    theme("light")?;
+    check(0x20)?;
+
+    report("")?;
+    let restored = rig.resized_shell("no-padding", Some(padded.size))?;
+    assert_eq!(restored, original);
+    fixture::until("clearing the program color restores the header", || {
+        let pixel = rig.pixels(window)?.get_pixel(x - 9, y - 9).0;
+        Ok(pixel != [0xe0; 3] && pixel != [0x20; 3])
+    })?;
+
+    d.move_pointer(window, x, y)?;
+    d.click()?;
+    rig.accessible(&["Split right", "press"])?;
+    fixture::until("the split attaches both shells", || {
+        Ok(rig.viewers()?.values().filter(|count| **count > 0).count() == 2)
+    })?;
+
+    d.move_pointer(window, 300, 300)?;
+    let half = rig.shell_geometry("right")?;
+    ensure!(half.pid != original.pid && half.size.columns < original.size.columns);
+
+    rig.accessible(&["Zoom pane", "description", "Alt+F"])?;
+    rig.accessible(&["Zoom pane", "press"])?;
+    let zoom = rig.resized_shell("zoomed", Some(half.size))?;
+    ensure!(zoom.pid == half.pid && zoom.size.columns > half.size.columns);
+    rig.accessible(&["Restore splits", "description", "Alt+F"])?;
+    rig.accessible(&["Restore splits", "press"])?;
+    assert_eq!(rig.resized_shell("unzoom", Some(zoom.size))?, half);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_pane_selectors_follow_the_hosted_shell_after_a_swap() -> Result<()> {
+    const BUILD: &str = "Focus pane · Build";
+    const LOGS: &str = "Focus pane · Logs";
+
+    let mut rig = Rig::with_host()?;
+    let _services = rig.enable_accessibility()?;
+    rig.write_config(
+        r#"return { workspace = {
+            compact = true, sidebar_position = "right", reveal_toolbar_on_hover = false,
+        } }"#,
+    )?;
+
+    let (_app, window) = rig.open_host()?;
+    let d = &rig.display;
+    d.resize(window, 1100, 700)?;
+    rig.shell_pid("the initial shell")?;
+
+    d.keys(&["alt+t"])?;
+    let build = rig.pane_shell("the first pane in a shared tab")?;
+    rig.palette("Rename pane")?;
+    rig.cmd("Build")?;
+
+    rig.palette("Split pane right")?;
+    let logs = rig.pane_shell("the second pane in the shared tab")?;
+    assert_ne!(build.pid, logs.pid);
+    rig.palette("Rename pane")?;
+    rig.cmd("Logs")?;
+
+    let ordered = |first, second| {
+        fixture::until("the host records the pane order", || {
+            Ok(rig.host_tabs()?.iter().any(|entry| {
+                let mut order = Vec::new();
+                entry
+                    .layout
+                    .tree
+                    .visit_panes(|i| order.push(entry.layout.blocks[usize::from(i)]));
+                order == [first, second]
+            }))
+        })
+    };
+    ordered(build.block, logs.block)?;
+
+    d.keys(&["alt+z", "alt+s"])?;
+    rig.accessible(&[LOGS, "selected"])?;
+    let [x, y] = center(&rig, BUILD, BUILD)?;
+    let [tx, ty] = center(&rig, LOGS, LOGS)?;
+    ensure!(
+        x > 550 && tx > 550 && y < ty,
+        "pane list must be on the right in host order"
+    );
+
+    d.move_pointer(window, x, y)?;
+    d.press()?;
+    d.move_pointer(window, x, y + 10)?;
+    d.move_pointer(window, tx, ty)?;
+    d.release()?;
+
+    ordered(logs.block, build.block)?;
+    rig.accessible(&[BUILD, "selected"])?;
+    ensure!(center(&rig, LOGS, LOGS)?[1] < center(&rig, BUILD, BUILD)?[1]);
+
+    rig.accessible(&[LOGS, "press"])?;
+
+    // AT-SPI queues the click. Wait for the sidebar to close before Wayland sends keys.
+    rig.accessible(&["Show sidebar", "without", BUILD, LOGS])?;
+    rig.expect_shell(logs.pid, "Focus Mode selects the original log shell")?;
+
+    d.keys(&["alt+z"])?;
+    d.resize(window, 550, 700)?;
+    rig.accessible(&[LOGS, "selected"])?;
+    ensure!(center(&rig, LOGS, LOGS)?[0] < center(&rig, BUILD, BUILD)?[0]);
+
+    rig.accessible(&[BUILD, "press"])?;
+    rig.accessible(&[BUILD, "selected"])?;
+    rig.expect_shell(
+        build.pid,
+        "the compact control selects the original build shell",
+    )?;
+
+    ordered(logs.block, build.block)
+}
