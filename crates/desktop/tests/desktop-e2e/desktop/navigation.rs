@@ -300,3 +300,276 @@ pub(super) fn other_window(rig: &Rig, parent: u64, pid: u32) -> Result<u64> {
 
     Ok(window.id)
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_two_windows_share_tab_marks_and_route_focus_to_the_front() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (app, first) = rig.open_host()?;
+    let main = rig.shell_pid("the first window opens the main tab")?;
+    rig.palette("Open tab in new window")?;
+    let second = other_window(&rig, first, app.0.id())?;
+    rig.display.focus(second)?;
+    rig.expect_shell(main, "the second window shares the main tab")?;
+    rig.palette("Mute tab")?;
+    rig.palette("Mark tab unread")?;
+    fixture::until("the second window saves both marks", || {
+        rig.saved_view(|view| view.tab_flags().eq([(true, true)]))
+    })?;
+    rig.display.focus(first)?;
+    rig.palette("Unmute tab")?;
+    fixture::until("the first window clears only the shared mute", || {
+        rig.saved_view(|view| view.tab_flags().eq([(false, true)]))
+    })?;
+
+    rig.display.focus(second)?;
+    rig.display.keys(&["alt+t"])?;
+    rig.wait_for_tabs(2)?;
+    let other = rig.shell_pid("the second window creates another tab")?;
+    assert_ne!(main, other);
+    let tabs = rig.host_tabs()?;
+    let focus = |tab: &WindowView, expected| -> Result<()> {
+        rig.cli(&["window", "focus", &tab.id.to_string()])?;
+        fixture::until("the front window follows the host", || {
+            rig.saved_view(|view| view.active_tab() == Some(tab.id))
+        })?;
+        rig.expect_shell(expected, "shell after host focus")
+    };
+    focus(&tabs[0], main)?;
+    rig.display.focus(first)?;
+    focus(&tabs[1], other)?;
+    rig.display.focus(second)?;
+    rig.expect_shell(main, "a background window keeps its tab")?;
+    rig.display.keys(&["alt+F4"])?;
+    fixture::until("the second window closes", || {
+        Ok(rig
+            .display
+            .windows()?
+            .iter()
+            .all(|window| window.id != second))
+    })?;
+    rig.display.focus(first)?;
+    rig.expect_shell(other, "the first window keeps its own selection")?;
+    rig.palette("Mute tab")?;
+    fixture::until("the remaining window saves changes", || {
+        rig.saved_view(|view| view.tab_flags().eq([(false, false), (true, false)]))
+    })
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_drag_unopened_hosted_tab_out_of_the_sidebar() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (app, primary) = rig.open_host()?;
+    let display = &rig.display;
+    display.resize(primary, 900, 640)?;
+    let original = rig.pane_shell("primary shell before drag")?;
+
+    let tab: WindowView = serde_json::from_str(&rig.cli(&["window", "new", "--no-session"])?)?;
+    let name = rig.terminal_name(tab.layout.blocks[0])?;
+    let separate = rig
+        .terminals()?
+        .into_iter()
+        .find(|tty| tty.name == name)
+        .context("hosted shell")?;
+    assert_eq!(separate.attachments, 0, "target is not open");
+
+    let drag = || -> Result<()> {
+        let [_, y] = fixture::wait("two hosted sidebar rows", WAIT, || {
+            rig.sidebar_tabs::<2>(primary, 0)
+        })?;
+        display.move_pointer(primary, 80, y)?;
+        display.press()?;
+        display.move_pointer(primary, 110, y)?;
+        display.move_pointer(primary, 400, y)?;
+        display.move_pointer(primary, 960, y)
+    };
+
+    drag()?;
+    display.keys(&["Escape"])?;
+    display.release()?;
+    rig.expect_shell(
+        original.pid,
+        "cancelled drag leaves focus in the main shell",
+    )?;
+    assert_eq!(
+        display.windows()?.len(),
+        1,
+        "Escape cancels the outside drop"
+    );
+    assert_eq!(
+        rig.viewers()?.get(&separate.pid),
+        Some(&0),
+        "the second tab stays unopened"
+    );
+
+    drag()?;
+    display.release()?;
+    display.focus(other_window(&rig, primary, app.0.id())?)?;
+    let opened = rig.tab_shell(&tab)?;
+    assert_eq!(opened.pid, separate.pid, "the original hosted shell");
+
+    display.focus(primary)?;
+    assert_eq!(
+        rig.pane_shell("unchanged primary window")?,
+        original,
+        "primary still shows its original tab"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_hosted_tab_window() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let dir = rig.session_dir();
+    let config = rig.path("config/kade/config.lua");
+    fs::create_dir_all(config.parent().unwrap())?;
+    fs::write(
+        &config,
+        format!(
+            "return {{workspace={{client_control={{['socket:{}/tty.sock']='desk'}}}}}}",
+            dir.canonicalize()?.display()
+        ),
+    )?;
+
+    let (app, primary) = rig.open(&[
+        "--host-dir",
+        dir.to_str().context("Invalid host path")?,
+        "--local",
+    ])?;
+    rig.shell_pid("initial host shell")?;
+    fixture::until("host registers the first window", || {
+        Ok(rig.cli(&["client", "list"])?.contains("desk"))
+    })?;
+
+    rig.display.keys(&["alt+t"])?;
+    let original = rig.pane_shell("original hosted tab")?;
+
+    let open_window = |parent| -> Result<u64> {
+        rig.palette("Open tab in new window")?;
+        other_window(&rig, parent, app.0.id())
+    };
+
+    let proxy = super::connection::Proxy::replace(rig.endpoint())?;
+    let secondary = open_window(primary)?;
+    proxy.forward_viewer()?;
+    rig.display.focus(secondary)?;
+    assert_eq!(rig.pane_shell("tab in the second window")?, original);
+    rig.palette("Find activity")?;
+    rig.display.keys(&["Escape"])?;
+    proxy.expect_idle()?;
+
+    rig.display.focus(primary)?;
+    rig.palette("Next host")?;
+    assert_ne!(rig.pane_shell("local shell in the first window")?, original);
+    rig.display.keys(&["alt+F4"])?;
+    fixture::until("primary window closes", || {
+        Ok(rig
+            .display
+            .windows()?
+            .iter()
+            .all(|window| window.id != primary))
+    })?;
+
+    rig.display.focus(secondary)?;
+    assert_eq!(rig.pane_shell("surviving window")?, original);
+
+    rig.cli(&["client", "do", "palette.open", "--client", "desk"])
+        .context("The surviving window must accept the first host command")?;
+    rig.cmd("New tab")?;
+    let new_tab = rig.pane_shell("new tab in the surviving window")?;
+    assert_ne!(new_tab, original);
+
+    let third = open_window(secondary)?;
+
+    // Sway can focus a window without raising it above another floating surface.
+    rig.display.resize(third, 760, 360)?;
+    rig.display.focus(secondary)?;
+    let confirm = "kade.ui.confirm('Continue?', 'desk')";
+    rig.check_prompt(secondary, "close-owner", confirm, &["alt+F4"], "cancelled")?;
+
+    rig.display.focus(third)?;
+    rig.check_prompt(third, "next-owner", confirm, &["Down", "Return"], "true")?;
+    assert_eq!(rig.pane_shell("tab after the prompt")?, new_tab);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_host_restart_preserves_the_selected_tab_and_pane() -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    fixture::set(&mut rig.display.env, "KADE_RESUME", "1");
+    rig.start_host(None)?;
+    let (publisher, ticket) = rig.publish(&[])?;
+    let (_app, window) = rig.open(&["--iroh", ticket.trim()])?;
+    rig.attached_shell()?;
+
+    let session = "Recovery";
+    rig.cli(&["session", "new", session])?;
+    let first = rig.session_tab(session)?;
+    let second = rig.session_tab(session)?;
+
+    rig.pick_session(window, session)?;
+    rig.tab_shell(&first).context("First tab before restart")?;
+    rig.display.keys(&["alt+2"])?;
+    rig.tab_shell(&second)
+        .context("Second tab before restart")?;
+
+    rig.pick_result(window, "alt+p", "Split pane right")?;
+    let before = rig.pane_shell("new split receives input")?;
+    assert_ne!(before.block, second.layout.blocks[0]);
+
+    rig.host.as_mut().context("Missing host")?.stop()?;
+    rig.start_host(None)?;
+    rig.cli(&[
+        "send",
+        "--submit",
+        &before.terminal,
+        r"printf '\033[48;2;12;207;123m          \033[0m\n'",
+    ])?;
+    fixture::until("the selected split displays the restored shell", || {
+        rig.has_color(window, [12, 207, 123], 500)
+    })?;
+
+    let after = rig.pane_shell("restored split receives input")?;
+    assert_eq!(after.terminal, before.terminal);
+    assert_ne!(after.pid, before.pid);
+
+    let split_open = || rig.saved_view(|view| view.contains(&after.terminal));
+    fixture::until("the desktop saves the restored split", split_open)?;
+
+    super::while_paused(&publisher, || {
+        rig.cli(&["send", "--submit", &after.terminal, "exit"])?;
+        fixture::until("only the split closes on the host", || {
+            Ok(rig
+                .host_tabs()?
+                .iter()
+                .any(|entry| entry.id == second.id && entry.layout.blocks == second.layout.blocks))
+        })?;
+        ensure!(
+            split_open()?,
+            "The desktop received the exit while the publisher was stopped"
+        );
+        Ok(())
+    })?;
+
+    fixture::until("the desktop removes the split", || Ok(!split_open()?))?;
+    rig.tab_shell(&second)
+        .context("Second tab after closing the restored split")?;
+
+    rig.cmd("exit")?;
+    fixture::until("the empty tab closes", || {
+        Ok(members(&rig, session)? == BTreeSet::from([first.id])
+            && rig.saved_view(|view| {
+                !view.contains_block(second.layout.blocks[0])
+                    && view.contains_block(first.layout.blocks[0])
+            })?)
+    })?;
+    rig.tab_shell(&first)
+        .context("First tab after closing the second tab")?;
+
+    Ok(())
+}
