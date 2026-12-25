@@ -96,3 +96,239 @@ pub(super) fn activity(rig: &Rig) -> Result<Vec<PaneActivity>> {
         }
     }
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_local_activity_follows_reports_and_focus() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (_app, window) = rig.open(&["--local"])?;
+    let first = rig.shell_pid("initial local shell")?;
+
+    rig.cmd(r"printf '\033]7501;state=blocked:app=Build:kind=question:msg=UmVhZHk/\007'")?;
+    rig.display.keys(&["alt+t"])?;
+    assert_ne!(rig.shell_pid("another local tab")?, first);
+
+    rig.palette("Activity by priority")?;
+    rig.display.type_text("blocked question Ready", 4)?;
+    fixture::until("the local question is selected", || {
+        rig.picker_has_selection(window, 140)
+    })?;
+    rig.display.keys(&["Return"])?;
+    assert_eq!(rig.shell_pid("the reporting shell")?, first);
+
+    let done = rig.path("done");
+    rig.cmd(&format!(
+        r"while ! test -f {}; do sleep 0.02; done; printf '\033]133;A\007'",
+        fixture::shell_path(&done)
+    ))?;
+
+    rig.palette("Activity by session")?;
+    fixture::until("the local report is still present", || {
+        rig.picker_has_selection(window, 140)
+    })?;
+
+    fs::write(done, [])?;
+    fixture::until("the open list clears at a prompt", || {
+        Ok(!rig.picker_has_selection(window, 140)?)
+    })?;
+
+    rig.display.keys(&["Escape"])?;
+    assert_eq!(rig.shell_pid("the shell after clearing activity")?, first);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_activity_order() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    rig.shell_pid("initial shell")?;
+
+    for (session, state) in [("Alpha", "working"), ("Zulu", "blocked")] {
+        rig.cli(&["session", "new", session])?;
+        let tab = rig.session_tab(session)?;
+        rig.cli(&[
+            "send",
+            "--submit",
+            &tab.layout.blocks[0].to_string(),
+            &format!(
+                r"export CHECK={session}; printf '\033]7501;state={state}:app=Test{session}\007'"
+            ),
+        ])?;
+    }
+
+    fixture::until("both programs report activity", || {
+        let rows = activity(&rig)?;
+        Ok(["Alpha", "Zulu"]
+            .iter()
+            .all(|name| rows.iter().any(|row| row.session.as_deref() == Some(name))))
+    })?;
+
+    for (command, expected) in [
+        ("Activity by priority", "Zulu"),
+        ("Activity by session", "Alpha"),
+        ("Activity by priority", "Zulu"),
+    ] {
+        rig.palette(command)?;
+
+        fixture::until("a program is selected", || {
+            rig.picker_has_selection(window, 140)
+        })?;
+
+        rig.display.keys(&["Return"])?;
+        let selected = rig.shell("active-session", "$CHECK", "selected program shell")?;
+        ensure!(
+            selected.trim() == expected,
+            "{command} selected {selected:?}, expected {expected}"
+        );
+    }
+
+    Ok(())
+}
+
+struct Link {
+    desktop: UnixStream,
+    host: UnixStream,
+}
+
+impl Link {
+    fn intercept(path: &Path, upstream: PathBuf) -> Result<thread::JoinHandle<Result<Self>>> {
+        use kade_protocol::terminal::{ATTACH, BOUND, WATCH};
+
+        let listener = UnixListener::bind(path)?;
+        Ok(thread::spawn(move || {
+            loop {
+                ensure!(
+                    fixture::readable(&listener, 12000)?,
+                    "Missing terminal connection"
+                );
+
+                let (mut desktop, _) = listener.accept()?;
+                desktop.set_read_timeout(Some(WAIT))?;
+                let (op, request) = frame::read_frame(&mut desktop)?;
+                desktop.set_read_timeout(None)?;
+
+                let mut host = UnixStream::connect(&upstream)?;
+                frame::write_frame(&mut host, op, &request)?;
+                let link = Self { desktop, host };
+
+                if matches!(op, BOUND | ATTACH | WATCH) {
+                    return Ok(link);
+                }
+
+                link.relay()?;
+            }
+        }))
+    }
+
+    fn relay(self) -> Result<UnixStream> {
+        let stream = self.desktop.try_clone()?;
+
+        for (mut source, mut sink) in [
+            (self.desktop.try_clone()?, self.host.try_clone()?),
+            (self.host, self.desktop),
+        ] {
+            thread::spawn(move || {
+                let copied = io::copy(&mut source, &mut sink);
+                let closed = sink.shutdown(Shutdown::Write);
+
+                if let Err(error) = copied.and(closed)
+                    && !matches!(
+                        error.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::NotConnected
+                    )
+                {
+                    eprintln!("Test relay failed. {error}");
+                }
+            });
+        }
+
+        Ok(stream)
+    }
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_request_control_during_initial_snapshot() -> Result<()> {
+    use kade_protocol::terminal::PaneController;
+
+    let desk = Rig::with_host()?;
+    let (_owner, original) = desk.open_host()?;
+    let pid = desk.attached_shell()?;
+    desk.expect_shell(pid, "original desktop")?;
+
+    desk.palette("Take pane control")?;
+    let owner = fixture::wait("desktop owns the shell", WAIT, || {
+        Ok(desk
+            .control_status()?
+            .controller
+            .filter(|holder| matches!(holder, PaneController::Explicit { .. })))
+    })?;
+
+    let laptop = Rig::try_new()?;
+    let endpoint = laptop.path("tty.sock");
+    let proxy = Link::intercept(&endpoint, desk.endpoint())?;
+    let dir = endpoint
+        .parent()
+        .and_then(Path::to_str)
+        .context("Invalid proxy path")?;
+
+    let (_app, window) = laptop.open(&["--host-dir", dir])?;
+    let stream = proxy.join().expect("socket proxy")?;
+    fs::remove_file(&endpoint)?;
+    unix::symlink(desk.endpoint(), &endpoint)?;
+    fixture::until("both desktops attached", || {
+        Ok(desk.viewers()?.get(&pid) == Some(&2))
+    })?;
+
+    laptop.display.keys(&["alt+p"])?;
+    laptop.display.type_text("Request pane control", 5)?;
+    fixture::until("the request is available while connecting", || {
+        laptop.picker_has_selection(window, 70)
+    })?;
+
+    laptop.display.keys(&["Return"])?;
+    fixture::until("the request was accepted before the initial screen", || {
+        Ok(!laptop.picker_has_selection(window, 70)?)
+    })?;
+    ensure!(
+        desk.control_status()?.waiting.is_empty(),
+        "Requested control before seeing a screen"
+    );
+
+    let _stream = stream.relay()?;
+    fixture::until("the pending request reached the host", || {
+        let status = desk.control_status()?;
+        ensure!(
+            status.controller == Some(owner),
+            "Request displaced the owner"
+        );
+        Ok(status.waiting.len() == 1)
+    })?;
+
+    let bytes = desk.capture_input(original, "focus", || {
+        fixture::until("the waiting viewer sees the editor", || {
+            laptop.has_color(window, [17, 198, 93], 500)
+        })?;
+
+        desk.palette("Release pane control")?;
+        fixture::until("laptop takes its turn", || {
+            let status = desk.control_status()?;
+            Ok(
+                matches!(status.controller, Some(PaneController::Explicit { .. }))
+                    && status.controller != Some(owner),
+            )
+        })
+    })?;
+
+    assert_eq!(
+        bytes, b"\x1b[I",
+        "gain focus on handoff without a keystroke"
+    );
+    laptop.expect_shell(pid, "same shell after control")?;
+
+    Ok(())
+}
