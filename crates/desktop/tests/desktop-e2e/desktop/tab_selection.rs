@@ -593,3 +593,238 @@ fn desktop_pane_move_retains_the_destination_during_host_reorder() -> Result<()>
 
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_late_move_receipt_cannot_block_the_next_move_after_restart() -> Result<()> {
+    use super::connection::Proxy;
+    use kade_protocol::api::block::TerminalBinding;
+    use kade_protocol::api::catalog::{Catalog, PlacementReceipt};
+    use kade_protocol::api::request::{ApiRequest, BlockRequest};
+    use kade_protocol::api::window::SplitPolicy::AutoBalance;
+    use kade_protocol::frame;
+
+    let mut rig = Rig::try_new()?;
+    fixture::set(&mut rig.display.env, "KADE_RESUME", "1");
+    rig.start_host(None)?;
+    let _services = rig.enable_accessibility()?;
+    let (_app, window) = rig.open_host()?;
+    rig.shell_pid("the destination is ready")?;
+    rig.display.keys(&["alt+t"])?;
+    let moving = rig.pane_shell("the source shell is ready")?;
+
+    let [mut destination, source] = rig
+        .host_tabs()?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Expected two tabs"))?;
+    let catalog: Catalog = serde_json::from_str(&rig.cli(&["api", "catalog"])?)?;
+    let process = catalog
+        .process(&moving.terminal)
+        .context("Source process closed")?;
+    let mut version = catalog.version;
+    version.revision += 1;
+
+    rig.palette("Move pane to tab")?;
+    rig.accessible(&["Find a tab…"])?;
+
+    let proxy = Proxy::replace(rig.endpoint())?;
+    rig.display.keys(&["Return"])?;
+    let (mut client, command) = proxy.workspace_request()?;
+    let ApiRequest::Block(BlockRequest::Move {
+        pane,
+        from: MoveSource::Window(from),
+        to: MoveDestination::Split(split),
+        ..
+    }) = command
+    else {
+        anyhow::bail!("Expected a pane move")
+    };
+
+    assert_eq!(pane, process);
+    assert_eq!(from, source.id);
+    assert_eq!(split.id, destination.id);
+    assert_eq!(split.ratio, None);
+
+    destination.layout.blocks.push(moving.block);
+    ensure!(
+        destination
+            .layout
+            .tree
+            .insert_split(0, 1, split.placement(), AutoBalance)
+    );
+    destination.validate()?;
+
+    let receipt = PlacementReceipt {
+        destination,
+        version,
+        terminal: TerminalBinding {
+            name: moving.terminal,
+            process,
+        },
+    };
+
+    rig.host.as_mut().context("Missing host")?.stop()?;
+    rig.start_host(None)?;
+    rig.cli(&["window", "rename", &from.to_string(), "Restored"])?;
+    rig.display.keys(&["alt+shift+w"])?;
+    rig.accessible(&["Restored"])?;
+    rig.display.keys(&["Escape"])?;
+    rig.cli(&[
+        "send",
+        &source.layout.blocks[0].to_string(),
+        "printf '\\033[48;2;12;207;123m                    \\033[0m\\n'\r",
+    ])?;
+    fixture::until("the restored pane reconnects", || {
+        rig.has_color(window, [12, 207, 123], 1000)
+    })?;
+    let restored = rig.tab_shell(&source)?;
+    assert_ne!(moving.pid, restored.pid);
+
+    frame::write_frame(&mut client, b't', &serde_json::to_vec(&receipt)?)?;
+    frame::write_frame(&mut client, b'x', &[])?;
+    ensure!(
+        fixture::readable(&client, 3000)?,
+        "Move response was not consumed"
+    );
+
+    rig.palette("Move pane to tab")?;
+    rig.accessible(&["Find a tab…"])?;
+    rig.display.keys(&["Return"])?;
+    fixture::until("the new host commits the next move", || {
+        let tabs = rig.host_tabs()?;
+        Ok(tabs.len() == 1
+            && tabs[0].id == split.id
+            && tabs[0].layout.blocks.contains(&restored.block))
+    })?;
+    rig.expect_shell(restored.pid, "the next move preserves the restored shell")
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_follows_the_focused_pane_after_an_external_move() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, _window) = rig.open_host()?;
+    let moving = rig.pane_shell("the source shell is ready")?;
+    rig.display.keys(&["alt+t"])?;
+    let target = rig.pane_shell("the destination shell is ready")?;
+    let [source, destination] = rig
+        .host_tabs()?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Expected the source and destination"))?;
+    rig.cli(&[
+        "block",
+        "move",
+        &moving.terminal,
+        &source.id.to_string(),
+        &destination.id.to_string(),
+        "right",
+    ])?;
+    rig.wait_for_tabs(1)?;
+    assert_eq!(rig.pane_shell("the moved shell receives input")?, moving);
+    rig.display.keys(&["alt+h"])?;
+    assert_eq!(
+        rig.pane_shell("the original destination still receives input")?,
+        target
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_external_pane_moves_preserve_the_shell_and_destination_focus() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    let main = rig.pane_shell("the main terminal is ready")?;
+
+    rig.display.keys(&["alt+t"])?;
+    let moving = rig.pane_shell("the source terminal is ready")?;
+    rig.display.keys(&["alt+t"])?;
+    let target = rig.pane_shell("the destination terminal is ready")?;
+
+    let [_, source, destination] = rig
+        .host_tabs()?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Expected the initial tab, source and destination"))?;
+    let move_pane = |from: WindowId, to: WindowId| {
+        rig.cli(&[
+            "block",
+            "move",
+            &moving.terminal,
+            &from.to_string(),
+            &to.to_string(),
+            "right",
+            "--keep-focus",
+        ])
+    };
+
+    move_pane(source.id, destination.id)?;
+    rig.wait_for_tabs(2)?;
+    assert_eq!(
+        rig.pane_shell("the existing destination keeps focus")?,
+        target
+    );
+
+    rig.display.keys(&["alt+l"])?;
+    assert_eq!(
+        rig.pane_shell("the split keeps the original shell")?,
+        moving
+    );
+
+    rig.cli(&["session", "new", "Elsewhere"])?;
+    let foreign = rig.session_tab("Elsewhere")?;
+    ensure!(move_pane(destination.id, foreign.id).is_err());
+    ensure!(rig.pane_shell("a rejected transfer keeps the split")? == moving);
+    let group = rig
+        .host_sessions()?
+        .into_iter()
+        .find(|s| Some(s.id) == destination.session)
+        .unwrap();
+    let unopened = rig.session_tab(&group.name)?;
+    move_pane(destination.id, unopened.id)?;
+    fixture::until("only the attachment closes on the first desktop", || {
+        Ok(rig.viewers()?.get(&moving.pid) == Some(&0)
+            && rig.saved_view(|view| !view.contains(&moving.terminal))?)
+    })?;
+    assert_eq!(
+        rig.pane_shell("focus returns to the remaining pane")?,
+        target
+    );
+
+    rig.display.keys(&["alt+3"])?;
+    let elsewhere = rig.tab_shell(&unopened)?;
+    assert_ne!(elsewhere, moving);
+    rig.display.keys(&["alt+l"])?;
+    assert_eq!(
+        rig.pane_shell("opening the tab reattaches the moved shell")?,
+        moving
+    );
+
+    assert_eq!(paint(&rig, BLUE)?, moving.pid);
+    let visible = || rig.has_color(window, BLUE, 500);
+    fixture::until("the moving pane is visible in the third tab", visible)?;
+
+    move_pane(unopened.id, destination.id)?;
+    fixture::until("the moving pane leaves the third tab", || Ok(!visible()?))?;
+    assert_eq!(
+        rig.pane_shell("the current tab retains its own shell")?,
+        elsewhere
+    );
+
+    rig.display.keys(&["alt+2"])?;
+    assert_eq!(
+        rig.pane_shell("the destination keeps its first pane")?,
+        target
+    );
+
+    rig.display.keys(&["alt+l"])?;
+    fixture::until("the focused split shows the returning shell", visible)?;
+    assert_eq!(
+        rig.pane_shell("the next split has the returning process")?,
+        moving
+    );
+
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(rig.pane_shell("the initial shell never moved")?, main);
+
+    Ok(())
+}
