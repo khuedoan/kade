@@ -19,6 +19,7 @@ mod pairing;
 mod pane_drop;
 mod panes;
 mod preferences;
+mod previews;
 mod restore;
 mod services;
 mod sessions;
