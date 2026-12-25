@@ -14,6 +14,7 @@ mod interaction;
 mod navigation;
 mod pane_drop;
 mod panes;
+mod preferences;
 mod services;
 mod shared_hosts;
 mod shortcuts;
