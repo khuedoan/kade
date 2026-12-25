@@ -28,6 +28,7 @@ mod services;
 mod sessions;
 mod shared_hosts;
 mod shortcuts;
+mod soak;
 mod tab_selection;
 mod theme_palette;
 mod upload;
