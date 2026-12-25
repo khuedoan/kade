@@ -1,0 +1,5 @@
+iroh_mesh
+iroh_delayed
+desktop::distributed::iroh_workspace
+desktop::distributed::selection::iroh_selection
+desktop::soak::iroh_soak
