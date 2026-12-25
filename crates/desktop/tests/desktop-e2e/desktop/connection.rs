@@ -331,6 +331,305 @@ fn next_input(desktop: &mut UnixStream) -> Result<Intent> {
     }
 }
 
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_drag_ends_with_the_connection() -> Result<()> {
+    let rig = Rig::try_new()?;
+    let (mut app, window) = rig.open(&[])?;
+    let pid = rig.shell_pid("local shell")?;
+    rig.cmd(r"printf '\033[48;2;12;207;123m                    \033[0m\n'")?;
+    let original = |window| rig.has_color(window, [12, 207, 123], 1000);
+    fixture::until("original screen", || original(window))?;
+    app.stop()?;
+
+    let proxy = Proxy::try_new(&rig)?;
+    let (_app, window) = rig.open(&[])?;
+    let screen = |red| -> Result<UnixStream> {
+        let (mut host, mut desktop) = proxy.accept()?;
+        forward_until(&mut host, &mut desktop, b'r')?;
+        let (op, count) = next_view_message(&mut desktop)?;
+        ensure!(
+            op == VIEW_PROGRESS && count == 0_u64.to_be_bytes(),
+            "expected a fresh screen"
+        );
+
+        let marker =
+            format!("\x1b[?1002h\x1b[?1006h\x1b[2J\x1b[H\x1b[48;2;{red};67;122m        \x1b[0m");
+        frame::write_frame(&mut desktop, b'o', marker.as_bytes())?;
+        fixture::until("mouse tracking active", || {
+            rig.has_color(window, [red, 67, 122], 500)
+        })?;
+
+        Ok(desktop)
+    };
+
+    let mut first = screen(212)?;
+    rig.display.move_pointer(window, 510, 310)?;
+    rig.display.press()?;
+    let Intent::Mouse {
+        action: MouseAction::Press(MouseButton::Left),
+        position,
+        ..
+    } = next_input(&mut first)?
+    else {
+        anyhow::bail!("Expected a left button press");
+    };
+
+    first.shutdown(Shutdown::Both)?;
+    let mut next = screen(61)?;
+
+    rig.display.release()?;
+    rig.display.send_key("a")?;
+    ensure!(
+        matches!(next_input(&mut next)?, Intent::Key(key) if key.key == "a"),
+        "old release reached the new screen"
+    );
+
+    rig.display.click()?;
+    for press in [true, false] {
+        let Intent::Mouse {
+            action,
+            position: point,
+            ..
+        } = next_input(&mut next)?
+        else {
+            anyhow::bail!("Expected a mouse event");
+        };
+        ensure!(matches!(
+            (press, action),
+            (true, MouseAction::Press(MouseButton::Left))
+                | (false, MouseAction::Release(MouseButton::Left))
+        ));
+        ensure!(position == point, "click moved after reconnect");
+    }
+
+    drop(proxy);
+    next.shutdown(Shutdown::Both)?;
+    fixture::until("the real screen returns", || original(window))?;
+    assert_eq!(rig.shell_pid("input after the drag")?, pid);
+
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_copy_while_loading_history() -> Result<()> {
+    loading_history(HistoryAction::Copy)
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_search_while_loading_history() -> Result<()> {
+    loading_history(HistoryAction::Search)
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_cancel_copy_while_loading_history() -> Result<()> {
+    loading_history(HistoryAction::Leave)
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_hosted_focus_cancels_copy_while_loading_history() -> Result<()> {
+    let rig = Rig::with_host()?;
+    let (_app, window) = rig.open_host()?;
+    rig.shell_pid("the original shell")?;
+
+    let tab: WindowView = serde_json::from_str(&rig.cli(&[
+        "window",
+        "new",
+        "--no-session",
+        "--",
+        "/bin/sh",
+        "-c",
+        &format!("{HISTORY_COMMAND}; exec /bin/sh"),
+    ])?)?;
+    let left = &tab.layout.blocks[0].to_string();
+    fixture::until("the left shell has finished printing", || {
+        Ok(rig
+            .cli(&["capture", left, "--screen"])?
+            .contains("last-line"))
+    })?;
+
+    let [_, row] = fixture::wait("the unopened tab", WAIT, || {
+        rig.sidebar_tabs::<2>(window, 0)
+    })?;
+    rig.display.move_pointer(window, 80, row)?;
+    let proxy = Proxy::replace(rig.endpoint())?;
+    rig.display.click()?;
+    let (mut host, mut desktop) = proxy.accept()?;
+    drop(proxy);
+    forward_until(&mut host, &mut desktop, b'r')?;
+    wait_for_signal(&mut desktop, FOCUS).context("Selecting a tab before its history arrives")?;
+    fixture::until("live screen before selecting", || {
+        rig.has_color(window, HISTORY_MARKER, 1000)
+    })?;
+
+    rig.display.write_clipboard("untouched")?;
+    rig.display.keys(&["ctrl+shift+a", "ctrl+shift+c"])?;
+    fixture::until("the left pane has a selection", || {
+        rig.has_color(window, [0x45, 0x41, 0x3e], 1000)
+    })?;
+
+    let split: WindowView = serde_json::from_str(&rig.cli(&[
+        "window",
+        "split",
+        &tab.id.to_string(),
+        left,
+        "right",
+        "--focus",
+    ])?)?;
+    let right_name = rig.terminal_name(split.layout.blocks[1])?;
+    let right = fixture::wait("the right split has attached", WAIT, || {
+        Ok(rig
+            .terminals()?
+            .into_iter()
+            .find(|pane| pane.name == right_name && pane.attachments > 0))
+    })?;
+    rig.expect_shell(right.pid, "the host focused the new split")?;
+
+    rig.display.keys(&["alt+h"])?;
+    wait_for_signal(&mut desktop, FOCUS).context("Returning to the original pane")?;
+
+    forward_until(&mut host, &mut desktop, b'd')?;
+    wait_for_signal(&mut desktop, SNAPSHOT_APPLIED)?;
+    assert_eq!(rig.display.read_clipboard()?, "untouched", "stale copy");
+
+    rig.display.keys(&["ctrl+shift+c"])?;
+    fixture::until("a new copy includes the original history", || {
+        let text = rig.display.read_clipboard()?;
+        Ok(text.contains("earliest-line") && text.contains("last-line"))
+    })
+}
+
+const HISTORY_COMMAND: &str = r"echo earliest-line; seq 1 3000; printf '\033[48;2;12;207;123m                    \033[0mlast-line\n'";
+const HISTORY_MARKER: [u8; 3] = [12, 207, 123];
+
+const FOCUS: u8 = b'f';
+const SNAPSHOT_APPLIED: u8 = b'g';
+
+fn wait_for_signal(desktop: &mut UnixStream, expected: u8) -> Result<()> {
+    loop {
+        let (op, bytes) = frame::read_frame(&mut *desktop)
+            .with_context(|| format!("Waiting for desktop signal {}", char::from(expected)))?;
+        if op == expected && bytes.is_empty() {
+            return Ok(());
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
+fn desktop_cancel_copy_on_alternate_screen() -> Result<()> {
+    loading_history(HistoryAction::Alternate)
+}
+
+#[derive(Clone, Copy)]
+enum HistoryAction {
+    Copy,
+    Search,
+    Leave,
+    Alternate,
+}
+
+fn loading_history(action: HistoryAction) -> Result<()> {
+    let mut rig = Rig::try_new()?;
+    let _services = matches!(action, HistoryAction::Search)
+        .then(|| rig.enable_accessibility())
+        .transpose()?;
+    let (mut app, window) = rig.open(&[])?;
+    rig.shell_pid("local shell")?;
+
+    rig.cmd(HISTORY_COMMAND)?;
+    let marker = |window| rig.has_color(window, HISTORY_MARKER, 1000);
+    fixture::until("the terminal displays the color marker", || marker(window))?;
+    app.stop()?;
+
+    let proxy = Proxy::try_new(&rig)?;
+    let (_app, window) = rig.open(&[])?;
+    let (mut host, mut desktop) = proxy.accept()?;
+    drop(proxy);
+    thread::sleep(Duration::from_millis(1500));
+    forward_until(&mut host, &mut desktop, b'r')?;
+    fixture::until("live screen before old history", || marker(window))?;
+
+    rig.display.write_clipboard("untouched")?;
+    match action {
+        HistoryAction::Search => {
+            rig.screenshot(Some(window), "history-live-screen.png")?;
+            rig.display.keys(&["alt+y"])?;
+            rig.display.type_text("?earliest", 5)?;
+            rig.display.keys(&["Return", "v", "End", "y"])?;
+        }
+        HistoryAction::Copy | HistoryAction::Leave | HistoryAction::Alternate => {
+            rig.display.keys(&["ctrl+shift+a", "ctrl+shift+c"])?;
+
+            if matches!(action, HistoryAction::Leave) {
+                rig.display.keys(&["alt+t"])?;
+                rig.shell_pid("new tab")?;
+                rig.palette("Previous tab")?;
+                fixture::until("the selected first tab is active again", || {
+                    rig.has_color(window, [0x45, 0x41, 0x3e], 1000)
+                })?;
+            }
+        }
+    }
+
+    ensure!(
+        rig.display.read_clipboard()? == "untouched",
+        "Copied only the live screen"
+    );
+
+    if matches!(action, HistoryAction::Search) {
+        rig.accessible(&["Loading history…"])?;
+        rig.screenshot(Some(window), "history-search-pending.png")?;
+    }
+
+    if matches!(action, HistoryAction::Copy | HistoryAction::Alternate) {
+        fixture::until("the selection is visible", || {
+            rig.has_color(window, [0x45, 0x41, 0x3e], 1000)
+        })?;
+
+        let output: &[u8] = if matches!(action, HistoryAction::Alternate) {
+            b"\x1b[?1049halternate-screen"
+        } else {
+            b"\r\nafter-selection\r\n"
+        };
+        frame::write_frame(&mut desktop, b'o', output)?;
+    }
+
+    forward_until(&mut host, &mut desktop, b'd')?;
+    if matches!(action, HistoryAction::Search) {
+        return rig.display.expect_clipboard("earliest-line");
+    }
+
+    if matches!(action, HistoryAction::Leave | HistoryAction::Alternate) {
+        wait_for_signal(&mut desktop, SNAPSHOT_APPLIED)?;
+        ensure!(
+            rig.display.read_clipboard()? == "untouched",
+            "Leaving the original screen did not cancel Copy"
+        );
+
+        if matches!(action, HistoryAction::Alternate) {
+            return Ok(());
+        }
+
+        rig.display.keys(&["ctrl+shift+c"])?;
+    }
+
+    fixture::until("the whole selection is copied when history arrives", || {
+        let copied = rig.display.read_clipboard()?;
+        ensure!(!copied.contains("after-selection"), "Copied later output");
+        Ok(copied.lines().any(|line| line == "earliest-line")
+            && copied
+                .lines()
+                .filter(|s| s.parse::<u32>().is_ok())
+                .eq((1..=3000).map(|n| n.to_string()))
+            && copied.contains("last-line"))
+    })
+}
+
 fn interrupted_restore(point: Interruption) -> Result<()> {
     use kade_protocol::terminal::{AttachMode, AttachRequest};
     use std::io::Write as _;
