@@ -3,6 +3,7 @@
 mod accessibility;
 mod catalog;
 mod graphics;
+mod history;
 pub(super) mod input;
 mod interaction;
 mod panes;
