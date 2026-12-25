@@ -2,6 +2,7 @@
 #![cfg(test)]
 #![cfg(target_os = "linux")]
 
+mod desktop;
 mod fixture;
 mod mesh;
 #[path = "../../src/ui_trace.rs"]

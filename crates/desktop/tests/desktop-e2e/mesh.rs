@@ -1,3 +1,4 @@
+use super::desktop::{self, Rig};
 use super::fixture::{self, Env, Process, WAIT};
 use anyhow::{Context as _, Result, ensure};
 use nix::net::if_;
@@ -128,6 +129,55 @@ impl Route {
         }
 
         Ok(())
+    }
+
+    pub(crate) fn publisher(&self, rig: &Rig, clients: &[&Rig]) -> Result<Command> {
+        let mut host_env = rig.display.env.clone();
+        fixture::set(&mut host_env, "KADE_IDENTITY_FILE", rig.path("host.key"));
+
+        let cli = fixture::bin("kade")?;
+        let mut publish = self.host.command(&host_env, &cli);
+        publish
+            .args(["peer", "serve"])
+            .arg("--session-dir")
+            .arg(rig.session_dir());
+
+        for client in clients {
+            let id = client.peer_id()?;
+            publish.args(["--allow", id.trim()]);
+        }
+
+        Ok(publish)
+    }
+
+    pub(crate) fn publish(&self, rig: &Rig) -> Result<(String, Process, Option<Process>)> {
+        let mut publish = self.publisher(rig, &[rig])?;
+        let mut relay = None;
+
+        if matches!(self.mode, Mode::Relay) {
+            let (process, url) = start_address(
+                self.host
+                    .command(&rig.display.env, &fixture::bin("examples/test_relay")?)
+                    .arg("192.0.2.2:0"),
+            )?;
+            relay = Some(process);
+            publish.args(["--relay-url", &url]);
+        } else {
+            publish.args(["--direct-only", "--port", "49153"]);
+        }
+
+        let (mut publisher, ticket) = start_address(&mut publish)?;
+        if matches!(self.mode, Mode::Direct) {
+            publisher.stop()?;
+            publisher = start_address(&mut publish)?.0;
+        }
+
+        ensure!(
+            ticket.starts_with("kade1."),
+            "Publisher did not produce a public ticket"
+        );
+
+        Ok((ticket, publisher, relay))
     }
 }
 
