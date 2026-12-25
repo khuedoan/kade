@@ -17,6 +17,7 @@ mod liveprefs;
 mod navigation;
 mod pairing;
 mod pane_drop;
+mod panels;
 mod panes;
 mod picker;
 mod preferences;
