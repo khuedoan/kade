@@ -14,6 +14,7 @@ pub(super) mod input;
 mod interaction;
 mod liveprefs;
 mod navigation;
+mod pairing;
 mod pane_drop;
 mod panes;
 mod preferences;
