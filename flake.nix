@@ -44,11 +44,20 @@
               sourceId
               ;
           };
+          vmTests = import ./nix/vm-tests.nix {
+            inherit pkgs accountsModule;
+            inherit (build) packages nativeBuild workspaceTest;
+          };
         in
         {
           formatter = pkgs.nixfmt-tree;
           devShells = import ./nix/shells.nix { inherit pkgs toolchain sourceId; };
+          checks = {
+            architecture = import ./nix/architecture.nix { inherit pkgs lib; };
+          }
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux vmTests.checks;
           packages = build.packages // {
+            inherit (vmTests) network-driver;
           };
         };
       outputs = lib.genAttrs systems forSystem;
@@ -57,6 +66,7 @@
       nixosModules.accounts = accountsModule;
       formatter = lib.mapAttrs (_: system: system.formatter) outputs;
       devShells = lib.mapAttrs (_: system: system.devShells) outputs;
+      checks = lib.mapAttrs (_: system: system.checks) outputs;
       packages = lib.genAttrs linux (system: outputs.${system}.packages);
     };
 }
