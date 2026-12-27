@@ -192,3 +192,184 @@ Use command IDs in shortcuts, panels and Lua results. For example, `window.new` 
 Without a path, Kade looks for `config.lua`. If this file is absent, Kade uses the built-in defaults. An explicit path must point to a Lua file. The `check`, `show`, and `keymap` commands evaluate the file and check the shortcuts. They do not run actions or render panels. An error gives a nonzero exit status.
 
 The output uses the file and built-in startup defaults. It excludes saved view preferences, changes in an open window, and settings on other hosts. For example, a font size change with **Ctrl+=** does not change the output of `config show`.
+
+## Appearance
+
+See [pane and font settings](appearance.md), [terminal input](terminal-input.md), and [program activity](activity.md) for more options.
+
+Kade measures cell dimensions, padding, and sidebar width in logical pixels.
+
+| Lua field | Effect |
+| --- | --- |
+| `terminal.font_family` | Set the monospace font. The Mac default is Menlo. Use an installed font. |
+| `terminal.font_size` | Set a whole number from 8 to 40. The default is 12 points. On macOS, Kade draws Menlo at 11.75 points in a 7 by 14 cell. Zoom uses 12 as the starting point. An explicit font size or family disables this adjustment. |
+| `terminal.cell_width`, `terminal.line_height` | Set each dimension from 1 to 120. If you omit them, Kade scales the cells with the font size. |
+| `terminal.padding_x`, `terminal.padding_y` | Set the horizontal and vertical space around terminal content from 0 to 120 per side. The default is 8. In standard mode, the default space below a pane header is 5. A floating pane with a header uses the same space below the terminal. |
+| `workspace.compact` | Reduce pane spacing and hide docked pane headers by default. |
+| `workspace.dim_unfocused` | Dim unfocused panes in a split. The default is `true`. |
+| `workspace.inactive_content_opacity` | Set the opacity of text, images, and colored cells in unfocused panes from 0 to 1. |
+| `workspace.inactive_background_opacity` | Set the opacity of the terminal background in unfocused panes from 0 to 1. At 0, the sidebar color shows through. |
+| `workspace.pane_headers` | Show or hide docked pane headers. Floating panes keep their headers for dragging. |
+| `workspace.pane_headers_when_sidebar_hidden` | Set pane header visibility when you hide the sidebar. |
+| `workspace.sidebar_open` | Set the initial sidebar state. |
+| `workspace.sidebar_width` | Set the initial width to an integer from 160 to 480. The default is 240. See [Resize the sidebar](#resize-the-sidebar). |
+| `workspace.sidebar_swipe` | Enable or disable the desktop trackpad gesture for the sidebar. |
+| `workspace.reveal_toolbar_on_hover` | Set when desktop edge controls appear. |
+
+Both opacity settings require `dim_unfocused = true`. A value of `0` is transparent and `1` is opaque. If you set only one value, Kade uses `1` for the other. Omit both to use the standard dimming effect.
+
+The default dark theme uses neutral grays on all platforms. [Set the theme, cursor, and terminal font](themes.md). Use **Toggle Focus Mode** on desktop to show one terminal across the window.
+
+### Resize the sidebar
+
+Drag the inside edge of the left or right sidebar. All hosts in the window use the same width. Kade saves the width when you release the mouse button. Press **Escape** during a drag to keep the previous width. Double-click the edge to return to 240 logical pixels.
+
+If you set `workspace.sidebar_width`, Kade uses that value on startup and when you double-click the edge. You can still drag the edge. This change applies only to the current window. Remove the setting to use the last saved width again.
+
+If the window is too narrow, Kade reduces the sidebar width to leave at least 480 logical pixels for the workspace. The sidebar returns to your preferred width when space permits.
+
+## Workspace behavior
+
+| Lua field | Effect |
+| --- | --- |
+| `terminal.initial_directory` | Set the default absolute directory for new shells on this machine. Kade uses it for new sessions and when a tab or split cannot inherit a directory. An explicit folder choice takes priority. |
+| `terminal.startup_command` | Set the executable and arguments for new local terminals, for example `{ "fish", "-l" }`. On macOS, Kade starts the default shell as a login shell. If you set a command, Kade uses the exact arguments you give. |
+| `workspace.last_tab_action` | When no local tab has a live pane, keep an empty tab (`"keep_empty"`, the default), start the default shell (`"new_terminal"`), or close the local view (`"close"`). |
+| `workspace.focus_previous_on_exit` | Return to the previous live pane in the current session when the focused pane exits. The default is `false`. |
+| `workspace.tab_title` | Use `"automatic"` (default), `"name"`, `"pane"`, or `"program"` for generated tab labels. An explicit tab name takes priority. |
+| `workspace.auto_balance_splits` | Give new columns equal widths and new rows equal heights. Manual divider positions stay fixed. Set this to `false` to split only the selected pane in half. Use the host setting for host tabs and the desktop setting for detached terminals. The default is `true`. |
+| `workspace.sidebar_position` | Put the sidebar on the left (`"left"`, the default) or right (`"right"`). |
+| `workspace.reveal_header_on_hover` | Show a hidden header over a pane when the pointer enters. The terminal keeps its size. The default is `false`. |
+| `workspace.report_interactions` | Send [interaction events](desktop-control.md#report-desktop-interactions) to hosts with client control. The default is `false`. |
+| `workspace.focus_follows_mouse` | Set to `true` to focus a pane when the pointer moves over its terminal in the active window. Dragging keeps the current focus. The default is `false`. |
+| `workspace.copy_on_select` | Set to `true` to copy selected terminal text when you release the mouse button. In Copy Mode, press **Y** to copy. The default is `false`. |
+| `workspace.close_confirmation` | Choose when the desktop asks before closing panes, tabs, and sessions. Use `"automatic"` (default), `"always"`, or `"never"`. |
+| `workspace.undo_seconds` | Set the [Undo period](session-restore.md#set-the-undo-period) to an integer from 0 to 300 seconds. The default is 60. Use 0 to disable Undo. |
+| `workspace.restore_scrollback` | [Save recent terminal text on clean shutdown](session-restore.md#keep-terminal-text-after-a-clean-shutdown). Disabled by default. |
+| `workspace.program_notifications` | Enable desktop system notifications for changes to host program status. |
+| `workspace.notification_states` | Choose which states can send notifications when enabled. The defaults are `{ working = false, blocked = true, error = true, done = true, notification = true }`. |
+| `workspace.macos_activity_badge` | Show a count of programs on the [Dock icon](mac-settings.md#dock-and-menu-bar). The default is `false`. |
+| `workspace.badge_states` | Choose the states that count on the Dock icon. The defaults are `{ working = false, blocked = true, error = true, done = false }`. |
+| `workspace.activity_group` | Set the initial order of [Activity search results](activity.md) to `"priority"` (default) or `"session"`. The sidebar groups reports by state. |
+| `workspace.client_control` | [Allow selected hosts to send desktop requests](desktop-control.md). Disabled by default. |
+
+Choose **Filter sidebar** to search by host or tab. Press **Enter** or click the terminal to keep the filter and type in the terminal. While editing, press **Esc** to clear it. Drag a host header onto another host to reorder them. The desktop saves the order and remembers which host and session groups you collapse.
+
+Set `close_confirmation` in **Settings → General → Confirm before closing** or in Lua.
+The Settings choice overrides Lua. Select **Use Lua setting** to remove the override.
+
+**Automatic** asks when the host reports a foreground executable other than a
+common shell, such as Bash, Zsh, or Fish. The host can only sample the foreground
+process group leader. Background jobs, shell built-ins, and jobs without a
+verified sample can go undetected. Use **Always** to ask even when the host
+cannot identify a job.
+
+Set `undo_seconds` on the desktop for local panes. For shared panes, tabs, and sessions, set it on the host and run `kade config reload`.
+
+## Shortcuts and actions
+
+Use `ctrl`, `alt`, `shift`, and `super` or `cmd` for modifiers. Join chords with `>` to make a sequence. Each chord has a 1.5-second wait for the next chord. Press **Esc** to cancel. Use `false` for a global chord to send it to the terminal.
+
+Kade shows the next keys and their actions when you start a sequence or enter a shortcut mode. With the example above, press **Ctrl+B**, then **T** for **New tab**. Use **Ctrl+B**, then **N** or **P** to switch [sessions](desktop.md#tabs-and-sessions). Set `shortcuts.show_hints = false` to hide the list. The mode name or wait message stays visible.
+
+Use **Select all scrollback** to select all text in the focused terminal, including the visible screen and earlier lines that Kade has loaded. Press **Ctrl+Shift+A** on Linux or **Cmd+A** on macOS. Then press **Ctrl+Shift+C** or **Cmd+C** to copy. You can bind the command to another key in Lua.
+
+Use `mode.enter resize` to enter the `resize` mode. An active mode can enter another mode. If a sequence is in progress, **Esc** cancels only that sequence. Press **Esc** again to return to the previous mode, unless the mode binds **Esc** to another action. You can also run `mode.exit`. Use `mode.exit_all` to leave every mode. Set `once = true` to leave a mode after it runs one command. Set `exclusive = false` to let keys fall through to earlier modes and normal shortcuts.
+
+Choose a Lua action by name in the desktop command palette. You can also bind a shortcut to its name. Kade passes a table with `pane` and `host` when available. Return `{ send = "text" }` to send bytes to the terminal. Include `\r` to submit a shell command. Return `{ command = "window.new" }` to run a Kade command. Return no value for an action with no effect.
+
+Use [`kade action`](cli.md#run-a-named-action) to run a named action with string, integer, or boolean arguments.
+
+Use `kade lua` for standalone workspace scripts. [Linux CLI guide](cli.md)
+
+## Ask for input in a desktop action
+
+Define `args` and a `run` function in your action. Kade asks for each required argument in alphabetical order by name. A choice list always opens a picker. Its default sets the initial selection. For other arguments with a default, set `prompt`, `placeholder`, or `confirm` to ask for a value. Otherwise, Kade uses the default. The function receives typed values in `ctx.args`.
+
+This example inserts a note in the focused terminal. It does not press **Enter** in the terminal.
+
+```lua
+return {
+    actions = {
+        ["Insert note"] = {
+            args = {
+                kind = {
+                    type = "string",
+                    prompt = "Choose a label",
+                    choices = { "TODO", "FIXME" },
+                },
+                text = { type = "string", prompt = "Enter the note" },
+            },
+            confirm = "Insert the note in this terminal?",
+            run = function(ctx)
+                return { send = "# " .. ctx.args.kind .. " " .. ctx.args.text }
+            end,
+        },
+    },
+}
+```
+
+In the [command palette](default-keymaps.md), select **Insert note**. Type to filter choices or use the arrow keys. Press **Enter** to accept a value. The optional `confirm` field adds a final question with **Cancel** selected. Select **Confirm** to run the action. Press **Esc** at any step to cancel without running the function. A successful configuration reload also cancels an open prompt.
+
+A string argument can have 1 to 2,000 distinct `choices`. Each choice can be a string or an [item with an ID, title, subtitle, detail, and icon](desktop-control.md#show-a-picker). For a single choice, set `default` to a choice ID. For an integer, enter a signed 64-bit number. For a boolean, select `true` or `false`. Prompt labels and each choice must fit on one line and use at most 256 UTF-8 bytes.
+
+The [CLI](cli.md#run-a-named-action) validates the same argument types and choices. It uses supplied values and defaults and skips desktop prompts and confirmation.
+
+Use `placeholder` for the text in an empty field and `confirm` for the button label. The action's own `confirm` still asks a separate question. On a choice argument, use `value` for the initial filter. The initial filter and any default shown in a text field must fit on one line of up to 1,024 UTF-8 bytes.
+
+- With `multiple = true`, set `selected = true` on each initial choice. Press **Enter** to change one selection. Press **Ctrl+Enter** or **Cmd+Enter** to submit. The argument is an array of IDs in the original order. For the CLI, pass a JSON array such as `'checks=["code","tests"]'`.
+- With `allow_other = true`, select **Use typed text** to supply a string outside the list. The action receives a string in both cases. You cannot combine this option with `multiple`.
+
+## Build a panel
+
+The [workspace monitor example](https://github.com/khuedoan/kade/blob/master/crates/desktop/examples/workspace.lua) shows panes across hosts. It includes a table, a progress bar, a collapsible tree, and a button that opens a picker. Merge the example into `config.lua`. Press **Alt+E** or select **Workspace monitor** in the command palette.
+
+Use **Up** and **Down** to select a control. Press **Enter** to use it. Press **Esc** to return to the terminal. A docked panel stays open. In a narrow window, the panel closes so you can see the terminal. You can also click a control or a pane. Use the panel command again or click **×** to close it.
+
+This smaller example opens at startup and lists panes that need input.
+
+```lua
+return {
+    panels = {
+        ["Waiting for input"] = {
+            open = true,
+            width = 320,
+            render = function(ctx)
+                local rows = {}
+                for i = 1, #ctx.panes do
+                    local p = ctx.panes[i]
+                    if p.activity == "blocked" then
+                        rows[#rows + 1] = {
+                            type = "button",
+                            text = p.host .. " · " .. p.label,
+                            focus = p.key,
+                        }
+                    end
+                end
+                if #rows == 0 then
+                    rows[1] = { type = "text", text = "No panes need input." }
+                end
+                return rows
+            end,
+        },
+    },
+}
+```
+
+Define panels in the desktop configuration. Each name must be unique across panels, built-in commands, and Lua actions. Bind the name to a shortcut or find it in the palette. One panel can be open at a time. Use `open = true` on one panel to open it at startup. The default width is 320 logical pixels. Set `width` from 200 to 600. Kade reduces the width to leave room for the terminal. If the panel cannot fit beside the terminal, it stays closed at startup. Use its shortcut or the palette to open it over the terminal. Focus Mode hides the panel.
+
+Kade calls `render(ctx)` when the panel opens, after a Lua action, and when the data changes. It checks the data twice a second while the panel is visible. The function uses the same Lua environment as the actions on that host. Keep it free of side effects. A host script cannot install a panel.
+
+- `ctx.host` is the active host name. `ctx.pane` is the focused terminal ID, if present.
+- `ctx.panes` contains panes in the window and other panes in the connected host catalogs. Each entry has `host`, `tab`, `pane`, `label`, `activity`, `detail`, `focused`, and `key`. To focus a pane, return its `key` from the current render call. The key identifies a single process in a window. A new process can use the same name.
+- Activity can be `idle`, `working`, `blocked`, `done`, `error`, `connecting`, `busy`, or `disconnected`. A pane with no report can be idle.
+
+Return an array of rows. The panel can contain up to 256 rows, including table headers and hidden children. Use a single line of up to 512 UTF-8 bytes for each text field.
+
+| Row `type` | Fields |
+| --- | --- |
+| `heading`, `text` | `text` |
+| `button` | `text` and either `action` (a command or Lua action name) or `focus` (a pane key) |
+| `progress` | `text` and an integer `value` from 0 to 100 |
+| `tree` | A unique `id`, `text`, and an array of `children`. Nest up to six levels. |
+| `table` | `columns` is an array of one to eight headings. Each entry in `rows` has a `cells` array of the same length. It can also have `action` or `focus`. |
