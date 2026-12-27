@@ -1,0 +1,70 @@
+name: Mac rendering
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Reviewed revision with the same benchmark sources
+        type: string
+        required: true
+      scale:
+        description: Window scale on the connected display
+        type: choice
+        options: ['2', '1']
+      physical:
+        description: Require next-refresh delivery on a physical 240 Hz display
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Only an explicit run on a dedicated, visible desktop can measure scanout.
+jobs:
+  compare:
+    env:
+      RESULTS: ${{ github.workspace }}/results/${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: [self-hosted, macOS, kade-metal]
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          path: baseline
+          ref: ${{ inputs.baseline }}
+          persist-credentials: false
+      - name: Check native rendering and the PTY
+        working-directory: candidate
+        run: nix develop .#tools --command just test-frames test-window
+      - name: Build both release benchmarks
+        run: |
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/bench"
+          for source in baseline candidate; do
+            (cd "$source" && nix develop .#test --command cargo bench --locked --manifest-path benches/Cargo.toml --bench desktop --no-run)
+          done
+      - name: Compare repeated workloads
+        working-directory: candidate
+        run: |
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/bench"
+          nix develop .#test --command python3 -B benches/check_regressions.py run ../baseline . "$RESULTS/render" --require-gpu
+      - name: Trace expected pixel changes on both revisions
+        if: success() || failure()
+        env:
+          SCALE: ${{ inputs.scale }}
+        run: |
+          for source in baseline candidate; do
+            (cd "$source" && nix develop .#tools --command just measure-metal "$RESULTS/$source" --scale "$SCALE")
+          done
+      - name: Require the next physical refresh
+        if: inputs.physical && !cancelled()
+        working-directory: candidate
+        run: nix develop .#tools --command just measure-metal "$RESULTS/candidate" --replay --require-240hz
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: mac-rendering
+          path: |
+            ${{ env.RESULTS }}
+            candidate/target/frame-checks
