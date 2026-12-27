@@ -1,0 +1,13 @@
+[book]
+title = "Kade"
+authors = ["Khue Doan"]
+description = "Install, use, customize, and build Kade."
+language = "en"
+src = "."
+
+[build]
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/khuedoan/kade"
+edit-url-template = "https://github.com/khuedoan/kade/edit/master/docs/{path}"
