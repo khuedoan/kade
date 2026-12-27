@@ -503,3 +503,118 @@ host's credentials.
 For a drop from a remote host onto a local terminal, Kade saves a private
 temporary copy and inserts its quoted path. The copy stays available until
 you quit Kade. Press **Esc** to stop a transfer.
+
+## Forward a TCP port
+
+Add `--forward PORT` to `kade peer serve` on the host. Repeat the option to allow more ports. Each port must belong to a TCP service on the host's loopback interface.
+
+If the terminal shows a link such as `http://localhost:8080/app`, hold **Ctrl** and click it. On macOS you can also hold **Command**. For a local workspace, Kade opens the original URL. For an Iroh host, Kade forwards the host port and opens the same path through the desktop listener. Use an explicit non-default port.
+
+To open a development server, focus its pane and choose **Open a service in the browser**. Select a port by process or port number. Kade opens an HTTP URL and uses an automatic forward for an Iroh host. The publisher must allow that port.
+
+Windows connected to the same host in one desktop process share one listener per target. Closing one of these windows keeps the listener open. Stopping the forward in any window closes it for all windows on that host. Closing the last view of the host also closes its listeners.
+
+Choose **Forward TCP port or socket** to see each local address, its destination, and the pane name at the time the forward started. Type a local address to find its listener. Choose **Show session forwards** to filter the list. **Remove abandoned forwards** removes stopped listeners and idle automatic forwards whose original pane has closed.
+
+On Linux desktop, pass the saved host public key on standard input. Use the same Kade device identity that the publisher allows.
+
+```sh
+kade peer forward 8080 < host-key.txt
+```
+
+Use the printed loopback address to reach port 8080 on the host. To choose a fixed local port, add it after the host port. Press **Ctrl+C** to close the listener and its connections. In the Linux desktop app, open the command palette and select **Forward TCP port or socket**. Enter the port, then copy the local address.
+
+## Forward to a Unix socket
+
+On a Unix host, add `--forward-socket NAME=PATH` to `kade peer serve`. Use an absolute path to a Unix stream socket on the host. The name starts with a letter and contains up to 32 letters, digits, dashes, or underscores. The publisher allows only the socket names that you configure.
+
+For example, start the publisher with `--forward-socket reports=/run/user/1000/reports.sock`. Enter `reports` in **Forward TCP port or socket** on Linux. The client gives you a local TCP address that reaches the named Unix socket over Iroh. To open the same forward from the Linux command line, run the following command.
+
+```sh
+kade peer forward reports < host-key.txt
+```
+
+On Linux, use `--listen-socket` to create a local Unix socket in place of the local TCP port. Supply a new path in an existing directory. Kade accepts local connections from the socket owner and removes its socket after **Ctrl+C** or `SIGTERM`.
+
+```sh
+kade peer forward reports --listen-socket "$XDG_RUNTIME_DIR/reports.sock" < host-key.txt
+```
+
+Each paired device with access to this publisher can use this socket name. Only publish services those devices can use. The name and listener use the same connection lifetime and stop controls as a TCP forward.
+
+## Forward a local service to the host
+
+Start the client service on local TCP port 3000. Enable the host port with `kade peer serve --reverse-port 8081`. On the device running the client service, run the following command on an authorized device.
+
+```sh
+kade peer reverse 8081 3000 < host-key.txt
+```
+
+On the host, connect to `127.0.0.1:8081` to reach the client at its loopback port 3000. The host accepts this forward only on the enabled port. One client can listen on that port at a time. **Ctrl+C**, `SIGTERM`, device revocation, or connection loss closes the listener. The host workspace and its shells continue to run.
+
+## Run foreground forwards
+
+Use `kade forward new` to run one or more forwards through the publisher
+selected by the host key. A `-L LISTENER:DESTINATION` mapping listens on the
+client and connects from the host. A `-R LISTENER:DESTINATION` mapping listens
+on the host and connects from the client. Repeat either option for each mapping.
+
+Give the publisher a grant for every host endpoint. For example, start it
+with `--forward-endpoint 127.0.0.1:8080 --reverse-listen 127.0.0.1:0`.
+Then run this command on the client.
+
+```sh
+kade forward new -L 0:127.0.0.1:8080 -R 0:localhost:3000 < host-key.txt
+```
+
+- A TCP listener accepts a port or a numeric IP address and port. A port by
+  itself listens on IPv4 loopback. Use brackets around IPv6 addresses.
+  `*:PORT` listens on all IPv4 interfaces. Use an explicit address whenever
+  other machines need access to the listener.
+- A TCP destination takes a host name or IP address and a nonzero port. The
+  publisher resolves granted names at startup and uses those addresses until
+  it exits. Use a numeric address to grant a specific IP address.
+- Port zero lets the OS choose a free port. On the host, grant port zero on
+  the exact listen address to enable this. The publisher can restore the
+  assigned port for the same device when that device reconnects.
+- Use an absolute Unix socket path in place of either TCP endpoint. Leave
+  out colons and dot components in the path. The publisher grants each host
+  socket path separately. It requires a private parent directory that the
+  publisher owner controls. Local socket listeners also need a private parent
+  directory. Create these directories before you start the forward.
+
+To publish a Unix socket at `/run/user/1000/reports/api.sock`, pass
+`--forward-endpoint /run/user/1000/reports/api.sock` to the publisher. Then
+use `-L 0:/run/user/1000/reports/api.sock` on the client.
+
+A socket listener uses owner-only permissions and needs a vacant path. The
+publisher rejects links at a Unix destination. A destination service can
+start after the forward. Each grant applies to the admitted devices of the
+running publisher. Start the publisher with the grants you want each time.
+
+Kade prints one `Local` or `Host` line per listener after all mappings open.
+Press **Ctrl+C** to stop the command and close its listeners and connections.
+If the publisher disconnects, Kade reconnects and uses the same listener
+addresses. Open connections end when the link drops. A host listener can be
+unavailable during the outage. For a direct-only address, restart the publisher
+on the same UDP port so the client can find it again. Kade stops the command
+if the publisher denies access, removes a grant, or cannot restore a listener
+at its original address.
+
+Use `kade forward list` to see the foreground forwards owned by your local
+account. Each line shows the ID, direction, listener, destination, and host
+key. Pass one or more full IDs to `kade forward close`. For example, use the
+first field from the line for the listener you want to close.
+
+```sh
+kade forward list
+kade forward close 1b15e8f9-74e5-42cf-ad7a-dec56cdefc27
+```
+
+Other forwards continue to run. The foreground command exits after its last
+forward closes. You can close forwards while the publisher is unreachable.
+Foreground forwards have the lifetime of their command. Workspace tunnel
+blocks use the workspace block commands.
+
+Forced termination can leave an unused Unix socket path. Check that the
+socket belongs to the stopped forward before you remove the path.
