@@ -364,3 +364,177 @@ with subtest("download a file and a project to NFS without replacing local chang
         check_no_stages("/mnt/projects")
     finally:
         laptop.succeed("umount /mnt/projects")
+
+with subtest("copy files and folders to Linux mounts with fixed permissions"):
+    laptop.wait_for_unit("samba-smbd.service")
+    laptop.succeed("mkdir -p /mnt/share")
+    studio.succeed("runuser -u dev -- sh -ec 'mkdir /home/dev/sources; echo project > /home/dev/sources/main'")
+    account = "uid=$(id -u dev),gid=$(id -g dev)"
+    for kind, format_disk in (("vfat", "mkfs.vfat -F 32"), ("exfat", "mkfs.exfat"), ("cifs", None)):
+        if format_disk:
+            image = f"/tmp/{kind}.img"
+            laptop.succeed(f"truncate -s 128M {image}", f"{format_disk} {image}")
+            mount = f"mount -t {kind} -o loop,{account},umask=0022 {image} /mnt/share"
+        else:
+            mount = f"mount -t cifs -o guest,{account} //127.0.0.1/projects /mnt/share"
+        laptop.succeed(mount)
+        try:
+            check_download("/mnt/share")
+            folder_copy = f"{device_command} cp -rT :/home/dev/sources /mnt/share/src < /tmp/studio.ticket"
+            laptop.succeed(folder_copy, folder_copy)
+            on_laptop("grep -Fx project /mnt/share/src/main")
+            check_no_stages("/mnt/share")
+        finally:
+            laptop.succeed("umount /mnt/share")
+
+    laptop.succeed(f"mount -t vfat -o loop,{account},umask=0000 /tmp/vfat.img /mnt/share")
+    try:
+        message = laptop.fail(f"{download} /mnt/share/refused < /tmp/studio.ticket 2>&1")
+        checks.assertIn("owner-only write access", message)
+        laptop.succeed("test ! -e /mnt/share/refused")
+        check_no_stages("/mnt/share")
+    finally:
+        laptop.succeed("umount /mnt/share")
+
+
+def wait_for_reattachment(previous_pid):
+    timeout = timedelta(seconds=12)
+    start = time.monotonic()
+
+    def reattached(last_try):
+        code, output = studio.execute(cli + "terminals", timeout=timeout)
+        row = re.search(r"^main[ \t]+([0-9]+)[ \t]+([0-9]+)$", output, re.M) if code == 0 else None
+        count = int(row[2]) if row else None
+        changed = row[1] != previous_pid if row else None
+        print(f"Publisher restart {time.monotonic() - start:.3f}s attachments={count} pid_changed={changed}")
+
+        if last_try and count != 2:
+            code, output = studio.execute("timeout 2 " + control_status)
+            if code == 0:
+                state = json.loads(output)
+                owner = (state["controller"] or {}).get("kind")
+                print(f"Main controller={owner} waiting={len(state['waiting'])}")
+
+            code, output = studio.execute("timeout 2 " + cli + "client list")
+            if code == 0:
+                present = [name for name in clients if json.dumps(name) in output.splitlines()]
+                print(f"Registered test clients={present}")
+
+        return count == 2
+
+    retry(reattached, timeout=timeout)
+
+
+with subtest("restart the Iroh publisher and continue typing into the same shell"):
+    attached = cli + "terminals | grep -E '^main[[:space:]]+[0-9]+[[:space:]]+"
+    previous_pid = studio.succeed(attached + "2$'").split()[1]
+    studio.succeed("systemctl stop kade-peer-dev")
+    studio.wait_until_succeeds(attached + "0$'", timeout=timedelta(seconds=10))
+    studio.succeed("systemctl start kade-peer-dev")
+    wait_for_reattachment(previous_pid)
+
+    retry(lambda _: len(status()["waiting"]) == 1, timeout=timedelta(seconds=10))
+    for name in clients:
+        studio.wait_until_succeeds(
+            cli + f"client list | grep -Fx '\"{name}\"'", timeout=timedelta(seconds=45)
+        )
+
+    shell(laptop, "touch /tmp/blocked")
+    shell(desk, "echo $$ > /tmp/reconnected")
+    studio.wait_until_succeeds("cmp /tmp/pid-0 /tmp/reconnected", timeout=timedelta(seconds=15))
+    studio.fail("test -e /tmp/blocked")
+    for machine in clients.values():
+        machine.fail("journalctl -u desktop -o cat | grep 'device revoked'")
+
+with subtest("restart the workspace service and reconnect through the publisher"):
+    before = catalog(desk)
+    studio.succeed("systemctl restart kade-workspace-dev")
+    studio.wait_for_unit("kade-workspace-dev.service")
+    studio.wait_for_unit("kade-peer-dev.service")
+    after = catalog(laptop)
+    checks.assertNotEqual(after["epoch"], before["epoch"])
+    checks.assertEqual(after["windows"], before["windows"])
+
+
+with subtest("authorize the desktop over SSH, then type into the shell after SSH closes"):
+    studio.wait_for_unit("sshd.service")
+    desk.succeed(
+        "install -d -m700 -o dev /home/dev/.ssh",
+        "runuser -u dev -- ssh-keygen -q -t ed25519 -N '' -f /home/dev/.ssh/id_ed25519",
+    )
+    login = desk.succeed("cat /home/dev/.ssh/id_ed25519.pub").strip()
+    studio.succeed(
+        "install -d -m700 -o build /home/build/.ssh",
+        f"echo {quote(login)} > /home/build/.ssh/authorized_keys",
+    )
+    server_key = studio.succeed("cat /etc/ssh/ssh_host_ed25519_key.pub").strip()
+    desk.succeed(f"echo studio {quote(server_key)} > /home/dev/.ssh/known_hosts")
+    owner = "runuser -u build -- env XDG_RUNTIME_DIR=/run/user/$(id -u build) kade peer"
+    build_id = studio.succeed(f"{owner} id").strip()
+    desk_id = desk.succeed(f"{peer_command} id").strip()
+    checks.assertEqual(studio.succeed(f"{owner} devices").strip(), "")
+
+    palette(desk, "Add a machine")
+    keys(desk, "-k Tab -s 150 -d 10 'build@studio' -k Return")
+    studio.wait_until_succeeds(f"{owner} devices | grep -Fx {desk_id}", timeout=timedelta(seconds=55))
+    saved = f"{device_command} hosts list --json"
+
+    def has_reported_name(_):
+        hosts = json.loads(desk.succeed(saved))
+        return [host["label"] for host in hosts if host["key"] == build_id] == ["studio"]
+
+    retry(has_reported_name, timeout=timedelta(seconds=55))
+    studio.succeed("systemctl stop sshd.service")
+    selected = json.loads(desk.succeed(f"{device_command} --server studio api catalog"))
+    by_key = json.loads(desk.succeed(f"{device_command} --server {build_id} api catalog"))
+    checks.assertEqual(selected["host_name"], "studio")
+    checks.assertEqual(selected["epoch"], by_key["epoch"])
+    shell(desk, "id -un > /tmp/ssh-owner")
+    studio.wait_until_succeeds("grep -Fx build /tmp/ssh-owner", timeout=timedelta(seconds=25))
+    checks.assertEqual(studio.succeed(f"{owner} devices").strip(), desk_id)
+
+with subtest("pair once, reject reuse by a second device, and revoke a live subscription"):
+    forge.succeed("systemctl stop kade-peer-dev")
+    identity = "KADE_IDENTITY_FILE=/home/dev/pair.key"
+    admin = f"runuser -u dev -- env {identity} kade peer"
+    publish = (
+        f"--uid=dev --setenv=PATH=$PATH env {identity} kade peer serve "
+        "--direct-only --port 49153 --session-dir /run/kade-workspace-dev"
+    )
+    forge.succeed(f"systemd-run --unit=invite {publish} --pair-qr")
+    read = "journalctl -u invite -o cat | grep '^kadepair1[.]'"
+    forge.wait_until_succeeds(read, timeout=timedelta(seconds=15))
+    invite = forge.succeed(read).strip()
+    for machine in clients.values():
+        machine.succeed(f"umask 077; echo {quote(invite)} > /tmp/invite.ticket")
+    invited_host = catalog(desk, "invite")["host_name"]
+    checks.assertEqual(invited_host, "forge")
+    denied = laptop.fail(
+        f"{peer_command} api catalog < /tmp/invite.ticket 2>&1"
+    )
+    checks.assertIn("Pairing invitation", denied)
+    paired = desk.succeed(f"runuser -u dev -- env {device} kade peer id").strip()
+    if forge.succeed(f"{admin} devices").strip() != paired:
+        raise AssertionError("Expected only the desk in Forge's list of paired devices")
+
+    forge.succeed("systemctl stop invite", f"systemd-run --unit=paired {publish} --paired")
+    read = "journalctl -u paired -o cat | grep '^kade1[.]'"
+    forge.wait_until_succeeds(read, timeout=timedelta(seconds=15))
+    ticket = forge.succeed(read).strip()
+    desk.succeed(
+        f"echo {quote(ticket)} > /tmp/paired.ticket",
+        f"systemd-run --unit=watcher --uid=dev --setenv=PATH=$PATH env {device} "
+        "/bin/sh -c 'exec kade peer api watch < /tmp/paired.ticket > /tmp/catalog'",
+    )
+    desk.wait_until_succeeds("grep -q forge /tmp/catalog", timeout=timedelta(seconds=10))
+
+    forge.succeed(f"{admin} revoke {paired}")
+    desk.wait_until_succeeds("systemctl is-failed watcher", timeout=timedelta(seconds=10))
+    desk.succeed("journalctl -u watcher -o cat | grep 'device revoked'")
+    denied = desk.fail(
+        f"{peer_command} api catalog < /tmp/paired.ticket 2>&1"
+    )
+    checks.assertIn("device not allowed", denied)
+    if forge.succeed(f"{admin} devices").strip():
+        raise AssertionError("Forge still lists paired devices after revocation")
+    forge.succeed(cli + "terminals | grep '^main'")
