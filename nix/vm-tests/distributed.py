@@ -212,3 +212,155 @@ def expect_status(owner, waiting):
                 f"got controller={kind} with {len(observed['waiting'])} waiting attachments"
             )
         time.sleep(0.1)
+
+
+with subtest("check each desktop claim, queue change and shell handoff"):
+    attachments = {}
+    trace = Path("@controlTrace@").read_text().splitlines()
+    checks.assertGreaterEqual(len(trace), 2, "The trace must identify both attachments")
+
+    for index, line in enumerate(trace):
+        actor, command, owner, waiting = line.split()
+        palette(clients[actor], command + " pane control")
+        expect_status(owner, waiting)
+        if waiting != "-":
+            shell(clients[waiting], "touch /tmp/blocked")
+
+        if owner != "-":
+            shell(clients[owner], f"echo $$ > /tmp/pid-{index}")
+            studio.wait_until_succeeds(f"test -s /tmp/pid-{index}", timeout=timedelta(seconds=10))
+            studio.succeed(f"cmp /tmp/pid-0 /tmp/pid-{index}")
+        studio.fail("test -e /tmp/blocked")
+
+with subtest("switch one desktop to a second host and keep the other desktop on the first"):
+    palette(desk, "Next host")
+    shell(desk, "echo $$ > /tmp/on-forge")
+    forge.wait_until_succeeds("test -s /tmp/on-forge", timeout=timedelta(seconds=12))
+    studio.fail("test -e /tmp/on-forge")
+    error = studio.fail(cli + "client do window.new --client desk 2>&1")
+    checks.assertIn("Select this host", error)
+
+    palette(laptop, "Take pane control")
+    shell(laptop, "echo $$ > /tmp/on-studio")
+    studio.wait_until_succeeds("cmp /tmp/pid-0 /tmp/on-studio", timeout=timedelta(seconds=12))
+    forge.fail("test -e /tmp/on-studio")
+
+with subtest("preview a relative path on the second host and return to the same shell"):
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">'
+        '<rect width="160" height="160" fill="#14cf7b"/></svg>'
+    )
+    forge.succeed("mkdir /tmp/art", f"echo {quote(svg)} > /tmp/art/forge.svg")
+    for machine in [desk, studio]:
+        machine.fail("test -e /tmp/art/forge.svg")
+    shell(desk, r"cd /tmp/art && printf '\033[2J\033[5;1H\033[48;2;46;95;180m%-80s\033[0m\n' ./forge.svg")
+    wait_for_color(desk, "2e5fb4")
+    keys(desk, "-M alt -M shift -k q -m shift -m alt")
+    wait_for_color(desk, "14cf7b", origin="640,300")
+    keys(desk, "-k Escape")
+    wait_for_color(desk, "2e5fb4")
+    shell(desk, "echo $$ > /tmp/after-preview")
+    forge.wait_until_succeeds("cmp /tmp/on-forge /tmp/after-preview", timeout=timedelta(seconds=10))
+    palette(desk, "Previous host")
+
+
+with subtest("forward a private web service and return traffic over a reverse forward"):
+    studio.succeed(
+        "install -d /tmp/site && echo published > /tmp/site/build",
+        "systemd-run --unit=web --uid=dev --setenv=PATH=$PATH python3 -m http.server 8080 --bind 127.0.0.1 -d /tmp/site",
+    )
+    for service, command in [("forward", "forward 8080 18080"), ("reverse", "reverse 8081 18080")]:
+        desk.succeed(
+            f"systemd-run --unit={service} --uid=dev --setenv=PATH=$PATH env {device} "
+            f"/bin/sh -c 'exec kade peer {command} < /tmp/studio.ticket'"
+        )
+    for machine, port in [(desk, 18080), (studio, 8081)]:
+        machine.wait_until_succeeds(
+            f"curl -fsS --max-time 3 http://127.0.0.1:{port}/build | grep -Fx published",
+            timeout=timedelta(seconds=20),
+        )
+    desk.succeed("systemctl stop reverse forward")
+    studio.wait_until_fails(
+        "curl -fsS --max-time 3 http://127.0.0.1:8081/build", timeout=timedelta(seconds=10)
+    )
+    desk.fail("curl -fsS --max-time 3 http://127.0.0.1:18080/build")
+
+
+def paste_file(response):
+    keys(desk, "-M ctrl -M shift -k v -m shift -m ctrl")
+    wait_for_color(desk, accent, origin="760,350")
+    keys(desk, response)
+    wait_for_color(desk, accent, visible=False, origin="760,350")
+
+
+with subtest("cancel and confirm a file paste, then open the remote copy on the second desktop"):
+    palette(desk, "Take pane control")
+    desk.succeed("echo 'release notes' > /tmp/notes.txt")
+    desk.succeed(
+        "printf %s file:///tmp/notes.txt | " + gui(desk, "wl-copy --type text/uri-list >/dev/null 2>&1")
+    )
+    keys(desk, "'echo '")
+    paste_file("-k Escape")
+    studio.fail(cli + "capture main | grep notes.txt")
+
+    paste_file("-M ctrl -k Return -m ctrl")
+    studio.wait_until_succeeds(cli + "capture main | grep notes.txt", timeout=timedelta(seconds=12))
+    keys(desk, "' > /tmp/received' -k Return")
+    studio.wait_until_succeeds("test -s /tmp/received", timeout=timedelta(seconds=10))
+
+    remote = quote(studio.succeed("cat /tmp/received").strip())
+    studio.succeed(f"grep -Fx 'release notes' {remote}", f"touch -a -d @3600 {remote}")
+    studio.succeed(cli + f"open {remote} --client laptop")
+    studio.wait_until_succeeds(f"test $(stat -c %X {remote}) -gt 3600", timeout=timedelta(seconds=10))
+    keys(laptop, "-k Escape")
+
+with subtest("upload on one computer, download on the other and preserve existing files"):
+    desk.succeed("printf 'release\\000notes\\n' > '/tmp/new file.bin'")
+    source = desk.succeed(
+        f"{device_command} cp '/tmp/new file.bin' : < /tmp/studio.ticket"
+    ).strip()
+    download = f"{device_command} cp {quote(':' + source)}"
+    laptop.succeed(f"{download} /tmp/copy < /tmp/studio.ticket")
+    laptop.succeed("printf 'release\\000notes\\n' | cmp - /tmp/copy")
+
+    laptop.succeed("echo existing > /tmp/existing")
+    laptop.fail(f"{download} /tmp/existing < /tmp/studio.ticket")
+    laptop.succeed("grep -Fx existing /tmp/existing")
+
+
+def on_laptop(command):
+    return laptop.succeed(f"runuser -u dev -- sh -ec {quote(command)}")
+
+
+def check_download(directory):
+    saved = f"{directory}/notes"
+    copy = f"{download} {saved} < /tmp/studio.ticket"
+    laptop.succeed(copy, copy)
+    on_laptop(f"cmp /tmp/copy {saved} && echo edited > {saved}")
+    laptop.fail(copy)
+    on_laptop(f"grep -Fx edited {saved}")
+
+
+def check_no_stages(directory):
+    stages = on_laptop(f"find {directory} -name '.kade-copy-*' -print")
+    checks.assertEqual(stages.strip(), "")
+
+
+with subtest("download a file and a project to NFS without replacing local changes"):
+    laptop.wait_for_unit("nfs-server.service")
+    laptop.succeed("mkdir -p /mnt/projects && mount -t nfs4 127.0.0.1:/ /mnt/projects")
+    try:
+        check_download("/mnt/projects")
+        studio.succeed(
+            "runuser -u dev -- sh -ec 'mkdir /home/dev/project; cd /home/dev/project; "
+            "echo source > main; ln -s main current'"
+        )
+        tree = f"{device_command} cp -rT :/home/dev/project /mnt/projects/source < /tmp/studio.ticket"
+        laptop.succeed(tree, tree)
+        on_laptop("test ! -e /mnt/projects/source/project")
+        on_laptop(
+            'cd /mnt/projects/source && grep -Fx source main && test "$(readlink current)" = main'
+        )
+        check_no_stages("/mnt/projects")
+    finally:
+        laptop.succeed("umount /mnt/projects")
