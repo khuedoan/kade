@@ -181,3 +181,325 @@ You can also choose a new destination from a local shell.
 ```sh
 kade cp :/home/me/report.txt ./report.txt < host-key.txt
 ```
+
+## Copy files between machines
+
+Use a saved machine name or a public key for `HOST`. Saved names are case-insensitive.
+Give all sources on one machine. A leading `:` uses the remote host selected
+by `--server`, `-S`, or `KADE_SERVER`. With the local workspace selected, Kade
+reads a host key or private route from standard input instead. An explicit
+`HOST:` takes precedence. You can mix a leading `:`, a saved name, and a
+public key in one source list if they resolve to the same publisher. For a
+copy between two remote hosts, name at least one.
+
+Machine copies require compatible file services on each publisher. If the
+copy reports a protocol mismatch, update Kade on the host named in the error.
+Workspace commands such as `kade list` can still work with an older host.
+
+Use `studio:project/file` or `studio:~/project/file` for a path relative to
+the publisher's home directory. Use `studio:/srv/project/file` for an
+absolute path. Kade rejects parent components and other users' home names.
+The same write grants apply to both forms.
+
+```sh
+kade cp README.md LICENSE.md studio:
+kade cp -rT studio:/home/me/project ./project
+kade cp --progress studio:/home/me/report.txt laptop:
+kade -S studio cp ':/home/me/output/*.txt' ./reports/
+KADE_SERVER=studio kade cp report.txt :
+```
+
+Press **Ctrl+C** to cancel a copy. A canceled copy exits with status 130.
+On Unix, a copy canceled by SIGTERM exits with status 143. If the host may
+have published an upload, Kade reports that it cannot confirm the result.
+A confirmed result keeps its usual exit status.
+
+Use `HOST:` to upload each item into a private directory. The same device can
+repeat the same command to reuse those paths. To update a changed file in
+place, repeat the copy with `--replace`. For a recursive copy, use
+`-r --refresh`. Keep the source paths and their order the same. Use a
+different source path to save a separate private copy. For a named destination,
+give its publisher a write grant. For a managed SSH publisher,
+see [Allow named uploads on an SSH host](host-setup.md#allow-named-uploads-on-an-ssh-host).
+Use an absolute directory path with no symbolic links. By default, the
+publisher account must own the directory and have exclusive write access.
+For example, an owned directory with mode `0755` can receive
+a grant. On macOS, the directory can have an
+access control list that only denies access, as in Downloads. Kade refuses
+an extra access grant or a replacement that would remove a file’s access
+control list. If a system path uses a symbolic link,
+get the physical path with `pwd -P` inside the directory.
+
+```sh
+mkdir -m 700 "$HOME/incoming"
+kade peer serve --paired --write-dir "$HOME/incoming"
+```
+
+Use the directory path to keep the source name. Specify a child path to set a
+new name. Select the narrowest grant that lets you do the work.
+
+- `--write-dir DIR` lets a device name a file in DIR. The device can also
+  select a direct child directory to receive the file under its source name.
+  On Unix, DIR can be a sticky temporary directory owned by the system or
+  your account. You can only replace files that your account owns. This
+  exception does not apply to tree grants.
+- `--write-tree DIR` also lets a device select existing subdirectories
+  at any depth below DIR. Kade checks ownership and access at each step.
+- `--write-group-tree DIR` also permits group writes to owned directories and
+  files if the publisher account belongs to their group.
+
+Each authorized device can use the grants. If grants overlap, the most specific
+one applies, even when that directory is unavailable. A failed check stops
+uploads to that location only. Kade checks the directory again on each upload.
+The grant applies to the configured path. If a build moves the output directory
+to a backup and creates a new one at that path, the next upload uses the new
+directory after the access checks pass. If the directory changes during an
+upload, Kade stops publication to that location. Retry the copy after the build.
+
+For the background publisher that `kade peer invite` or desktop SSH starts,
+run these commands as the publisher account on the host. Use an existing
+directory.
+
+```sh
+mkdir -m 700 "$HOME/incoming"
+kade peer uploads allow dir "$HOME/incoming"
+kade peer uploads list
+```
+
+The `dir` kind applies the rules for `--write-dir`. On Unix, use `tree` for
+`--write-tree` or `group-tree` for `--write-group-tree`. By default, the
+publisher discards the grant when it stops. To keep the grant when the
+invitation publisher restarts, add `--remember` to the `allow` command.
+You can use the same command to save an active grant of the same kind.
+
+```sh
+kade peer uploads allow dir "$HOME/incoming" --remember
+kade peer uploads list --remembered
+kade peer uploads withdraw "$HOME/incoming"
+```
+
+You can list saved grants and withdraw them while the publisher is stopped.
+Withdraw a grant before you change its kind. After withdrawal, an enclosing
+grant can still apply to the directory. If you remember a grant that
+contains another grant, remember the inner grant first. The invitation
+publisher checks access to each saved directory when it starts and on each
+upload. A saved grant applies only to the invitation or desktop SSH publisher
+for that device identity.
+
+Withdrawal waits for publication already in progress. A waiting copy stops
+if you withdraw its grant or add a more specific grant for its destination.
+Start a new copy to use the new grant.
+
+For `kade peer serve`, start the publisher again without a grant to withdraw it.
+
+```sh
+kade cp report.txt studio:/home/me/incoming/
+kade cp draft.txt studio:/home/me/incoming/report-draft.txt
+kade cp --replace report.txt studio:/home/me/incoming/report-draft.txt
+kade cp --replace index.html main.css studio:incoming/
+kade cp 'studio:/home/me/output/report[0-9]*.txt' ./reports/
+```
+
+Use an existing directory for multiple sources. Quote remote patterns so the
+publisher selects the files. A pattern accepts `*`, `?`, and character
+classes such as `[a-z]` or `[!0-9]` in each path component. Start a component
+with a dot to match a hidden name. When a component contains brackets and no
+`*` or `?`, Kade first looks for the exact name. The pattern
+`'studio:[slug]/*.tsx'` selects matching files inside an existing `[slug]`
+directory. Use `--wildcard` to expand brackets even when the exact name exists.
+Use `--literal` to read the whole source path as text. Kade skips symbolic
+links when it expands a pattern. Kade rejects a pattern with no matches.
+The [copy limits](#copy-limits) also apply to downloads and copies between hosts.
+Use `-r` for directories.
+
+On Unix, an explicit source can be a symbolic link to a regular file or
+directory. The copy uses the link's name and the target's contents. Use
+`-r` for a directory target. By default, use a path without linked parents.
+
+Use `--follow-parents` to resolve a linked parent in an explicit Unix source
+or a local destination. The option also accepts a local link to a destination
+directory. Kade writes inside that directory and keeps the link. With `-T`,
+the destination itself must be an ordinary file or directory, or a new name.
+In a remote pattern, Kade resolves the directory
+before the first wildcard. It skips links in the results. This option cannot
+change a publisher grant or replace a link at the final destination.
+
+```sh
+kade cp --follow-parents 'studio:current/reports/*.txt' ./latest/reports/
+```
+
+A recursive Unix copy keeps the exact target text of each symbolic link in
+the tree. This includes dangling links and cycles. A target can contain up to
+4,096 bytes, subject to the receiving filesystem's limit.
+
+Review the targets before you use `--allow-external-links`. This option permits
+absolute targets and relative targets that can leave the copied tree. A virtual
+environment with an absolute Python link needs this option. If the source
+contains an external link, Kade stops before it sends the tree and names the
+link. The receiver also checks the links. A dangling link can need this option
+if an existing destination entry can redirect it.
+
+Kade skips FIFOs, sockets, and devices inside the tree. An explicit source of
+one of these types causes an error.
+
+When the destination is an existing directory, Kade keeps the source
+name inside it. A trailing slash requires that directory to exist. For
+an upload, select a directory within the publisher's grant. The same
+access rules apply to each child directory.
+
+Use `-T` (`--no-target-directory`) with one source to give the copy an
+exact name. This lets you repeat the same command after it creates a
+directory. Without `-T`, the second copy goes inside that directory.
+Use an existing directory for a recursive wildcard.
+
+When `kade cp` creates or replaces a file, it keeps the source modification
+time to the precision of the destination filesystem. This applies to uploads,
+downloads, and copies between hosts. On Unix filesystems that store permission bits, new files have mode `0600`, or
+`0700` if the source has owner execute permission. By default, a replacement
+also keeps the destination file's group and other read and execute permissions.
+
+Use `--group-writable` for a local Unix download to an owned project that
+permits writes by one of your groups. For example, the project can have
+mode `0775` and its files can have mode `0664`. This option keeps group
+write access on replaced files. Use `--write-group-tree` on the publisher
+for the corresponding upload. Neither option allows writes to existing
+files or directories that anyone can change. In a sticky temporary directory
+owned by the system or your account, you can replace your own files.
+
+Use `--preserve-mode` to copy all nine ordinary Unix permission bits on
+regular files. With `-r`, the flag also keeps directory modes on downloads
+and named uploads. New directories have mode `0700` by default. Directories
+in `HOST:` uploads stay private. A replacement keeps the owner and group of
+the destination file.
+Both ends of the transfer must support directory mode preservation.
+
+On Linux, FAT32, exFAT and SMB mounts can set the same permissions for all
+files. On these mounts, readers of the destination folder can also see
+unfinished copies. Kade accepts fixed permissions only when the account owns
+the temporary entries, only that account can write to them and their access
+is no wider than the parent folder allows. The mount can override
+`--preserve-mode`.
+
+For private files, use a private destination. On FAT32 and exFAT, the mount
+options `dmask=0077,fmask=0177` restrict access to the owner. On SMB, check
+the server's access rules as well as the mount permissions.
+
+By default, Kade keeps readable, owned files with matching contents and adds
+missing entries to directories. A retry keeps existing permissions and file
+modification times. Copies that merge directories keep owned symbolic links
+with identical target text. Different file contents or link targets cause an
+error. Use `--replace` without `-r` to replace regular files. For multiple files, select an
+existing destination directory. Use `-r --refresh` to update files when the
+contents or copied attributes differ and to update changed symbolic links.
+In a Unix download or named upload, refresh can also replace a regular file
+with a symbolic link, or a symbolic link with a regular file, inside the tree.
+Refresh keeps unrelated entries. Use
+`--preserve-mode` with refresh to update the ordinary permission bits on
+copied files and directories. On Unix, downloads and named uploads can
+refresh existing files and directories if the receiver account owns them.
+Group and other users must have no write permission. On macOS, these entries
+must also have no extended access control list.
+On Unix, a download or named upload can keep or replace an owned writable file
+with multiple hard links. A replacement updates the copied name and keeps the
+contents and permissions of the other names. Inside a copied tree, Kade keeps
+matching read-only files with multiple hard links. A change to the contents or
+type of such a file stops the copy. A directory conflict stops every copy.
+
+```sh
+kade cp -rT --refresh studio:/home/me/project ./project
+kade cp -r --refresh ./project studio:/home/me/incoming/
+kade cp -r --preserve-mode ./site studio:/home/me/incoming/
+```
+
+Kade receives and checks the entire batch before it publishes any destination.
+A merge conflict or access error inside a tree identifies the relative entry
+that failed.
+A missing or unreadable source, a destination conflict found during these
+checks, or cancellation before publication leaves the destination entries
+as they were. Kade uses temporary storage beside the destination during these
+checks. For a copy between hosts, each host must allow your device. Your device
+streams the data between the hosts.
+
+If an upload stops because the publisher crashes, the publisher checks for
+unfinished uploads when it starts again. It removes temporary files only
+when it can verify the publisher, the destination directory and the upload.
+This check includes folders below a directory grant. If the volume is offline
+or the directory has changed, the temporary files can remain. Kade leaves a
+folder in place if it cannot verify the ownership marker. For a named upload,
+Kade keeps the recovery record and tries again at the next start. The record
+does not restore permission to upload.
+
+Kade prints the paths to standard output after the batch succeeds. Progress
+goes to standard error. Press **Ctrl+C** to cancel before publication.
+The operating system renames entries one at a time. A crash, filesystem error,
+or external change during publication can leave some entries in place.
+Some filesystems cannot move an entry and check that its name is free in
+one step. On Linux, Kade then uses a hard link for a new file when possible.
+On NFS, Kade reserves an empty directory for a new folder. On Mac volumes
+such as exFAT, Kade reserves a file name with a symbolic link to itself.
+You cannot read a partial file through this link.
+If the receiver stops between these steps, the link or an empty directory can
+remain. A link at the file destination blocks a retry. Remove the link only
+if you know that the interrupted copy created it. Then repeat the command.
+When Kade detects a publication failure, it identifies the destination entry.
+If the copy already published entries, Kade reports the count. Moving a whole
+directory in one rename counts as one entry. When Kade must copy a directory
+entry by entry, it counts each new file and directory.
+If publication stops or the upload receipt is lost, repeat the command to
+confirm matching entries and finish the remaining writes.
+
+To read from a filesystem block, pass its ID with `--block`. Give one or more
+regular files relative to the block root and a local destination. A block
+supplies file contents only. A source with no host prefix uses the selected
+workspace, which defaults to the local host. If a retry finds a file with
+the same contents, it keeps the file. Use `--replace` without `-r` to replace regular files.
+
+```sh
+kade cp --block "$id" src/main.rs main.copy.rs
+kade -S studio cp --block "$id" src/main.rs main.copy.rs
+kade cp --block "$id" studio:src/main.rs ./checkout/
+```
+
+Use the device that opened the remote block. The publisher must still grant
+access. The block keeps its original directory handle if the path moves.
+Kade rejects absolute paths, parent components and links outside that directory.
+
+### Copy limits
+
+Before sending a folder, Kade lists its entries and measures each file.
+It skips names added after this step. If a file grows, Kade reads up to
+the initial length. This also applies to files you copy individually.
+If a listed file disappears, is replaced before Kade opens it again, or
+becomes too short, the copy fails. Retry to copy the new version.
+Kade can still read changes made in place. Stop writes first if you need
+all files to represent the same point in time.
+
+A batch can have up to 2,048 sources and 16 GiB of transfer data. One file or folder can use the full budget.
+Kade checks the total size before it stages files or sends their contents. The check counts the logical size of sparse files.
+A folder archive includes file contents, headers, and padding. Update Kade on all devices if the copy service is unavailable.
+
+If the destination reports free space, Kade checks that the download batch fits before it requests file data.
+For uploads and transfers between hosts, the receiving host checks each item before it accepts that item's data.
+Other writes can use the space after the check. The filesystem can allocate extra space for small files and directories.
+
+The folders in a batch can have up to 131,072 entries and 32 MiB of entry paths in total. Each entry path can have up to 96 levels and 4,096 UTF-8 bytes. The host filesystem can have shorter path limits.
+
+Kade extracts folder data into a temporary directory beside the destination.
+It requests owner-only access. Linux mounts with fixed permissions can allow
+other users to read this directory. Neither machine needs space for a
+separate archive. The destination needs room for all entries until Kade
+finishes checking the batch.
+
+An inline preview can read up to 8 MiB. A clipboard image upload can send up to 64 MiB. You can drop up to eight paths into a desktop terminal at a time.
+
+## Drag a file between terminals
+
+Drag a file or folder from **Insert host path** onto a live terminal. You can
+also drag the download icon from a file pane or a saved download notice. On the same host, Kade inserts the quoted path. For a
+different remote host, check the source and destination and press **Ctrl+Enter**.
+The copy passes through this computer. Neither host receives the other
+host's credentials.
+
+For a drop from a remote host onto a local terminal, Kade saves a private
+temporary copy and inserts its quoted path. The copy stays available until
+you quit Kade. Press **Esc** to stop a transfer.
