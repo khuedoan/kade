@@ -247,3 +247,191 @@ If a block name starts with a dash, put `--` before the name. For example, use `
 Use `kade capture "$block_id" --to-cursor` to read the text before the cursor in a live block. The capture excludes the cell under the cursor and the rest of the screen. When the last column is full and the next character will wrap, the capture includes that last character.
 
 Add `--screen` to leave out scrollback. Select `--format vt` or `--format html` to keep formatting in the selected range. Use `kade wait --help` and `kade capture --help` for the complete command syntax.
+
+## Start a block or job
+
+Use these options with `run`, `window new`, and `window split`. Put options before `--`. The host runs the command and its arguments directly. A window or split opens a shell if you omit the command.
+
+On macOS, the default shell starts as a login shell and keeps the host's choice
+of `SHELL`. To start a different shell, pass its executable after `--`.
+
+On Unix, the host reads PATH from the host account's login shell for direct
+program launches. This also applies to workspace actions and the configured
+startup command. The host uses its inherited PATH if it cannot read the login
+PATH or the shell is unsupported. Use `--env PATH=VALUE` to set PATH for one
+launch. After a profile change, run `kade config reload` on the host.
+
+| Option | Effect |
+| --- | --- |
+| `--cwd DIR` | Sets the starting directory. By default, a split uses the anchor shell's directory. A new window in the same session uses the calling block's directory. Otherwise, the host uses its default directory. A separate job uses the CLI's current directory. |
+| `--env NAME=VALUE` | Sets a variable for this process. Repeat as needed. Use `--env NAME` to copy a variable from the CLI environment. Kade does not save these values for restart. |
+| `--label TEXT` | Sets a block label of up to 64 UTF-8 bytes. The ID stays the same. Kade saves labels for interactive shells. |
+| `--focus` | New windows and splits select the new block by default. Use `--focus=false` to keep the current selection. Use `--focus` to ask connected desktop clients to show the new block. |
+| `--keep-open` | Keeps the final screen after the command exits. Press Enter to close the block. This option requires a command. |
+| `--wait` | Prints the creation result, waits for the process to exit, and returns its exit status. This works with `--keep-open`. |
+
+Use `kade block rename ID "Build logs"` to change a block label. Pass an empty string to clear it. Use **Copy block ID** in the desktop command palette to get the ID.
+
+Use `kade block close FIRST SECOND` to close two panes in one tab. One `kade undo` restores them together. If you close the last pane, Undo restores the tab too. Kade rejects a selection that includes different tabs or a detached block. Placed pane close requires workspace protocol 27.
+
+Undo restores each live pane beside its closest available neighbor in the original tab. It restores the old split direction and divider share where possible. It keeps later moves and divider edits in the tab. A floating pane can return to its previous layer if the tab has room for it.
+
+Use `block place` for a detached pane and `block move` for a pane in a tab. Choose `left`, `right`, `up` or `down`. Set `--anchor` to the destination pane to split. If you omit it, Kade splits the first other pane. Set `--percent` to give the moved pane 1 to 99 percent of the split.
+
+If the moved pane had focus in its tab, Kade follows it to the destination tab. Use `block move --keep-focus` to keep the selection in the destination tab.
+
+Both commands print a [placement receipt](api.md#placement-replies). Each invocation starts a new move. To retry after a lost reply, specify the same `--request-id` and the same arguments on both attempts. Use a new 32-digit hexadecimal ID for each new move.
+
+Use `block swap FIRST SECOND` to exchange two blocks. Their windows may differ. Both windows must belong to the same session or both be ungrouped. This form requires protocol 27. The form `block swap WINDOW FIRST SECOND` still works on older hosts when both blocks are in the same layer of the specified window. If you lose a reply, check the catalog. Each CLI invocation starts a new swap. For exact retries, use [the swap API](api.md#swap-two-blocks).
+
+From a block in a host window, use `window split` to split the current block. From outside a window, specify the window ID and anchor block ID or use `--block ID`. Choose `right` (default), `left`, `up`, `down`, or `best-fit`. Best fit splits to the right when the anchor has at least twice as many columns as rows. Otherwise it splits down. Use `--percent N` to give the **new block** 1 to 99 percent of the space. If you omit the percentage, Kade uses the host split policy. With automatic balancing, adding a third column can give each column one third. Use `--percent 50` to split the selected space into equal halves and keep the outer dividers in place.
+
+Use `--group-with BLOCK` to split beside a group. Kade finds the smallest branch that contains the anchor and the second block. The two blocks must be in the same layer. This works with `window split`, `run --split`, `block place`, and `block move`. For example, if a tab contains two stacked panes, this adds a column beside both panes and keeps the divider between them.
+
+```sh
+kade window split "$tab" "$top" right --group-with "$bottom" --percent 30
+```
+
+Use `--layout JSON` to start several panes on the selected side in one operation. The percentage applies to the whole new layout. Without a percentage, a layout with several panes gets half the selected space. Set `cwd`, `argv`, and `options` on each pane in the JSON. Panes without `cwd` inherit the anchor's working directory. The split keeps the current selection by default. Set a pane's `options.focus` to `true` to select that pane. To retry after a lost reply, reuse `--request-id` and the same split target and layout.
+
+With `window new --layout`, panes without `cwd` inherit the current terminal's working directory when the new window opens in the same session.
+
+Run these examples from the project directory in a host window.
+
+```sh
+kade window new --cwd "$PWD" --label Tests --env COLOR=1 --keep-open -- make test
+kade window split left --percent 30 --label Logs --focus -- tail -f build.log
+kade run --split best-fit --percent 40 --wait -- make check
+```
+
+`run` prints the terminal handle. By default the job runs outside a window. Add `--split DIRECTION` to run beside an anchor, or `--session NAME` to open a new window in that session. Use `wait ID` or `capture ID` to check the result.
+
+Use [`kade.ui.choose`, `kade.ui.input`, or `kade.ui.confirm`](desktop-control.md#ask-a-question-from-a-host-script) to ask for a reply from a connected desktop in a `kade lua` script.
+
+## Stream workspace events
+
+Run `kade events` to watch session creation, rename, close, restore, and
+deletion on the selected host. Use `-s SESSION` or `--session SESSION` to
+include pane and provider events for one session. Specify a name, a full ID, or a unique
+ID suffix. If the name matches more than one session, use a full ID. The
+subscription follows the same ID after a rename or Undo.
+
+Use `--all` to include all events from the stream, such as desktop connections
+and terminal exits. Use `--json` for one compact event object per line.
+The command flushes each line as soon as it writes the event. Use
+`--timeout DURATION` to limit startup. The default is `10s`. A live stream
+has no time limit. Press **Ctrl+C** to stop, or wait for the host to disconnect.
+A clean disconnect writes a diagnostic to standard error and exits successfully.
+
+```sh
+kade events
+kade events --server Tower --session Build
+kade events --all --json | jq -c 'select(.kind == "child_exit")'
+```
+
+See [workspace events](events.md) for event names and fields.
+
+## Subscribe to events from Lua
+
+Use `kade.events()` for complete catalog snapshots. Use `kade.subscribe()` for individual events, including the start and exit of a short program between snapshots. The subscription is ready when the function returns. Call the returned iterator to wait for the next event. A terminal event has the name in `pane` and a process address in `process`. Use `pane:matches(event.process)` to ignore events from another instance with the same name.
+
+```lua
+local next_event = kade.subscribe()
+local job = kade.run { argv = {"make", "test"} }
+for event in next_event do
+    if event.kind == "child_exit" and job.block:matches(event.process) then
+        print(event.code)
+        break
+    end
+end
+```
+
+| Event `kind` | Other fields |
+| --- | --- |
+| `pane_created`, `pane_closed`, `pane_restored`, `bell` | `pane`, `process`, and `session` if the pane belongs to a session |
+| `pane_transferred` | `pane`, `process`, `previous_session`, and `session` if the pane enters a named session |
+| `title_changed`, `pwd_changed` | `pane`, `process` and the program's `title` or `pwd` report, limited to 2,048 UTF-8 bytes. The directory can be a file URI. |
+| `child_exit` | `pane`, `process`, `code` |
+| `session_created`, `session_renamed`, `session_closed`, `session_restored`, `session_deleted` | `session` (ID), `name` |
+
+Closing a block hides it during the undo period. Its child can exit later. The host disconnects a subscriber if its queue of 128 events fills. Subscribe again and call `kade.catalog()` to read the current state.
+
+## Find a development server
+
+Run `kade block ports BLOCK` to see the TCP listeners of one live Linux block. Replace `BLOCK` with the block ID. To watch the current block, run this script with `kade lua`.
+
+```lua
+local pane = kade.block(kade.whoami().block)
+for event in kade.subscribe({ ports = pane }) do
+    if event.kind == "ports_changed" then
+        for _, server in ipairs(event.ports) do
+            print(server.process, server.pid, server.port)
+        end
+    end
+end
+```
+
+The first event gives the current list. Kade checks for changes once per second while the subscription is active. A service that stops between checks can be missed. For a single check from Lua, use `kade.request({op = "terminal.ports", terminal = kade.whoami().process}).records[1]`.
+
+The list is a best effort. It requires access to Linux procfs for the block process and its children. Each check examines up to 128 processes, 1,024 threads, 4,096 file descriptors, and 16,384 TCP entries per address family. It returns up to 64 listeners. Detached processes, separate network namespaces, and inaccessible entries can be absent. The check does not connect to the service or authorize a [port forward](remote-access.md#forward-a-tcp-port).
+
+## Set up coding agents
+
+Use `kade skill setup --dry-run` to list changes. By default Kade checks for each agent's executable or configuration directory. Specify `--agent claude`, `--agent codex`, `--agent pi`, or `--agent opencode` to select agents. Repeat the option or use `--agent all`. If no agent is detected, Kade installs only the shared guide in `~/.agents/skills/kade`. Add `--json` to `setup`, `status` or `remove` to report the scope and file changes.
+
+```sh
+kade skill setup --agent codex --dry-run
+kade skill setup --agent codex
+```
+
+The installed [Kade skill](agent-skill.md) reads `kade skill show` so it follows the installed version of the CLI. The Claude Code and Codex hooks give the agent the current block ID. The hook adds a short Kade reminder only when `KADE_BLOCK` is set and `KADE_SOCKET` refers to a socket. Restart the agent after setup. In Codex, use `/hooks` to review the commands before you trust them.
+
+| Agent | Default skill directory | Hook |
+| --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/hooks) | `~/.claude/skills/kade` | `SessionStart` and `Stop` in `~/.claude/settings.json` |
+| [Codex](https://developers.openai.com/codex/hooks) | `~/.agents/skills/kade` | `SessionStart` and `Stop` in `~/.codex/hooks.json` |
+| [Pi](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md) | `~/.pi/agent/skills/kade` | `~/.pi/agent/extensions/kade.ts` |
+| [OpenCode](https://opencode.ai/docs/plugins/) | `~/.config/opencode/skills/kade` | `~/.config/opencode/plugins/kade.js` uses the experimental system prompt hook. |
+
+Use `--project` inside a Git checkout to manage guides only. Codex, Pi and OpenCode share `.agents/skills/kade`. Claude Code uses `.claude/skills/kade`. The project never installs executable hooks or changes account settings. Removing a shared project guide affects all three agents.
+
+Use `kade skill setup --session-naming` to ask agents to name a session after its task. This preference is off by default. Kade keeps the installed choice on each subsequent setup. Use `--session-naming=false` to turn it off. An agent must read the guide and be permitted to run the rename command.
+
+Claude Code, Codex and Pi can register saved conversations for host restart. See [Restore a saved conversation](session-restore.md#restore-a-saved-conversation).
+
+Kade changes only matching hooks in the JSON files. It stops if a skill or extension at the target path differs from the bundled file. To uninstall the Codex integration, preview the changes with `kade skill remove --agent codex --dry-run`. Then run `kade skill remove --agent codex`.
+
+## Run a named action
+
+The CLI reads [`config.lua`](configuration.md) on each call. You can run an existing action by name. To accept arguments, give the action an `args` table and a `run` function.
+
+```lua
+return {
+    actions = {
+        ["Show history"] = {
+            args = {
+                format = { type = "string", default = "oneline" },
+                count = { type = "integer", default = 5 },
+                submit = { type = "boolean", default = false },
+            },
+            run = function(ctx)
+                local a = ctx.args
+                assert(a.format == "oneline" or a.format == "short")
+                assert(a.count > 0)
+                local command = "git log --pretty=" .. a.format .. " -n " .. a.count
+                return { send = command .. (a.submit and "\r" or "") }
+            end,
+        },
+    },
+}
+```
+
+```sh
+kade action "Show history" --block main format=short count=3 submit=true
+```
+
+This example sends `git log --pretty=short -n 3` and a carriage return to `main`. Inside a hosted block, omit `--block` to use `KADE_BLOCK`. The CLI sets `ctx.pane` to the explicit selector or the current terminal handle and leaves `ctx.host` unset. It accepts up to 64 KiB of UTF-8 text for `send`. A `command` result requires Kade desktop.
+
+Use a string, a signed 64-bit integer, or a boolean (`true` or `false`). Quote arguments that contain spaces. Kade rejects unknown or repeated arguments. For a single value, supply the argument if it has no `default`. For a list of choices, pass the ID unless the action permits other text. With `multiple = true`, pass a JSON array of unique IDs in list order, for example `'checks=["code","tests"]'`. Omit the argument to use the items marked `selected`, or pass `'checks=[]'` to clear the selection. [Desktop actions](configuration.md#ask-for-input-in-a-desktop-action) can ask for arguments and confirmation. The CLI skips those prompts.
+
+[Run and capture a job](../getting-started/hosted-job.md)
