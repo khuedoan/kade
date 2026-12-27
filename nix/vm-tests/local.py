@@ -391,3 +391,148 @@ with subtest("grant named uploads through the installed publisher only after con
     checks.assertEqual(host.succeed(f"cat {publisher_unit}"), granted_unit)
     host.succeed(f"{pair} --yes", named_upload(inbox), named_upload(second_inbox))
     checks.assertEqual(host.succeed(f"cat {publisher_unit}"), granted_unit)
+
+with subtest("use the saved host after Linux boots with SSH access removed"):
+    remote_manager = f"user@{user_ids[remote]}.service"
+    saved_catalog = f"{local_cli} --server {shlex.quote(label)} api catalog"
+    remote_grants = account_command(remote, uploaded, "peer", "devices")
+    authorized_keys = f"{target_ssh}/authorized_keys"
+    boot_id = "cat /proc/sys/kernel/random/boot_id"
+    previous_boot = host.succeed(boot_id)
+    checks.assertEqual(json.loads(workspace("server", "check"))["epoch"], packaged_workspace)
+    host.succeed(account_command(remote, "rmdir", build))
+    host.succeed(f"mv {authorized_keys} {authorized_keys}.saved")
+    try:
+        host.shutdown()
+        host.start()
+        host.wait_for_console_text(r"Started backdoor\.service", timeout=timedelta(minutes=15))
+        checks.assertNotEqual(host.succeed(boot_id), previous_boot)
+        host.wait_for_unit(remote_manager, timeout=timeout)
+        restarted = workspace_ready(remote)
+        checks.assertNotEqual(restarted["epoch"], via_label["epoch"])
+        host.wait_for_unit(publisher, user=remote, timeout=timeout)
+        checks.assertEqual(json.loads(host.succeed(saved_catalog))["epoch"], restarted["epoch"])
+        checks.assertEqual(host.succeed(remote_grants).splitlines(), [device])
+        checks.assertIn("unavailable", host.fail(f"{named_upload(build)} 2>&1"))
+        host.succeed(named_upload(inbox), named_upload(second_inbox), named_upload(nested), named_upload(shared))
+        host.succeed(account_command(remote, "mkdir", build), named_upload(build))
+        host.succeed(f"cmp {source_file} {shlex.quote(build + '/kade-named-upload.txt')}")
+    finally:
+        host.succeed(f"mv {authorized_keys}.saved {authorized_keys}")
+    host.wait_for_unit("sshd.service")
+    host.wait_for_unit("kade-workspace-dev.service")
+    host.wait_until_succeeds("test -S /run/kade-workspace-dev/tty.sock")
+    packaged_workspace = json.loads(workspace("server", "check"))["epoch"]
+
+with subtest("restart the publisher with the updated executable and keep its grants"):
+    host.succeed(f"{remote_systemctl} stop {unit}")
+    host.fail(f"{remote_systemctl} is-active {publisher}")
+    host.succeed(f"{upgrade} --yes")
+    current = workspace_ready(remote)
+    host.wait_for_unit(publisher, user=remote, timeout=timeout)
+    host.succeed(f"cmp {updated} {uploaded}")
+    checks.assertEqual(json.loads(host.succeed(saved_catalog))["epoch"], current["epoch"])
+    checks.assertEqual(host.succeed(remote_grants).splitlines(), [device])
+    host.succeed(named_upload(inbox), named_upload(second_inbox), named_upload(nested))
+
+with subtest("revoke a named upload grant without revoking device access"):
+    host.succeed(f"{pair} {shlex.join(['--write-dir', second_inbox])} --yes")
+    checks.assertIn("--write-tree", host.fail(f"{named_upload(nested)} 2>&1"))
+    require_upload_grant(inbox)
+    host.succeed(named_upload(second_inbox))
+    host.succeed(f"{pair} --clear-write-dirs --yes")
+    require_upload_grant(second_inbox)
+    host.succeed(account_command(installer, "kade", "cp", source_file, f"{label}:"))
+    checks.assertEqual(json.loads(host.succeed(saved_catalog))["epoch"], current["epoch"])
+    checks.assertEqual(host.succeed(remote_grants).splitlines(), [device])
+    host.succeed(f"cmp {source_file} {shlex.quote(inbox + '/kade-named-upload.txt')}")
+
+with subtest("keep the saved device revoked across restarts and remove only Kade startup"):
+    host.succeed(account_command(remote, uploaded, "peer", "revoke", device))
+    host.succeed(f"systemctl restart {remote_manager}")
+    workspace_ready(remote)
+    host.wait_for_unit(publisher, user=remote, timeout=timeout)
+    checks.assertEqual(host.succeed(remote_grants).strip(), "")
+    checks.assertIn("device not allowed", host.fail(f"{saved_catalog} 2>&1"))
+
+    for _ in range(2):
+        host.succeed(f"{local_cli} server uninstall {destination} --yes")
+    host.fail(f"{remote_systemctl} is-active {publisher}", f"{remote_systemctl} is-enabled {publisher}")
+    host.succeed(f"test ! -e {publisher_unit} && test ! -L {publisher_unit}", f"cmp {updated} {uploaded}")
+    host.succeed(f"loginctl show-user -p Linger {remote} | grep -Fx Linger=yes")
+    checks.assertEqual(host.succeed(remote_grants).strip(), "")
+
+with subtest("a signed channel installs a fresh host and connects by its saved label"):
+    channel_ssh = f"/home/{channel_user}/.ssh"
+    feed = "/var/lib/kade-test-feed"
+    host.succeed(
+        f"install -d -m700 -o {channel_user} {channel_ssh}",
+        f"install -m600 -o {channel_user} {source_ssh}/id_ed25519.pub {channel_ssh}/authorized_keys",
+        f"install -d {feed}",
+        f"cp -r /etc/kade-test-feed/. {feed}/",
+        f"chmod u+w {feed}/stable",
+    )
+    signed_cli = account_command(installer, "kade-channel-test", deadline=3 * timeout)
+    fresh = f"ssh://{channel_user}@127.0.0.1"
+    install_channel = f"{signed_cli} server install {fresh} --channel stable --label 'Channel VM' --user --yes"
+    executable = f"/home/{channel_user}/.kade-ssh/kade"
+    host.fail(f"test -e {executable}")
+    host.succeed(install_channel)
+    first_run = workspace_ready(channel_user)["epoch"]
+    channel_catalog = f"{local_cli} --server 'Channel VM' api catalog"
+    checks.assertEqual(json.loads(host.succeed(channel_catalog))["epoch"], first_run)
+    host.succeed(f"cmp /run/current-system/sw/bin/kade {executable}", install_channel)
+    checks.assertEqual(json.loads(host.succeed(channel_catalog))["epoch"], first_run)
+    authorized = host.succeed(account_command(channel_user, executable, "peer", "devices"))
+    checks.assertEqual(authorized.splitlines().count(device), 1)
+
+with subtest("a signed channel upgrades a stopped host without the previous executable"):
+    cpu = host.succeed("uname -m").strip()
+    target = f"linux-host-{cpu}.json"
+    offer = f"{feed}/stable/{target}"
+    upload = f"{signed_cli} server install {fresh} --channel stable --user"
+    channel_systemctl = account_command(channel_user, "systemctl", "--user")
+    previous_release = f"{feed}/releases/2/{target}"
+    next_release = f"{feed}/releases/3/{target}"
+    previous = json.loads(json.loads(host.succeed(f"cat {previous_release}"))["payload"])
+    current = json.loads(json.loads(host.succeed(f"cat {next_release}"))["payload"])
+    checks.assertEqual((previous["sequence"], current["sequence"]), (2, 3))
+    checks.assertNotEqual(previous["sha256"], current["sha256"])
+    receipt = f"/home/{channel_user}/.kade-ssh/release.{previous['sha256']}.json"
+    artifact = f"{feed}/artifacts/{current['sha256']}"
+    host.succeed(f"install -m644 {next_release} {offer}")
+
+    denied = host.fail(f"{upload} </dev/null 2>&1")
+    checks.assertIn("Use --yes to confirm SSH service setup", denied)
+    denied = host.fail(f"{upload} --yes 2>&1")
+    checks.assertIn("Stop the Kade user service", denied)
+    checks.assertEqual(workspace_ready(channel_user)["epoch"], first_run)
+    host.succeed(f"cmp /run/current-system/sw/bin/kade {executable}")
+
+    host.succeed(f"{channel_systemctl} stop {unit}")
+    host.succeed(account_command(channel_user, "sh", "-c", f"printf invalid > {receipt}"))
+    invalid = json.loads(host.fail(f"{upload} --yes --json 2>/dev/null"))
+    checks.assertEqual(invalid["status"], "failed")
+    checks.assertEqual(invalid["reason"], "release_record_invalid")
+    host.succeed(f"cmp /run/current-system/sw/bin/kade {executable}")
+    host.succeed(account_command(channel_user, "sh", "-c", f"cat {previous_release} > {receipt}"))
+
+    host.succeed(f"{upload} --yes")
+    upgraded = workspace_ready(channel_user)["epoch"]
+    checks.assertNotEqual(upgraded, first_run)
+    backup = f"/home/{channel_user}/.kade-ssh/backup.*/kade"
+    host.succeed(
+        f"cmp {artifact} {executable}",
+        f"cmp /run/current-system/sw/bin/kade {backup}",
+        f"{upload} --yes",
+    )
+    checks.assertEqual(workspace_ready(channel_user)["epoch"], upgraded)
+
+    host.succeed(f"install -m644 {previous_release} {offer}")
+    denied = host.fail(f"{upload} --yes 2>&1")
+    checks.assertIn("does not offer a newer release", denied)
+    host.succeed(f"cmp {artifact} {executable}")
+    checks.assertEqual(workspace_ready(channel_user)["epoch"], upgraded)
+    host.succeed(f"{local_cli} server uninstall {fresh} --yes")
+
+checks.assertEqual(json.loads(workspace("server", "check"))["epoch"], packaged_workspace)
