@@ -1,0 +1,89 @@
+name: Desktop
+on: [push, pull_request]
+jobs:
+  nix:
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.0
+      - name: Install Metal compiler
+        if: runner.os == 'macOS'
+        run: |
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          nix develop .#test --command xcrun -sdk macosx metal --version
+      - run: nix develop .#tools --command just test
+      - name: Check source and dependency boundaries
+        if: runner.os == 'Linux'
+        run: nix develop .#tools --command just check
+      - name: Build the documentation with the pinned mdBook
+        if: runner.os == 'Linux'
+        run: nix develop .#tools --command just docs
+      - name: Check macOS Rust code and deterministic interactions
+        if: runner.os == 'macOS'
+        run: nix develop .#tools --command just clippy-strict check-interactions
+      - name: Check rendered frames and injected faults on Mesa
+        if: runner.os == 'Linux'
+        run: nix develop .#tools --command just test-frames
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && hashFiles('target/frame-checks/**/*.tsv') != ''
+        with:
+          name: rendered-frames-${{ runner.os }}
+          path: target/frame-checks
+      - name: Check the workspace model
+        if: runner.os == 'Linux'
+        run: nix develop .#tools --command just check-model
+      - name: Test the Linux desktop with a private compositor
+        if: runner.os == 'Linux'
+        run: nix develop .#tools --command just test-desktop
+      - name: Test direct, relayed, and delayed Iroh connections
+        if: runner.os == 'Linux'
+        run: nix develop .#tools --command just test-network
+      - name: Build macOS desktop
+        if: runner.os == 'macOS'
+        run: nix develop .#tools --command just desktop
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure() && hashFiles('target/session-failure.json') != ''
+        with:
+          name: session-failure-${{ runner.os }}
+          path: target/session-failure.json
+
+  render-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.0
+      - name: Check the isolated release workloads on Mesa
+        run: nix develop .#tools --command just test-render-bench
+
+  linux-packages:
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.0
+      - run: nix build .#desktop .#cli --no-link --max-jobs 1
+      - name: Enable KVM for the NixOS test
+        run: sudo chmod a+rw /dev/kvm
+      - run: nix develop .#tools --command just test-nixos
+
+  verify:
+    name: Kade verification
+    if: always()
+    needs: [nix, linux-packages, render-bench]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require success on every platform
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Platform results: ${RESULTS:?Missing platform results}"
+          for result in $RESULTS; do
+            test "$result" = success || exit 1
+          done
