@@ -45,6 +45,7 @@ fn link_shortcuts(out: &Path) -> io::Result<()> {
     }
     let sdk = String::from_utf8_lossy(&sdk.stdout);
     let sdk = sdk.trim();
+    println!("cargo::rerun-if-changed={sdk}/SDKSettings.json");
     let object = out.join("Shortcuts.o");
     let status = apple()
         .args([
