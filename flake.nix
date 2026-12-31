@@ -36,6 +36,20 @@
             overlays = [ rust-overlay.overlays.default ];
           };
           toolchain = import ./nix/toolchain.nix { inherit pkgs; };
+          runDesktop = pkgs.writeShellScript "kade-desktop" ''
+            set -e
+            target="''${CARGO_TARGET_DIR:-target}"
+            cargo build --release --locked -p kade-cli -p kade-desktop --target-dir "$target"
+            exec "$target/release/kade-desktop" "$@"
+          '';
+          desktopApp = {
+            type = "app";
+            program = toString (
+              pkgs.writeShellScript "run-kade" ''
+                exec nix develop .#desktop --command ${runDesktop} "$@"
+              ''
+            );
+          };
           build = import ./nix/packages.nix {
             inherit
               pkgs
@@ -51,6 +65,10 @@
         in
         {
           formatter = pkgs.nixfmt-tree;
+          apps = {
+            default = desktopApp;
+            desktop = desktopApp;
+          };
           devShells = import ./nix/shells.nix { inherit pkgs toolchain sourceId; };
           checks = {
             architecture = import ./nix/architecture.nix { inherit pkgs lib; };
@@ -64,6 +82,7 @@
     in
     {
       nixosModules.accounts = accountsModule;
+      apps.aarch64-darwin = outputs.aarch64-darwin.apps;
       formatter = lib.mapAttrs (_: system: system.formatter) outputs;
       devShells = lib.mapAttrs (_: system: system.devShells) outputs;
       checks = lib.mapAttrs (_: system: system.checks) outputs;

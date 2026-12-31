@@ -6,7 +6,18 @@ For packaged Linux installations, see [Install Kade on Linux](../how-to/install-
 
 On Linux or an Apple silicon Mac, install Nix with flakes enabled. Run the commands from the repository root. On macOS, install Xcode with its Metal toolchain first.
 
-On Apple silicon, build and open the Mac app. The app links only to macOS libraries and has an ad hoc signature for local use. Use this build for [desktop notifications](activity.md).
+To start Kade from the repository root, run this command.
+
+```sh
+nix run .
+```
+
+On Apple silicon, this command uses the desktop development shell to build the CLI and desktop in release mode.
+On Linux, it runs the packaged desktop. On both platforms, `nix run .#desktop` starts the same app.
+To open only the local computer, run `nix run . -- --local`.
+
+For [desktop notifications](activity.md) on Apple silicon, build and open the Mac app bundle.
+The app links only to macOS libraries and has an ad hoc signature for local use.
 
 ```sh
 nix develop .#tools --command just mac
@@ -32,7 +43,7 @@ cargo build --locked -p kade-cli -p kade-desktop
 target/debug/kade-desktop
 ```
 
-On Linux, `nix run .#desktop` runs the packaged build. On an Intel Mac, use the native Rust and Xcode tools and run the Cargo command above.
+On an Intel Mac, use the native Rust and Xcode tools and run the Cargo command above.
 
 When Nix supplies its build shell, new terminals use the shell set for your account.
 
