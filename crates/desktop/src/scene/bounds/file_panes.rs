@@ -610,12 +610,7 @@ fn a_terminal_drop_previews_its_own_area_beside_the_attached_file(cx: &mut TestA
 
 #[gpui::test]
 fn the_palette_only_lists_configured_commands_that_can_run_here(cx: &mut TestAppContext) {
-    let settings = r"
-        return {
-            actions = { QuartzBuild = function() end },
-            panels = { QuartzLogs = { render = function() return {} end } },
-        }
-    ";
+    let settings = "return { actions = { QuartzBuild = function() end } }";
     let mut desk = Workspace::with_settings(cx, settings);
     desk.cx.simulate_accessibility_activation();
     open_file(&mut desk);
@@ -628,9 +623,7 @@ fn the_palette_only_lists_configured_commands_that_can_run_here(cx: &mut TestApp
         desk.cx.simulate_keystrokes("q u a r t z");
         desk.refresh(REFRESH);
         let labels = accessible_labels(&mut desk, false);
-        for name in ["QuartzBuild", "QuartzLogs"] {
-            assert_eq!(labels.iter().any(|label| label == name), enabled, "{name}");
-        }
+        assert_eq!(labels.iter().any(|label| label == "QuartzBuild"), enabled);
 
         desk.cx.simulate_keystrokes("escape");
         desk.refresh(REFRESH);

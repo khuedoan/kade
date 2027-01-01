@@ -13,5 +13,5 @@ pub mod shortcuts;
 pub use lua::{
     ActionContext, ActivityGroup, Argument, CloseConfirmation, Config, Effect, Error, HostTabLimit,
     LastTabAction, MAX_SOURCE_BYTES, MacIcon, Prompt, SessionLimit, SessionTabLimit,
-    SidebarPosition, TabTitle, Terminal, TerminalLimit, Workspace, activity, panel, read_source,
+    SidebarPosition, TabTitle, Terminal, TerminalLimit, Workspace, activity, read_source,
 };

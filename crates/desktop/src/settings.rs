@@ -62,7 +62,6 @@ struct Prepared {
     shortcuts: Shortcuts,
 
     script: Option<String>,
-    initial_panel: Option<String>,
 }
 
 impl Default for Prepared {
@@ -120,12 +119,11 @@ fn validate(input: Result<Source, String>) -> Result<Prepared, String> {
 fn prepare(input: &Source) -> Result<Prepared> {
     let (config, shortcuts) = parse_source(input)?;
     let script = match input {
-        Source::Lua(source) if config.desktop_commands().next().is_some() => Some(source.clone()),
+        Source::Lua(source) if config.actions().next().is_some() => Some(source.clone()),
         _ => None,
     };
 
     Ok(Prepared {
-        initial_panel: config.initial_panel().map(str::to_owned),
         theme: config.theme,
         workspace: config.workspace,
         terminal: config.terminal,
@@ -245,8 +243,6 @@ pub(crate) fn load(cx: &mut Context<Desktop>) -> (Config, Shortcuts) {
             app.overlay
                 .dismiss_palette(&mut app.workspace, &mut app.input);
         }
-        app.panel
-            .reload_panel(&app.settings, &app.machines, &config, cx);
 
         if app.settings.config.terminal.font_size != config.terminal.font_size {
             app.settings.terminal_metrics = metrics_at_size(&config.terminal, None);
@@ -274,10 +270,6 @@ pub(crate) fn load(cx: &mut Context<Desktop>) -> (Config, Shortcuts) {
     .detach();
 
     cx.global::<Loaded>().valid.for_view().unwrap_or_default()
-}
-
-pub(crate) fn initial_panel(cx: &App) -> Option<String> {
-    cx.global::<Loaded>().valid.initial_panel.clone()
 }
 
 pub(crate) fn startup_error(cx: &App) -> Option<String> {
@@ -457,7 +449,6 @@ impl Desktop {
             },
             action.args,
         );
-        self.panel.invalidate();
 
         let error = match result {
             Ok(Some(Effect::Send(_))) if pane.is_none() => {

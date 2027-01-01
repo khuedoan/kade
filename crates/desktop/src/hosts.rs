@@ -79,7 +79,6 @@ pub(crate) struct Hosts {
     active: HostViewId,
     window: WindowHandle<HostDeck>,
     pub(crate) focus_history: FocusHistory,
-    pub(crate) open_panel: Option<String>,
 }
 
 struct HostView {
@@ -179,7 +178,6 @@ impl HostDeck {
                     .downcast::<Self>()
                     .expect("HostDeck is the window root"),
                 focus_history: FocusHistory::default(),
-                open_panel: super::settings::initial_panel(cx),
             };
             hosts.sort_views();
             hosts

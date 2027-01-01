@@ -1,5 +1,4 @@
 use crate::lua::Result;
-use crate::panel::Content;
 use crate::{ActionContext, Config, Effect, Error, MAX_SOURCE_BYTES};
 use std::collections::BTreeMap;
 use std::iter::repeat_n;
@@ -68,9 +67,6 @@ fn evaluation_and_each_callback_have_separate_budgets() -> Result<()> {
                     return {send = ctx.pane .. count}
                 end
             },
-            panels = {
-                Busy = {render = function() while true do end end}
-            }
         }
     ",
     )?;
@@ -78,7 +74,6 @@ fn evaluation_and_each_callback_have_separate_budgets() -> Result<()> {
         config
             .run_action("Loop", CONTEXT, BTreeMap::new())
             .unwrap_err();
-        config.render_panel("Busy", "local", []).unwrap_err();
         assert_eq!(
             config.run_action("Count", CONTEXT, BTreeMap::new())?,
             Some(Effect::Send(format!("main{n}").into_bytes()))
@@ -96,12 +91,8 @@ fn callbacks_keep_only_their_own_globals() -> Result<()> {
                     assert(io == nil and kade == nil)
                     calls = (calls or 0) + 1
                     return {send = tostring(calls)}
-                end
-            },
-            panels = {
-                Count = { render = function()
-                    return { {type = 'text', text = tostring(calls)} }
-                end }
+                end,
+                Count = function() return {send = tostring(calls)} end
             }
         }
     ";
@@ -112,8 +103,10 @@ fn callbacks_keep_only_their_own_globals() -> Result<()> {
             cfg.run_action("First", CONTEXT, BTreeMap::new())?,
             Some(Effect::Send(vec![expected]))
         );
-        let rows = cfg.render_panel("Count", "local", [])?;
-        assert!(matches!(&rows[0].content, Content::Text(text) if text.as_bytes() == [expected]));
+        assert_eq!(
+            cfg.run_action("Count", CONTEXT, BTreeMap::new())?,
+            Some(Effect::Send(vec![expected]))
+        );
     }
     Ok(())
 }

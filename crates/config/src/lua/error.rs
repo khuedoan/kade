@@ -40,9 +40,6 @@ pub enum Error {
     /// An argument or command name fails validation.
     #[error("Invalid {0} name {1:?}")]
     InvalidName(&'static str, String),
-    /// A rendered panel exceeds its row or depth budget.
-    #[error("Panel exceeds {1} {0}")]
-    PanelLimit(&'static str, usize),
     /// A section contains an unsupported field.
     #[error("Unknown {0} field {1:?}")]
     UnknownField(&'static str, String),
@@ -67,9 +64,6 @@ pub enum Error {
     /// A command name would shadow a built-in.
     #[error("Lua command name {0:?} is reserved by Kade")]
     Reserved(String),
-    /// Two commands use the same name.
-    #[error("Duplicate panel or action name {0:?}")]
-    Duplicate(String),
     /// An action returned the wrong value type.
     #[error("Action effect {0:?} must be a string")]
     EffectType(String),

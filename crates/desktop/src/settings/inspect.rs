@@ -113,6 +113,6 @@ fn settings(config: &Config) -> Value {
             "system_dark": config.theme.resolve(false),
             "system_light": config.theme.resolve(true),
         },
-        "commands": config.desktop_commands().collect::<Vec<_>>(),
+        "commands": config.actions().collect::<Vec<_>>(),
     })
 }

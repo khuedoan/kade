@@ -10,7 +10,6 @@ mod file_watch;
 mod hosts;
 mod notifications;
 mod palette;
-mod panels;
 mod platform;
 #[cfg(feature = "scene")]
 pub mod scene;

@@ -109,8 +109,6 @@ gestures! {
     PickerAccept = "Activate a picker result" => [Keyboard, Pointer],
     PickerCancel = "Dismiss a picker" => [Keyboard, Pointer],
     ActionPrompt = "Choose an action argument" => [Keyboard, Pointer],
-    PanelNavigate = "Navigate a custom panel" => [Keyboard],
-    PanelActivate = "Activate a panel action" => [Keyboard, Pointer],
     FindQuery = "Edit the pane search query" => [Keyboard],
     FindNext = "Visit the next match" => [Keyboard, Pointer],
     FindPrevious = "Visit the previous match" => [Keyboard, Pointer],
@@ -238,7 +236,7 @@ impl Gesture {
     )]
     pub(super) const fn contract(self) -> Contract {
         use Region::{
-            Activity, Control, Cursor, Find, Float, Grid, Header, Native, Notice, Palette, Preview,
+            Activity, Cursor, Find, Float, Grid, Header, Native, Notice, Palette, Preview,
             Selection, Sidebar, SidebarTools, Tabs, Terminal, Window, WindowControls,
         };
 
@@ -531,13 +529,6 @@ impl Gesture {
             Self::PickerMove => edit_picker("next candidate highlighted").moving(Motion::Scroll),
             Self::PickerAccept | Self::PickerCancel => edit_picker("picker dismissed"),
             Self::ActionPrompt => edit_picker("chosen argument marked"),
-            Self::PanelNavigate => {
-                super::local("focused custom panel", Control.shows("selected item moves"))
-                    .moving(Motion::Scroll)
-            }
-            Self::PanelActivate => {
-                super::local("custom panel button", Control.shows("button activated"))
-            }
             Self::FindQuery => {
                 super::local("Find focused", Find.shows("query appears")).keeping(&[Grid])
             }

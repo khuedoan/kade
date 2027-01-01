@@ -218,8 +218,6 @@ pub(crate) fn activate(app: &mut Desktop, w: &Window, cx: &mut Context<Desktop>)
         }
 
         app.sidebar.request_tab_reveal();
-        app.panel.focused = false;
-        app.panel.invalidate();
 
         let hosts = hosts.downgrade();
         cx.defer(move |cx| {

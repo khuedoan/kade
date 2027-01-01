@@ -204,7 +204,6 @@ enum KeyOwner {
     CopyFind,
     Find,
     Palette,
-    Panel,
     Sidebar,
     File(PaneId),
 }
@@ -218,7 +217,7 @@ impl KeyOwner {
             | Self::Copy
             | Self::CopyFind
             | Self::Find => true,
-            Self::Palette | Self::Panel | Self::Sidebar | Self::File(_) => false,
+            Self::Palette | Self::Sidebar | Self::File(_) => false,
         }
     }
 
@@ -230,7 +229,6 @@ impl KeyOwner {
             Self::Find => app.find_key(key, cx),
             Self::Copy | Self::CopyFind => app.handle_copy_mode_key(key, cx),
             Self::Palette => app.palette_key(key, w, cx),
-            Self::Panel => app.panel_key(&key.key, w, cx),
             Self::Sidebar => app.focus_sidebar_key(key, w, cx),
             Self::File(id) => app.file_pane_key(id, key, cx),
         }
@@ -456,7 +454,7 @@ impl Desktop {
 
             field.deliver(self, &key, window, cx);
         } else if !owner.is_some_and(KeyOwner::captures_shortcuts)
-            && self.overlay.shortcut_allowed(self.panel.focused, &command)
+            && self.overlay.shortcut_allowed(&command)
         {
             self.run_shortcut(&command, window, cx);
         }
@@ -601,7 +599,6 @@ impl Desktop {
             Some(Page::FindText { .. }) => Some(KeyOwner::Find),
             Some(_) => Some(KeyOwner::Palette),
             None if self.input.keyboard.copy_mode.is_some() => Some(KeyOwner::Copy),
-            None if self.panel.focused => Some(KeyOwner::Panel),
             None if self.workspace.focus_sidebar_open(&self.sidebar) => Some(KeyOwner::Sidebar),
             None => match self.workspace.pane_target() {
                 Some(Target::File(id)) => Some(KeyOwner::File(id)),
@@ -643,7 +640,7 @@ impl Desktop {
 
         let command = match shortcut {
             KeyMatch::Default => shortcuts::default_command(k)
-                .filter(|command| self.overlay.shortcut_allowed(self.panel.focused, command)),
+                .filter(|command| self.overlay.shortcut_allowed(command)),
             KeyMatch::Unbound => None,
             KeyMatch::Pending => {
                 self.input.keyboard.held_keys.suppress(k);
@@ -763,7 +760,7 @@ impl Desktop {
 }
 
 impl Overlay {
-    fn shortcut_allowed(&self, panel_focused: bool, command: &Command) -> bool {
+    fn shortcut_allowed(&self, command: &Command) -> bool {
         match command {
             Command::Action(
                 Builtin::OpenCommandPalette | Builtin::FindPane | Builtin::FindTerminalText,
@@ -772,11 +769,10 @@ impl Overlay {
                 Builtin::IncreaseFontSize
                 | Builtin::DecreaseFontSize
                 | Builtin::ResetFontSize
-                | Builtin::SelectAllScrollback,
+                | Builtin::SelectAllScrollback
+                | Builtin::CopyTerminalSelection
+                | Builtin::PasteIntoTerminal,
             ) => self.palette.is_none(),
-            Command::Action(Builtin::CopyTerminalSelection | Builtin::PasteIntoTerminal) => {
-                self.palette.is_none() && !panel_focused
-            }
             _ => self.palette.as_ref().is_none_or(|palette| {
                 palette.pane_menu()
                     || matches!(palette.page, Page::Tabs { .. })

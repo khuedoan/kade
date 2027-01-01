@@ -56,7 +56,7 @@ The host owns the terminal grid. It starts the PTY and emulator with the grid an
 | `Overlay` | The palette and the tab overview |
 | `Sidebar` | Which list is open, reveal and swipe state |
 | `Settings` | The configuration, theme and font metrics of the window |
-| `Previews`, `Dock`, `ActivityPanel`, `ProgramNotices`, `Control`, `Feedback` | One feature each |
+| `Previews`, `ActivityPanel`, `ProgramNotices`, `Control`, `Feedback` | One feature each |
 
 A method belongs to the type whose state it changes. It takes any other feature as an argument, so its signature lists everything that it can read or change. For example, `Overlay::open_palette` takes the workspace and the input state because opening the palette cancels a pending tab name and an unfinished close. Keep a method on `Desktop` when it needs four or more features.
 

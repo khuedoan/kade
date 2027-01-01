@@ -311,12 +311,6 @@ impl Desktop {
     }
 
     pub(super) fn custom_action(&mut self, name: String, w: &Window, cx: &mut Context<Self>) {
-        if self.settings.config.panel_width(&name).is_some() {
-            self.sidebar.exit_focus_mode();
-            self.panel.toggle_panel(&self.machines, name, cx);
-            return;
-        }
-
         let action = PendingAction {
             name,
             pane: self.workspace.focused_pane(),

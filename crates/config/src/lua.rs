@@ -5,7 +5,6 @@ pub mod activity;
 pub(crate) mod bindings;
 mod config;
 mod error;
-pub mod panel;
 mod parameter;
 mod settings;
 mod source;

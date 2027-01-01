@@ -1,6 +1,6 @@
 # Customize Kade with Lua
 
-Put your preferences, shortcuts, [panels](#build-a-panel), and custom actions in a Lua file named `config.lua`.
+Put your preferences, shortcuts, and custom actions in a Lua file named `config.lua`.
 
 On Linux and macOS, save the file at `~/.config/kade/config.lua`. If you set `XDG_CONFIG_HOME` to an absolute path, Kade reads `$XDG_CONFIG_HOME/kade/config.lua` instead. Use UTF-8 and keep the file at or below 128 KiB.
 
@@ -35,6 +35,9 @@ Remove `macos_activity_badge`, `badge_states`, `toggle_visibility_shortcut`, and
 `quick_terminal_shortcut` from the `workspace` table. Use a regular tab for
 a scratch shell. Shortcuts in `shortcuts.bindings` work while Kade has focus.
 
+Remove the `panels` table and any shortcuts that open a panel. For interactive
+commands, use [Lua actions with prompts](#ask-for-input-in-a-desktop-action).
+
 Remove bindings for `terminal.toggle_quick`, `help.getting_started`, `diagnostics.open`, and
 `app.check_for_updates`. These actions no longer exist. Run
 `kade-desktop config check` to validate the file. Use `kade-desktop config show`
@@ -60,7 +63,7 @@ Kade ignores empty and relative XDG paths. On Linux, the workspace host needs a 
 
 ## Lua environment
 
-Kade reads Lua 5.4 source. Each configuration has its own Lua state with an 8 MiB memory limit. File evaluation and each action or panel callback have separate budgets of 1,000,000 Lua instructions. A callback can keep values between calls until the next reload.
+Kade reads Lua 5.4 source. Each configuration has its own Lua state with an 8 MiB memory limit. File evaluation and each action callback have separate budgets of 1,000,000 Lua instructions. A callback can keep values between calls until the next reload.
 
 Use the following functions in `config.lua`.
 
@@ -181,14 +184,14 @@ kade keymap ./config.lua
 | `actions` | Lists built-in command IDs and labels. The `client` field shows which commands accept [desktop control](desktop-control.md). This command does not read the configuration. |
 | `kade config check` | Validates the local file and shortcut targets. Reports host settings and whether a startup command and directory are set. Add `--json` for the path, file status, settings, and diagnostics. |
 | `kade-desktop config check` | Validates the desktop configuration and shortcut targets. Reports the source or returns a nonzero exit status on error. |
-| `kade-desktop config show` | Prints JSON with terminal and workspace settings, colors for both system appearances, and the names of Lua actions and panels. The output gives only the count of client control entries. |
+| `kade-desktop config show` | Prints JSON with terminal and workspace settings, colors for both system appearances, and the names of Lua actions. The output gives only the count of client control entries. |
 | `keymap` | Prints app shortcuts in `bindings`, shortcuts for each mode in `modes`, and the `once` and `exclusive` flags in `mode_options`. The `show_hints` field controls key hints. |
 
 Custom shortcuts replace conflicting defaults. A global binding of `null` passes the key to the terminal. A binding of `null` in an active mode consumes the key.
 
-Use command IDs in shortcuts, panels and Lua results. For example, `window.new` runs **New tab**. Use `window.select 3` to select tab 3, or `pane.move_to_window 3` to move a pane there. Both accept positions 1 through 9. See [terminal input](terminal-input.md) for `terminal.scroll` arguments.
+Use command IDs in shortcuts and Lua results. For example, `window.new` runs **New tab**. Use `window.select 3` to select tab 3, or `pane.move_to_window 3` to move a pane there. Both accept positions 1 through 9. See [terminal input](terminal-input.md) for `terminal.scroll` arguments.
 
-Without a path, Kade looks for `config.lua`. If this file is absent, Kade uses the built-in defaults. An explicit path must point to a Lua file. The `check`, `show`, and `keymap` commands evaluate the file and check the shortcuts. They do not run actions or render panels. An error gives a nonzero exit status.
+Without a path, Kade looks for `config.lua`. If this file is absent, Kade uses the built-in defaults. An explicit path must point to a Lua file. The `check`, `show`, and `keymap` commands evaluate the file and check the shortcuts. They do not run actions. An error gives a nonzero exit status.
 
 The output uses the file and built-in startup defaults. It excludes saved view preferences, changes in an open window, and settings on other hosts. For example, a font size change with **Ctrl+=** does not change the output of `config show`.
 
@@ -315,57 +318,3 @@ Use `placeholder` for the text in an empty field and `confirm` for the button la
 
 - With `multiple = true`, set `selected = true` on each initial choice. Press **Enter** to change one selection. Press **Ctrl+Enter** or **Cmd+Enter** to submit. The argument is an array of IDs in the original order. For the CLI, pass a JSON array such as `'checks=["code","tests"]'`.
 - With `allow_other = true`, select **Use typed text** to supply a string outside the list. The action receives a string in both cases. You cannot combine this option with `multiple`.
-
-## Build a panel
-
-The [workspace monitor example](https://github.com/khuedoan/kade/blob/master/crates/desktop/examples/workspace.lua) shows panes across hosts. It includes a table, a progress bar, a collapsible tree, and a button that opens a picker. Merge the example into `config.lua`. Press **Alt+E** or select **Workspace monitor** in the command palette.
-
-Use **Up** and **Down** to select a control. Press **Enter** to use it. Press **Esc** to return to the terminal. A docked panel stays open. In a narrow window, the panel closes so you can see the terminal. You can also click a control or a pane. Use the panel command again or click **×** to close it.
-
-This smaller example opens at startup and lists panes that need input.
-
-```lua
-return {
-    panels = {
-        ["Waiting for input"] = {
-            open = true,
-            width = 320,
-            render = function(ctx)
-                local rows = {}
-                for i = 1, #ctx.panes do
-                    local p = ctx.panes[i]
-                    if p.activity == "blocked" then
-                        rows[#rows + 1] = {
-                            type = "button",
-                            text = p.host .. " · " .. p.label,
-                            focus = p.key,
-                        }
-                    end
-                end
-                if #rows == 0 then
-                    rows[1] = { type = "text", text = "No panes need input." }
-                end
-                return rows
-            end,
-        },
-    },
-}
-```
-
-Define panels in the desktop configuration. Each name must be unique across panels, built-in commands, and Lua actions. Bind the name to a shortcut or find it in the palette. One panel can be open at a time. Use `open = true` on one panel to open it at startup. The default width is 320 logical pixels. Set `width` from 200 to 600. Kade reduces the width to leave room for the terminal. If the panel cannot fit beside the terminal, it stays closed at startup. Use its shortcut or the palette to open it over the terminal. Focus Mode hides the panel.
-
-Kade calls `render(ctx)` when the panel opens, after a Lua action, and when the data changes. It checks the data twice a second while the panel is visible. The function uses the same Lua environment as the actions on that host. Keep it free of side effects. A host script cannot install a panel.
-
-- `ctx.host` is the active host name. `ctx.pane` is the focused terminal ID, if present.
-- `ctx.panes` contains panes in the window and other panes in the connected host catalogs. Each entry has `host`, `tab`, `pane`, `label`, `activity`, `detail`, `focused`, and `key`. To focus a pane, return its `key` from the current render call. The key identifies a single process in a window. A new process can use the same name.
-- Activity can be `idle`, `working`, `blocked`, `done`, `error`, `connecting`, `busy`, or `disconnected`. A pane with no report can be idle.
-
-Return an array of rows. The panel can contain up to 256 rows, including table headers and hidden children. Use a single line of up to 512 UTF-8 bytes for each text field.
-
-| Row `type` | Fields |
-| --- | --- |
-| `heading`, `text` | `text` |
-| `button` | `text` and either `action` (a command or Lua action name) or `focus` (a pane key) |
-| `progress` | `text` and an integer `value` from 0 to 100 |
-| `tree` | A unique `id`, `text`, and an array of `children`. Nest up to six levels. |
-| `table` | `columns` is an array of one to eight headings. Each entry in `rows` has a `cells` array of the same length. It can also have `action` or `focus`. |

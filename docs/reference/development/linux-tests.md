@@ -73,7 +73,7 @@
 | Open a TCP port and a named Unix socket. Exchange data, filter the session list, and stop each forward separately. | [`desktop_manual_forwards`](https://github.com/khuedoan/kade/blob/master/crates/desktop/tests/desktop-e2e/desktop/forwarding.rs) |
 | Open a tab in a directory. Drop a file into a local shell or confirm an upload to an Iroh host. | `desktop_directory_picker`, [`desktop_file_drop`](https://github.com/khuedoan/kade/blob/master/crates/desktop/tests/desktop-e2e/desktop/upload.rs) |
 | Display inline images, select files, navigate previews, close a preview, and resume typing. | `desktop_inline_graphics`, `desktop_file_previews`, `desktop_rich_file_previews` |
-| Use Lua panels, respond to a host prompt, and open a forwarded service. | `desktop_lua_panels`, `desktop_client_control` |
+| Respond to a host prompt and open a forwarded service. | `desktop_client_control` |
 | Use menus, type, paste, scroll, resize panes, and switch tabs. Open a picker and the command palette during continuous output. | `desktop_responsiveness` |
 
 The notification, appearance, accessibility, and file chooser tests use private D-Bus services. The test portal sends a selection or cancellation response to the application. They check the messages and actions that cross the desktop interface. They do not check how a specific desktop environment draws its notification banner.

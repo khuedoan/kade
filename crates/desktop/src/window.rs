@@ -16,7 +16,6 @@ use crate::components::feedback::Feedback;
 use crate::connection::Host;
 use crate::hosts::{HostDeck, Hosts, Machines, RemoteConnections, WindowSpec};
 use crate::notifications::ProgramNotices;
-use crate::panels::Dock;
 #[cfg(target_os = "macos")]
 use crate::platform::macos;
 use crate::resume::ViewPreferences;
@@ -110,7 +109,6 @@ pub(crate) struct Desktop {
     pub(crate) settings: Settings,
 
     pub(crate) sidebar: Sidebar,
-    pub(crate) panel: Dock,
     pub(crate) overlay: Overlay,
 
     pub(crate) grid: Grid,
@@ -206,7 +204,6 @@ impl Desktop {
             settings: Settings::new(config, w),
 
             sidebar: Sidebar::default(),
-            panel: Dock::default(),
             overlay: Overlay::default(),
 
             grid: Grid::new(cx),
@@ -355,8 +352,6 @@ impl Desktop {
         self.workspace.focus_view_pane(id);
         if self.workspace.panes().contains_key(&id) {
             self.workspace.reattach_closed_pane(&self.settings, id);
-        } else {
-            self.panel.focused = false;
         }
         self.workspace
             .send_terminal_focus(&self.settings, &self.machines, cx);

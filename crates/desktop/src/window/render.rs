@@ -24,9 +24,7 @@ impl Desktop {
 
     pub(crate) fn dims(&self, w: &Window, cx: &App) -> (i32, i32) {
         let window_width = Self::window_width(w);
-        let width = window_width
-            - self.docked_sidebar_width(window_width, cx)
-            - self.panel_width(window_width, cx);
+        let width = window_width - self.docked_sidebar_width(window_width, cx);
 
         let mut height = f32::from(w.fully_visible_bounds().size.height);
         if self.sidebar.compact_layout(window_width) {
@@ -163,7 +161,6 @@ impl Desktop {
         } else {
             self.pane_grid(w, cx)
         };
-        let panel = self.render_panel(window_width, cx);
 
         let content = div()
             .relative()
@@ -179,7 +176,6 @@ impl Desktop {
                     .min_w_0()
                     .children(left_sidebar)
                     .child(body)
-                    .children(panel)
                     .children(right_sidebar),
             )
             .children(rail)
@@ -205,7 +201,7 @@ impl Desktop {
                 root.child(self.focus_controls(cx))
             })
             .when(!single_surface, |root| {
-                root.child(self.workspace_sidebar_control(window_width, w, cx))
+                root.child(self.workspace_sidebar_control(w, cx))
             })
             .when(docked, |root| {
                 root.child(self.sidebar_handle(sidebar_width, window_width, cx))

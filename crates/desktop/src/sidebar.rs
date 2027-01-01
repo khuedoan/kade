@@ -115,11 +115,6 @@ impl Sidebar {
         };
     }
 
-    pub(crate) const fn exit_focus_mode(&mut self) {
-        self.cancel_swipe();
-        self.focus = None;
-    }
-
     pub(crate) const fn close_pane_list(&mut self) {
         if self.focus.is_some() {
             self.cancel_swipe();
@@ -388,7 +383,7 @@ mod tests {
             assert!(!list.swiped(-dx * 2., later, edge));
             assert!(list.swiped(dx * 2., later, edge));
 
-            list.exit_focus_mode();
+            list.toggle_focus_mode();
             assert_eq!(list.toggle(), Change::ClosedTabs);
         }
     }

@@ -46,4 +46,3 @@ kade lua -e 'local value, reason = kade.ui.choose("Build target", {"Linux", "mac
 
 If several desktops receive the question, the first reply or cancellation closes the other copies.
 Check `kade client list` if no desktop responds.
-For controls that remain visible, use a [panel](../reference/configuration.md#build-a-panel).

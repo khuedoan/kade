@@ -308,11 +308,6 @@ fn mouse_down(
             .report_interaction(&app.workspace, id, InteractionKind::Click);
     }
 
-    if app.panel.focused {
-        app.panel.focused = false;
-        cx.notify();
-    }
-
     if app.input.keyboard.copy_mode.is_some() {
         app.input.exit_copy_mode(&mut app.workspace);
         cx.notify();

@@ -1,4 +1,4 @@
-//! Evaluate configuration tables and resolve commands shared by actions and panels.
+//! Evaluate configuration tables and resolve custom actions.
 
 use super::action::{Action, ActionContext, Effect};
 use super::bindings::Shortcuts;
@@ -6,7 +6,6 @@ use super::parameter::{Argument, Prompt};
 use super::settings::{Terminal, Workspace};
 use super::{Error, Result, source};
 use crate::commands::ModeCommand;
-use crate::panel::{Pane, Panel, Row, Target};
 use crate::shortcuts::Engine;
 use crate::theme::Theme;
 use crate::{commands, lua};
@@ -16,7 +15,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::path::Path;
 
-/// Validated Lua settings and the state needed to run actions and render panels.
+/// Validated Lua settings and the state needed to run actions.
 #[derive(Default)]
 pub struct Config {
     /// Light and dark color schemes and the active selection rule.
@@ -28,7 +27,6 @@ pub struct Config {
 
     shortcuts: Shortcuts,
     actions: BTreeMap<String, Action>,
-    panels: BTreeMap<String, Panel>,
 }
 
 impl Config {
@@ -49,8 +47,7 @@ impl Config {
     /// Evaluate Lua with resource limits and validate the returned settings tables.
     ///
     /// # Errors
-    /// Returns an error for oversized input, Lua errors, invalid settings or conflicting action
-    /// and panel names.
+    /// Returns an error for oversized input, Lua errors, invalid settings or conflicting action names.
     pub fn parse(source: &str) -> Result<Self> {
         let (lua, settings) = lua::load(source)?;
         let table = lua::table(&settings)?;
@@ -63,59 +60,29 @@ impl Config {
                 "workspace" => config.workspace = Workspace::parse(inner)?,
                 "shortcuts" => config.shortcuts = Shortcuts::parse(inner)?,
                 "actions" => config.register_actions(&lua, inner)?,
-                "panels" => config.register_panels(&lua, inner)?,
                 _ => return Err(Error::UnknownField("configuration", name)),
             }
-        }
-
-        if config
-            .panels
-            .values()
-            .filter(|panel| panel.is_open())
-            .count()
-            > 1
-        {
-            return Err(Error::Constraint("Only one panel can open at startup"));
         }
 
         Ok(config)
     }
 
-    fn has_command(&self, name: &str) -> bool {
-        self.actions.contains_key(name) || self.panels.contains_key(name)
-    }
-
-    fn check_command_name(&self, name: &str) -> Result<()> {
+    fn check_command_name(name: &str) -> Result<()> {
         if name.trim().is_empty() || name.len() > 80 || !prompt::valid_input(name) {
             return Err(Error::InvalidName("command", name.to_owned()));
         }
         if commands::Invocation::parse(name).is_some() || ModeCommand::parse(name).is_some() {
             return Err(Error::Reserved(name.to_owned()));
         }
-        if self.has_command(name) {
-            return Err(Error::Duplicate(name.to_owned()));
-        }
-
         Ok(())
     }
 
     fn register_actions(&mut self, lua: &Lua, table: &Table) -> Result<()> {
         for (name, value) in lua::entries(table)? {
-            self.check_command_name(&name)?;
+            Self::check_command_name(&name)?;
 
             let action = Action::parse(lua, value).map_err(|e| e.at(format!("action {name:?}")))?;
             self.actions.insert(name, action);
-        }
-
-        Ok(())
-    }
-
-    fn register_panels(&mut self, lua: &Lua, table: &Table) -> Result<()> {
-        for (name, value) in lua::entries(table)? {
-            self.check_command_name(&name)?;
-
-            let panel = Panel::parse(lua, &value).map_err(|e| e.at(format!("panel {name:?}")))?;
-            self.panels.insert(name, panel);
         }
 
         Ok(())
@@ -133,11 +100,6 @@ impl Config {
         self.actions.keys().map(String::as_str)
     }
 
-    /// List action names followed by panel names for the command palette.
-    pub fn desktop_commands(&self) -> impl Iterator<Item = &str> {
-        self.actions().chain(self.panels.keys().map(String::as_str))
-    }
-
     /// Consume the shortcut settings and resolve built-in and custom commands once.
     ///
     /// # Errors
@@ -149,7 +111,11 @@ impl Config {
         custom: impl Fn(String) -> T,
     ) -> Result<Engine<T>> {
         Engine::try_new(mem::take(&mut self.shortcuts), |name| {
-            builtin(name).or_else(|| self.has_command(name).then(|| custom(name.to_owned())))
+            builtin(name).or_else(|| {
+                self.actions
+                    .contains_key(name)
+                    .then(|| custom(name.to_owned()))
+            })
         })
         .map_err(Error::Shortcut)
     }
@@ -173,50 +139,6 @@ impl Config {
 
         action.run(context, arguments)
     }
-
-    /// Get the requested width of a known panel.
-    #[must_use]
-    pub fn panel_width(&self, name: &str) -> Option<i32> {
-        self.panels.get(name).map(Panel::width)
-    }
-
-    /// Get the one panel configured to open at startup, if any.
-    #[must_use]
-    pub fn initial_panel(&self) -> Option<&str> {
-        self.panels
-            .iter()
-            .find_map(|(name, panel)| panel.is_open().then_some(name.as_str()))
-    }
-
-    /// Run the panel callback and validate the rows before display.
-    ///
-    /// # Errors
-    /// Returns an error for an unknown panel, a Lua failure, invalid rows or a tree that
-    /// exceeds the size or depth limits.
-    pub fn render_panel<'panes>(
-        &self,
-        name: &str,
-        host: &str,
-        panes: impl IntoIterator<Item = &'panes Pane>,
-    ) -> Result<Vec<Row>> {
-        let definition = self
-            .panels
-            .get(name)
-            .ok_or_else(|| Error::Unknown("panel", name.to_owned()))?;
-
-        let rows = definition.render(host, panes)?;
-
-        for row in &rows {
-            if let Some(Target::Action(name)) = &row.target
-                && !self.actions.contains_key(name)
-                && commands::Invocation::parse(name).is_none()
-            {
-                return Err(Error::Unknown("action", name.clone()));
-            }
-        }
-
-        Ok(rows)
-    }
 }
 
 #[cfg(test)]
@@ -229,27 +151,14 @@ mod tests {
     use crate::{ActivityGroup, SidebarPosition};
 
     #[test]
-    fn action_and_panel_names_share_one_command_namespace() -> Result<()> {
-        let actions = "actions = { Build = function() end }";
-        let panels = "panels = { Logs = { render = function() return {} end, open = true } }";
-
-        for fields in [
-            format!("{actions}, {panels}"),
-            format!("{panels}, {actions}"),
-        ] {
-            let config = Config::parse(&format!("return {{ {fields} }}"))?;
-            assert!(config.desktop_commands().eq(["Build", "Logs"]));
-            assert_eq!(config.initial_panel(), Some("Logs"));
-
-            let duplicate = fields.replace("Logs", "Build");
-            assert!(Config::parse(&format!("return {{ {duplicate} }}")).is_err());
-        }
-
-        Ok(())
+    fn removed_panel_settings_are_rejected() {
+        assert!(
+            matches!(Config::parse("return { panels = {} }"), Err(Error::UnknownField("configuration", name)) if name == "panels")
+        );
     }
 
     #[test]
-    fn actions_and_panels_cannot_shadow_shortcuts_or_commands() {
+    fn actions_cannot_shadow_shortcuts_or_commands() {
         for name in [
             "window.new",
             "terminal.scroll 2 lines",
@@ -260,20 +169,14 @@ mod tests {
             "invalid\\nname",
             "evil\u{202e}text",
         ] {
-            for (kind, spec) in [
-                ("actions", "function() end"),
-                ("panels", "{ render = function() return {} end }"),
-            ] {
-                let source = format!("return {{ {kind} = {{ ['{name}'] = {spec} }} }}");
-                let Some(error) = Config::parse(&source).err() else {
-                    panic!("accepted {kind}.{name}");
-                };
-
-                assert!(
-                    matches!(error, Error::Reserved(_) | Error::InvalidName("command", _)),
-                    "{error}"
-                );
-            }
+            let source = format!("return {{ actions = {{ ['{name}'] = function() end }} }}");
+            let Some(error) = Config::parse(&source).err() else {
+                panic!("accepted actions.{name}");
+            };
+            assert!(
+                matches!(error, Error::Reserved(_) | Error::InvalidName("command", _)),
+                "{error}"
+            );
         }
     }
 

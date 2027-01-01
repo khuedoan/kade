@@ -261,7 +261,7 @@ impl Desktop {
         let custom = self
             .settings
             .config
-            .desktop_commands()
+            .actions()
             .filter(|name| actions::matches_query(query, [name]))
             .filter_map(|name| {
                 let command = Command::CustomAction(name.to_owned());

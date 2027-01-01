@@ -73,7 +73,6 @@ impl Desktop {
 
     pub(super) fn workspace_sidebar_control(
         &self,
-        window_width: i32,
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -93,12 +92,7 @@ impl Desktop {
 
         let control = div().id("workspace-sidebar-control").absolute().top_0();
         let control = if self.settings.sidebar_on_right() {
-            let panel_width = if self.docked_sidebar_width(window_width, cx) == 0 {
-                self.panel_width(window_width, cx)
-            } else {
-                0
-            };
-            control.right(px(inset + layout::logical_pixels(panel_width)))
+            control.right(px(inset))
         } else {
             control.left(px(inset))
         };

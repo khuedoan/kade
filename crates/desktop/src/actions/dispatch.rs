@@ -196,7 +196,6 @@ impl Desktop {
             self.input.keyboard.pending_paste = None;
         }
         if policy != ActionPolicy::WindowOnly {
-            self.panel.focused = false;
             if self.overlay.close_review.is_none() {
                 self.overlay.tab_overview = None;
             }
