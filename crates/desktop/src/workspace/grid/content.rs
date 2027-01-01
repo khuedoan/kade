@@ -14,7 +14,6 @@ use crate::window::{Desktop, pointer};
 use gpui::prelude::*;
 use gpui::{Div, Size, div, px, rgb};
 use kade_config::Workspace;
-use kade_config::theme::{CursorEffect, CursorEffectMotion};
 use kade_protocol::terminal::Input;
 use std::rc::Rc;
 
@@ -186,13 +185,6 @@ impl Cell {
         let ui = app.settings.ui();
         let settings = &app.settings.config.workspace;
         let metrics = app.settings.terminal_metrics.clone();
-        let effect = app.settings.config.terminal.cursor_effect;
-        let motion = if cx.reduce_motion() {
-            CursorEffectMotion::Static
-        } else {
-            app.settings.config.terminal.cursor_effect_motion
-        };
-        let editing = app.input.composition(id).is_none() && app.input.keyboard.copy_mode.is_none();
 
         let viewport = self.layout.viewport(app, tile);
         let text_input = TextInput::for_pane(app, id, cx);
@@ -237,21 +229,6 @@ impl Cell {
                 Some(PaneCursor::Outline)
             };
 
-        let effect = (effect != CursorEffect::Off
-            && matches!(cursor, Some(PaneCursor::Active(_)))
-            && cell.is_some_and(|cell| cell.visible && !cell.password_input)
-            && editing
-            && !retained
-            && scroll_offset <= 0.
-            && !terminal.has_selection()
-            && terminal
-                .scroll_position()
-                .is_ok_and(|(top, bottom)| top == bottom))
-        .then_some(image::Effect {
-            choice: effect,
-            motion,
-            now_ms: frame.now_ms(),
-        });
         let bounds = Rc::clone(&pane.terminal_bounds);
         let interactive = !retained && terminal.accepts_pointer();
         let scrollbar = interactive
@@ -270,7 +247,6 @@ impl Cell {
                 ui: pane_ui,
                 background,
                 cursor,
-                effect,
                 metrics,
                 #[cfg(feature = "scene")]
                 pane: id,

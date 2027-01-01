@@ -2,10 +2,6 @@
 //! At a fractional scale both edges of a one-pixel bar can land on the same
 //! pixel. Border strokes use GPUI's independent device-pixel snapping.
 
-mod effect;
-mod motion;
-
-pub(crate) use self::effect::CursorDecoration;
 use super::text::Ink;
 use super::{PaneCursor, paint_span};
 use crate::components::{Metrics, Screen};
@@ -15,7 +11,7 @@ use gpui::{
     point, px, rgb, size,
 };
 
-pub(crate) struct Cursor {
+pub(super) struct Cursor {
     bounds: Bounds<Pixels>,
     grid_left: Pixels,
     style: PaneCursor,
@@ -24,7 +20,7 @@ pub(crate) struct Cursor {
 }
 
 impl Cursor {
-    pub(crate) fn locate(
+    pub(super) fn locate(
         screen: &Screen,
         origin: Point<Pixels>,
         style: PaneCursor,

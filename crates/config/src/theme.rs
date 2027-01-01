@@ -25,40 +25,6 @@ pub enum CursorStyle {
     Block,
 }
 
-/// Decoration for the active terminal cursor.
-#[derive(Default, Debug, PartialEq, Eq, Clone, Copy, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CursorEffect {
-    /// Use the standard cursor.
-    #[default]
-    Off,
-    /// Fade echoes at recent cursor positions.
-    Trail,
-    /// Draw a short ribbon in the direction of travel.
-    Sweep,
-    /// Draw a tapered series of lights behind the cursor.
-    Comet,
-    /// Add a steady halo in the cursor color.
-    Glow,
-    /// Add a warm halo that brightens on movement.
-    Blaze,
-    /// Add a two-color gradient around the cursor.
-    Gradient,
-    /// Change the cursor hue with its position.
-    Rainbow,
-}
-
-/// Motion preference for the cursor decoration.
-#[derive(Default, Debug, PartialEq, Eq, Clone, Copy, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CursorEffectMotion {
-    /// Animate the effect when the platform permits motion.
-    #[default]
-    Animated,
-    /// Draw the stationary form of the effect.
-    Static,
-}
-
 /// Desktop colors as packed RGB values. Sidebar overrides are optional.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Ui {

@@ -5,7 +5,7 @@ pub use limits::{HostTabLimit, SessionLimit, SessionTabLimit, TerminalLimit};
 use super::{Error, Result, activity};
 use crate::key::option::OptionKeyBehavior;
 use crate::lua;
-use crate::theme::{CursorEffect, CursorEffectMotion, CursorStyle, MAX_FONT_SIZE, MIN_FONT_SIZE};
+use crate::theme::{CursorStyle, MAX_FONT_SIZE, MIN_FONT_SIZE};
 use kade_protocol::api::block::Program;
 use kade_protocol::api::session::{DEFAULT_UNDO_SECONDS, MAX_UNDO_SECONDS};
 use kade_protocol::api::window::SplitPolicy;
@@ -76,8 +76,6 @@ settings!(Terminal, "terminal", {
 
     pub cursor_style: CursorStyle => choice,
     pub cursor_blink: bool => lua::boolean,
-    pub cursor_effect: CursorEffect => choice,
-    pub cursor_effect_motion: CursorEffectMotion => choice,
 
     pub padding_x: Option<f32> => |v| number(v, 0., 120.),
     pub padding_y: Option<f32> => |v| number(v, 0., 120.),

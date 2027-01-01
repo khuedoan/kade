@@ -117,50 +117,6 @@ fn config_rejects_invalid_settings_without_partial_output() -> Result<()> {
 }
 
 #[test]
-fn cursor_effect_settings_use_typed_choices() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("config.lua");
-
-    for (fields, effect, motion) in [
-        ("", "off", "animated"),
-        ("cursor_effect = 'comet'", "comet", "animated"),
-        (
-            "cursor_effect = 'rainbow', cursor_effect_motion = 'static'",
-            "rainbow",
-            "static",
-        ),
-    ] {
-        fs::write(&path, format!("return {{terminal = {{{fields}}}}}"))?;
-        let check = run(&path, "check")?;
-        ensure!(
-            check.status.success(),
-            "{}",
-            String::from_utf8_lossy(&check.stderr)
-        );
-        let shown: Value = serde_json::from_slice(&run(&path, "show")?.stdout)?;
-        ensure!(
-            shown["terminal"]["cursor_effect"] == effect,
-            "expected cursor_effect = '{effect}' for {fields:?}"
-        );
-        ensure!(
-            shown["terminal"]["cursor_effect_motion"] == motion,
-            "expected cursor_effect_motion = '{motion}' for {fields:?}"
-        );
-    }
-
-    for fields in ["cursor_effect = true", "cursor_effect_motion = 'fast'"] {
-        fs::write(&path, format!("return {{terminal = {{{fields}}}}}"))?;
-        let result = run(&path, "check")?;
-        ensure!(
-            !result.status.success() && result.stdout.is_empty(),
-            "{fields}"
-        );
-    }
-
-    Ok(())
-}
-
-#[test]
 fn inspect_pane_settings_for_both_sidebar_states() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("config.lua");

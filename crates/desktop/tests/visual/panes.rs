@@ -1,6 +1,5 @@
 //! Check live split panes and the tab list against uncached reference frames.
 
-mod cursor_effect;
 mod fixture;
 mod picker;
 mod sidebar;
@@ -26,7 +25,6 @@ pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
     pointer(&mut view)?;
     late_reply(&mut view)?;
     replace(&mut view)?;
-    cursor_effect::run(cx)?;
     sidebar::run(cx)?;
     picker::run(cx)
 }

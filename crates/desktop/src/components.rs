@@ -26,8 +26,7 @@ pub use self::graphics::Screen;
 pub use self::icons::Icons;
 pub(crate) use self::modal::ModalBackground;
 pub(crate) use self::paint::{
-    Cursor, CursorDecoration, PaneBackground, PaneCursor, PaneStyle, TextLayers, Viewport, paint,
-    paint_line,
+    PaneBackground, PaneCursor, PaneStyle, TextLayers, Viewport, paint, paint_line,
 };
 
 /// Embedded terminal font, also used to render file previews.

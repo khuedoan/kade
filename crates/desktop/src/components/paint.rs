@@ -4,8 +4,8 @@ mod rows;
 mod text;
 
 pub(crate) use self::text::paint_line;
-pub(crate) use cursor::{Cursor, CursorDecoration};
 
+use self::cursor::Cursor;
 use self::text::Ink;
 use crate::components::{Metrics, Screen};
 use crate::theme;

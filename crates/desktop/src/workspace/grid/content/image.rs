@@ -1,40 +1,28 @@
-//! Retain the terminal body while its inputs match. Paint cursor effects and
-//! marked text over the live viewport.
+//! Retain the terminal body while its inputs match. Paint marked text over the live viewport.
 
 use super::input::TextInput;
 use crate::blocks::terminal;
 use crate::components;
 #[cfg(feature = "visual-tests")]
 use crate::components::TextLayers;
-use crate::components::{
-    Cursor, CursorDecoration, Metrics, PaneBackground, PaneCursor, PaneStyle, Viewport,
-};
+use crate::components::{Metrics, PaneBackground, PaneCursor, PaneStyle, Viewport};
 #[cfg(feature = "scene")]
 use crate::scene::Paints;
 use crate::theme::Ui;
 use crate::window::render::cache;
 use gpui::prelude::*;
-use gpui::{App, Bounds, Pixels, Window, canvas, px, size};
+use gpui::{App, Bounds, Pixels, Window, canvas, size};
 #[cfg(feature = "scene")]
 use kade_client::PaneId;
-use kade_config::theme::{CursorEffect, CursorEffectMotion};
 use kade_terminal::ViewportCursor;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
-
-pub(super) struct Effect {
-    pub(super) choice: CursorEffect,
-    pub(super) motion: CursorEffectMotion,
-    pub(super) now_ms: u64,
-}
 
 pub(super) struct Body {
     pub(super) presented: terminal::Frame,
     pub(super) ui: Ui,
     pub(super) background: PaneBackground,
     pub(super) cursor: Option<PaneCursor>,
-    pub(super) effect: Option<Effect>,
     pub(super) metrics: Metrics,
     #[cfg(feature = "scene")]
     pub(super) pane: PaneId,
@@ -66,23 +54,8 @@ impl Body {
                 );
                 hitbox.set(interactive.then_some(bounds));
 
-                let decoration = self.effect.and_then(|effect| {
-                    let cursor =
-                        Cursor::locate(&screen, bounds.origin, self.cursor?, &metrics, false)?;
-                    let cell_size = size(px(metrics.cell_width), px(metrics.line_height));
-                    let decoration = CursorDecoration::prepare(
-                        cursor,
-                        effect.choice,
-                        effect.motion,
-                        bounds,
-                        cell_size,
-                        effect.now_ms,
-                        window,
-                    )?;
-                    Some((decoration, Arc::clone(&screen), metrics.clone()))
-                });
                 let style = PaneStyle {
-                    cursor: self.cursor.filter(|_| decoration.is_none()),
+                    cursor: self.cursor,
                     scroll_offset,
                     background: self.background,
                     trailing_width: canvas.size.width - bounds.size.width,
@@ -106,17 +79,10 @@ impl Body {
                     paints: self.paints,
                 };
 
-                (
-                    bounds,
-                    cache::prepare(image, bounds, window, cx),
-                    decoration,
-                )
+                (bounds, cache::prepare(image, bounds, window, cx))
             },
-            move |_, (bounds, mut body, decoration), window, cx| {
+            move |_, (bounds, mut body), window, cx| {
                 body.paint(window, cx);
-                if let Some((decoration, screen, metrics)) = decoration {
-                    decoration.paint(&screen, &metrics, window, cx);
-                }
                 if let Some(input) = text_input {
                     input.paint(cell, bounds, scroll_offset, window, cx);
                 }

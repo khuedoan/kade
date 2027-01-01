@@ -93,8 +93,6 @@ Set `terminal.cursor_style` to `"bar"`, `"underline"`, or `"block"`. The default
 
 An application can change the cursor shape, set the blink state, or hide the cursor. For example, Neovim can use a block in normal mode, a bar in insert mode, and an underline in replace mode. A block keeps the character visible. On a wide character, a block or underline spans both cells. An inactive pane shows an outline when the application leaves the cursor visible.
 
-Use `terminal.cursor_effect` to add an optional decoration. [Cursor effects](appearance.md#cursor-effects)
-
 ## Change the terminal font size
 
 Use these shortcuts or select a command in the [command palette](default-keymaps.md). You can also use the command names in Lua shortcut bindings.

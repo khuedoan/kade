@@ -48,39 +48,5 @@ The focus outline uses `focus` from the current theme when you enable `pane_focu
 | `font_fallbacks` | Give up to 32 font families in the order to try for missing glyphs. |
 | `ligatures` | Set to `true` to enable common and contextual OpenType ligatures in supported fonts. Set to `false` to disable them. Omit the field to use the font and platform defaults. |
 | `cursor_blink` | Set the initial blink state for the active pane. The default is `false`. Terminal programs can change this state. |
-| `cursor_effect` | Set the decoration for the active terminal cursor. The default is `"off"`. |
-| `cursor_effect_motion` | Set to `"static"` to draw the idle form of the effect. The default is `"animated"`. Kade also uses the idle form when the platform requests reduced motion. |
 
 Use installed fonts. If a font lacks a prompt symbol, Kade tries the bundled symbol font. For text styles, choose a family with the applicable bold or italic face. Ligatures can join adjacent characters with the same terminal style. The selected font determines which characters can join.
-
-### Cursor effects
-
-| `cursor_effect` | Appearance |
-| --- | --- |
-| `"off"` | Draw the standard cursor. |
-| `"trail"` | Fade echoes at recent cursor positions. |
-| `"sweep"` | Draw a short ribbon that contracts toward the cursor. |
-| `"comet"` | Draw a series of fading points behind the cursor. |
-| `"glow"` | Draw a steady halo in the cursor color. |
-| `"blaze"` | Draw a warm halo that brightens when the cursor moves. |
-| `"gradient"` | Draw a two-color gradient around the cursor. |
-| `"rainbow"` | Set the cursor hue by its position. Animate the color change on short moves. |
-
-The caret stays at the current cell. The trail, sweep, and comet disappear when the cursor stops.
-The static forms of these three effects draw the standard cursor.
-Kade applies effects to the focused terminal in the active window.
-Kade uses the standard cursor during text selection, input method composition, and scrollback.
-`cursor_blink` applies independently.
-
-Set the effect in your [desktop configuration](configuration.md).
-
-```lua
-return {
-    terminal = {
-        cursor_effect = "comet",
-    },
-}
-```
-
-Run `kade-desktop config check` to validate the file.
-Run `kade-desktop config show` to see the effective values.

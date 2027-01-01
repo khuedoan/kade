@@ -26,8 +26,10 @@ For example, if the JSON file has `"window.new": "ctrl+t"`, add
 `["ctrl+t"] = "window.new"` to `shortcuts.bindings`. To disable the original
 shortcut, also add `["cmd+t"] = false` on macOS or `["alt+t"] = false` on Linux.
 
-Remove `workspace.macos_script_launch` and `workspace.macos_remote_script_launch`
-from older configurations.
+Remove `terminal.cursor_effect`, `terminal.cursor_effect_motion`,
+`workspace.macos_script_launch`, and `workspace.macos_remote_script_launch`
+from older configurations. Use [cursor style and blink](themes.md#set-the-cursor)
+to control the standard terminal cursor.
 
 Remove bindings for `help.getting_started`, `diagnostics.open`, and
 `app.check_for_updates`. These actions no longer exist. Run
