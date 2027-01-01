@@ -294,14 +294,6 @@ impl Theme {
         }
     }
 
-    /// Edit one named scheme irrespective of the current mode.
-    pub const fn scheme_mut(&mut self, appearance: Appearance) -> &mut Scheme {
-        match appearance {
-            Appearance::Dark => &mut self.dark,
-            Appearance::Light => &mut self.light,
-        }
-    }
-
     /// Choose a scheme. Only system mode uses the operating system preference.
     #[must_use]
     pub const fn resolve(&self, system_light: bool) -> &Scheme {

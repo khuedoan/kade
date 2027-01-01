@@ -3,7 +3,6 @@
 mod activity;
 mod connection;
 pub mod devices;
-mod diagnostics;
 mod edits;
 mod files;
 mod watch;
@@ -22,7 +21,6 @@ use crate::workspace::accepts_snapshot;
 use crate::{Connection, Endpoint, Lease, Link, Result};
 pub use activity::{ActivityFeed, HostActivity, Observation, TerminalPresentation};
 pub use connection::{ATTACH_TIMEOUT, Host};
-pub use diagnostics::{LoggedRequest, RequestOutcome};
 use kade_protocol::SessionId;
 use kade_protocol::api::activity::{ActivityUpdate, HostNotice};
 use kade_protocol::api::catalog::WorkspaceSnapshot;

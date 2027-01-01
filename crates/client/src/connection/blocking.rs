@@ -119,43 +119,11 @@ impl Client {
         policy: ProtocolPolicy,
     ) -> Result<WorkspaceReply<'a>> {
         let until = time::Instant::now() + OPEN_TIMEOUT;
-        self.request_with_limit(
-            command,
-            expected,
-            until,
-            || deadline.map(ReadLimit::Idle),
-            policy,
-        )
-    }
-
-    pub(crate) fn workspace_request_before<'a>(
-        &self,
-        command: &'a ApiRequest,
-        expected: BootId,
-        until: time::Instant,
-    ) -> Result<WorkspaceReply<'a>> {
-        self.request_with_limit(
-            command,
-            Some(expected),
-            until,
-            || Some(ReadLimit::Until(until)),
-            ProtocolPolicy::Exact,
-        )
-    }
-
-    fn request_with_limit<'a>(
-        &self,
-        command: &'a ApiRequest,
-        expected: Option<BootId>,
-        until: time::Instant,
-        limit: impl Fn() -> Option<ReadLimit>,
-        policy: ProtocolPolicy,
-    ) -> Result<WorkspaceReply<'a>> {
         let active = self.workspace_connection(until)?;
         let (read, write, host) = active.workspace.request(
             |first| {
                 let (mut read, write) = self.open_workspace_stream(&active, until, first, None)?;
-                read.limit = limit();
+                read.limit = deadline.map(ReadLimit::Idle);
                 Ok((read, write))
             },
             command,
