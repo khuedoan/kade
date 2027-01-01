@@ -16,11 +16,6 @@ use kade_protocol::ErrorCode;
 use kade_protocol::api::request::RequestError;
 use std::process::ExitCode;
 use std::{env, io, process};
-use tracing::{Level, subscriber};
-use tracing_subscriber::filter::{Targets, filter_fn};
-use tracing_subscriber::fmt;
-use tracing_subscriber::layer::SubscriberExt as _;
-
 /// Run programs and manage Kade workspaces.
 #[derive(Parser)]
 #[command(name = "kade", version)]
@@ -76,20 +71,7 @@ fn main() -> Result<ExitCode> {
 }
 
 fn run() -> Result<ExitCode> {
-    let targets = env::var("RUST_LOG")
-        .ok()
-        .and_then(|value| value.parse::<Targets>().ok())
-        .unwrap_or_else(|| Targets::new().with_default(Level::WARN));
-    let output = fmt::layer()
-        .compact()
-        .with_ansi(false)
-        .with_writer(io::stderr);
-    subscriber::set_global_default(
-        tracing_subscriber::registry()
-            .with(filter_fn(|metadata| metadata.target().starts_with("kade")))
-            .with(targets)
-            .with(output),
-    )?;
+    kade_client::init_logging()?;
     let args = env::args_os();
     if args.len() == 1 {
         Kade::command().print_help()?;

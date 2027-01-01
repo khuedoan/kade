@@ -31,7 +31,6 @@
     "serde_json",
     "tempfile",
     "tracing",
-    "tracing-subscriber",
     "unicode-segmentation",
     "url",
     "uuid"
@@ -59,7 +58,6 @@
     "tempfile",
     "tokio",
     "tracing",
-    "tracing-subscriber",
     "unicode-width",
     "uuid"
   ],
@@ -75,6 +73,7 @@
     "thiserror",
     "tokio",
     "tracing",
+    "tracing-subscriber",
     "uuid"
   ],
   "kade-config": [

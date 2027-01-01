@@ -10,6 +10,7 @@ pub mod forwarding;
 pub mod host;
 pub mod hub;
 mod link;
+mod logging;
 pub mod pairing;
 mod pane;
 pub mod session;
@@ -21,6 +22,7 @@ pub mod workspace;
 pub use error::{Error, Result};
 pub use kade_protocol::connection::{Connection, Endpoint, Lease};
 pub use link::Link;
+pub use logging::init_logging;
 pub use pane::{PaneBinding, PaneId, PaneIds};
 pub use stream::Stream;
 
