@@ -3797,7 +3797,6 @@ dependencies = [
  "kade-paths",
  "kade-preview",
  "kade-protocol",
- "kade-release",
  "kade-terminal",
  "notify",
  "objc2 0.6.5",
@@ -3868,25 +3867,6 @@ dependencies = [
  "serde_json",
  "strum",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "kade-release"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "data-encoding",
- "ed25519-dalek",
- "flate2",
- "kade-protocol",
- "reqwest",
- "semver",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tar",
- "tempfile",
- "url",
 ]
 
 [[package]]
@@ -5916,63 +5896,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "quinn"
-version = "0.11.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4051e23e9185c255a7e33ef59cdbca87a22d359052eecd22fc6b901fb37d9d11"
-dependencies = [
- "bytes",
- "cfg_aliases",
- "pin-project-lite",
- "quinn-proto",
- "quinn-udp",
- "rustc-hash 2.1.4",
- "rustls",
- "socket2",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "web-time",
-]
-
-[[package]]
-name = "quinn-proto"
-version = "0.11.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
-dependencies = [
- "aws-lc-rs",
- "bytes",
- "getrandom 0.4.4",
- "lru-slab",
- "rand 0.10.5",
- "rand_pcg",
- "ring",
- "rustc-hash 2.1.4",
- "rustls",
- "rustls-pki-types",
- "slab",
- "thiserror 2.0.21",
- "tinyvec",
- "tracing",
- "web-time",
-]
-
-[[package]]
-name = "quinn-udp"
-version = "0.5.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af66907df18639dcf4db56ca65490cabc4b27a97dbadd96f2926cca73298f016"
-dependencies = [
- "cfg_aliases",
- "libc",
- "once_cell",
- "socket2",
- "tracing",
- "windows-sys 0.52.0",
-]
-
-[[package]]
 name = "quircs"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6293,7 +6216,6 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -6307,7 +6229,6 @@ dependencies = [
  "log",
  "percent-encoding",
  "pin-project-lite",
- "quinn",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",

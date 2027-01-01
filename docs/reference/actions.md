@@ -26,7 +26,6 @@ Some actions take an argument.
 | `activity.group_by_priority` | Activity by priority | No |
 | `activity.group_by_session` | Activity by session | No |
 | `activity.show` | Activity | No |
-| `app.check_for_updates` | Check for updates | No |
 | `app.fullscreen` | Fullscreen | No |
 | `app.new_window` | New window | No |
 | `app.quit` | Quit | No |

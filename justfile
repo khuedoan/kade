@@ -100,9 +100,6 @@ bench-frames:
 bench-attachment:
     nix develop .#test --command cargo exact blocks::terminal::simulation::benchmark::attachment_latency --release -p kade-server --lib -- --ignored --nocapture
 
-test-release:
-    nix develop .#test --command bash crates/release/check-desktop.sh
-
 test-render-bench:
     nix develop .#test --command cargo bench --locked --manifest-path benches/Cargo.toml --bench desktop -- --test
 

@@ -2,7 +2,7 @@
 
 Build Kade with your feed URL, Ed25519 public key, and release number. Use that
 build to distribute a macOS app, a Linux desktop pair, or a Linux host binary.
-The installed package uses its built-in feed and key.
+The CLI uses its built-in feed and key for signed host installations.
 
 ## Prepare the package
 
@@ -29,15 +29,9 @@ The installed package uses its built-in feed and key.
 ### Build on macOS
 
 Select full Xcode and run `just mac` with the same variables. Use a thin app
-for the selected architecture. The Mac build and packer check the signed
-bundle for the six [Shortcuts actions](../reference/mac-settings.md#shortcuts)
-when you use an HTTPS feed. A local `file://` feed accepts a development
-bundle with no App Intents metadata.
-
-Complete code signing and notarization before you create the feed record.
-On a test Mac, open the finished app. Search for Kade in Shortcuts and
-check that all six actions appear. Run the packer on macOS. Use a
-directory that contains only the finished `Kade.app` for the packaging input.
+for the selected architecture. Complete code signing and notarization before
+you create the feed record. Run the packer on macOS. Use a directory that
+contains only the finished `Kade.app` for the packaging input.
 
 ### Build on Linux
 
@@ -63,14 +57,6 @@ the runtime graphics and system libraries for that distribution. Use
 `readelf -l` and `ldd` to check the interpreter and library paths. Use
 the Nix package's existing update path for a build that needs the Nix store.
 
-## Test installation and rollback
-
-Run `just test-release` on a Mac or Linux build machine. The check creates
-a temporary signing key and a local feed. It builds and signs two desktop
-packages, selects the second, and restores the first. It checks the desktop
-and CLI files at each step. The check leaves your installed apps and your
-release feed unchanged.
-
 ## Prepare the feed locally
 
 Run the packaging command from the Kade source that you built. Use OpenSSL 3
@@ -93,15 +79,10 @@ channel file after the artifact and release record are ready. Run the command
 for each target in the release.
 
 For a live feed, make the artifact and immutable release record available
-before you update the channel file. Keep each distributed desktop seed's
-release record available. Kade needs that record during the first confirmed
-update to save the original pair for offline rollback. Keep the original
-download package for new installations. The packaging command writes local
-files.
+before you update the channel file. Distribute desktop packages directly.
+The desktop does not poll the feed.
 
 Start with a temporary feed and a new test key. Create an Ed25519 key with
 `openssl genpkey -algorithm ED25519 -out "$key"` inside a private test
-directory. Test a check, a confirmed install, and a rollback. Change a byte in
-a copy of the artifact to test the rejection path. On a disposable Linux
-account, use the [signed SSH install](../reference/host-setup.md#install-a-signed-release-over-ssh)
+directory. On a disposable Linux account, use the [signed SSH install](../reference/host-setup.md#install-a-signed-release-over-ssh)
 to test a fresh install and an upgrade with a newer signed executable.

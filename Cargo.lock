@@ -4815,7 +4815,6 @@ dependencies = [
  "kade-paths",
  "kade-preview",
  "kade-protocol",
- "kade-release",
  "kade-terminal",
  "kade-transport",
  "nix 0.32.0",

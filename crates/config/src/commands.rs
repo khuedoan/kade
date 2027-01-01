@@ -287,7 +287,6 @@ commands! {
         platform(&["Alt ,"], &["Cmd ,"]),
     OpenConfig "config.open" = "Open configuration",
     ReloadConfig "config.reload" = "Reload configuration",
-    CheckForUpdates "app.check_for_updates" = "Check for updates" search ["update channel", "release", "rollback"],
 
     BalanceSplits "pane.balance" [Client] = "Balance splits" search ["equalize", "reset splits"],
 

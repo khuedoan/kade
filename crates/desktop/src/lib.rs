@@ -26,12 +26,10 @@ mod frame_recorder;
 mod layout;
 mod query;
 mod resume;
-mod running_pair;
 mod session;
 mod startup;
 #[cfg(feature = "frame-trace")]
 mod ui_trace;
-mod updates;
 
 pub use crate::components::chrome::{metrics, sidebar_colors};
 pub use crate::components::navigation::PaneBounds;

@@ -135,7 +135,6 @@ const fn menu_bar(action: Builtin) -> bool {
             | NextPane
             | FindPane
             | SwitchSession
-            | CheckForUpdates
     )
 }
 
@@ -455,10 +454,6 @@ const fn outcome(command: Builtin) -> Contract {
         Quit => super::local("isolated app", Window.shows("window no longer visible"))
             .keeping(&[Native]),
         OpenSettings => super::local("settings window", Native.shows("settings opens")),
-        CheckForUpdates => super::local(
-            "managed or external installation",
-            Native.shows("update window opens"),
-        ),
         OpenConfig => super::local("configured editor", Native.shows("configuration opens")),
         ReloadConfig => super::local("valid settings", Notice.shows("configuration reloaded")),
         NextPane => focus("next pane active"),

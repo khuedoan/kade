@@ -409,7 +409,6 @@ pub(crate) fn set_menus(cx: &mut App, shortcuts: &Shortcuts) {
             MenuItem::action("Hide Others", HideOthers),
             MenuItem::action("Show All", ShowAll),
             Separator,
-            item("Check for Updates…", Builtin::CheckForUpdates),
             MenuItem::action("Quit Kade", Quit),
         ]),
         Menu::new("File").items([

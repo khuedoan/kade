@@ -10,13 +10,13 @@ use crate::components::navigation::PaneBounds;
 use crate::cycle::Cycle;
 use crate::hosts::saved::{self, SavedPage};
 use crate::layout::Navigation;
+use crate::settings;
 use crate::sidebar::filter::Choice;
 use crate::sidebar::{Change, Sidebar};
 use crate::window::Desktop;
 use crate::window::overlay::Overlay;
 use crate::workspace::WorkspaceView;
 use crate::workspace::split_resize::Adjustment;
-use crate::{settings, updates};
 use gpui::Context;
 use kade_client::PaneId;
 use kade_config::ActivityGroup;
@@ -494,7 +494,6 @@ impl Dispatch<'_, '_> {
                 self.apply(WindowOnly, Desktop::new_window)
             }
             Quit => self.apply(WindowOnly, |_, _, cx| cx.quit()),
-            CheckForUpdates => self.apply(WindowOnly, |_, _, cx| updates::show(cx)),
             OpenSettings => self.apply(WindowOnly, |Desktop { feedback, .. }, _, cx| {
                 if let Err(error) = settings::open_settings(cx) {
                     feedback.show(format!("Cannot open settings. {error:#}"), cx);

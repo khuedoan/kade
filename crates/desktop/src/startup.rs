@@ -5,9 +5,9 @@ use crate::hosts::HostDeck;
 use crate::hosts::{RemoteConnections, WindowSpec};
 #[cfg(target_os = "macos")]
 use crate::platform::macos;
-use crate::running_pair::RunningPair;
 use crate::window::APP_ID;
-use crate::{hosts, notifications, settings, updates};
+use crate::{hosts, notifications, settings};
+use kade_client::pairing::ssh;
 use kade_client::update;
 
 use crate::connection::Host;
@@ -58,16 +58,9 @@ fn start(application: impl FnOnce() -> gpui::Application) -> Result<()> {
     if cfg!(any(target_os = "ios", target_os = "android")) {
         return launch(Vec::new(), application);
     }
-    use kade_client::pairing::ssh;
     if let Some(answer) = ssh::helper()? {
         print!("{answer}");
         return Ok(());
-    }
-    if let Err(error) = updates::relaunch() {
-        if kade_release::Feed::packaged()?.is_some() {
-            return Err(error).context("Cannot open the selected signed Kade release");
-        }
-        tracing::warn!(%error, "Opening the original Kade package");
     }
     let mut args = env::args().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "config") {
@@ -112,17 +105,14 @@ fn start(application: impl FnOnce() -> gpui::Application) -> Result<()> {
     launch(hosts, application)
 }
 
-fn pending_update(
-    windows: &[WindowSpec],
-    running: Option<&RunningPair>,
-) -> Option<update::Pending> {
+fn pending_update(windows: &[WindowSpec]) -> Option<update::Pending> {
     let directory = windows
         .iter()
         .flat_map(|window| &window.machines)
         .map(|(host, _)| host)
         .filter(|host| host.is_this_computer())
         .find_map(Host::workspace_directory)?;
-    if !running?.cli().is_file() {
+    if !connection::cli().ok()?.is_file() {
         return None;
     }
     update::check(directory)
@@ -134,7 +124,6 @@ fn pending_update(
 fn launch(hosts: Vec<Source>, application: impl FnOnce() -> gpui::Application) -> Result<()> {
     use gpui::AppContext as _;
 
-    let running = RunningPair::current();
     let clients = ClientPool::default();
     let access = Access::load();
     let mut seen = HashSet::new();
@@ -151,7 +140,7 @@ fn launch(hosts: Vec<Source>, application: impl FnOnce() -> gpui::Application) -
 
     let hosts::preferences::Launch { windows, directory } =
         hosts::initial_windows(unique, &clients, &access)?;
-    let update = pending_update(&windows, running.as_ref().ok().copied());
+    let update = pending_update(&windows);
     let startup_error = Rc::new(RefCell::new(None));
     let window_error = Rc::clone(&startup_error);
     #[cfg(feature = "frame-trace")]
@@ -193,14 +182,8 @@ fn launch(hosts: Vec<Source>, application: impl FnOnce() -> gpui::Application) -
 
             let hosts = RemoteConnections::new(clients, access, directory, cx);
             cx.set_global(hosts);
-            updates::install(running, cx);
             settings::watch(cx);
             cx.on_system_notification_response(|response, cx| {
-                if response.tag == updates::NOTIFICATION_TAG {
-                    updates::show(cx);
-                    return;
-                }
-
                 notifications::open(&response.tag, cx);
             });
 

@@ -19,14 +19,6 @@ Select **Save** to apply the draft to your terminals. Select **Discard draft** t
 **Reset cursor** removes the desktop overrides when you save. Kade then uses the values in
 [`config.lua`](appearance.md#cursor-effects) or the defaults.
 
-## Updates
-
-On Linux and macOS, choose **Check for updates** in the command palette.
-A signed release package can check its built-in feed. Use **Enable updates**
-for a supported source package. You approve each install
-and rollback. **Copy CLI path** gives you the path to the selected CLI.
-See [Update the desktop and CLI](../how-to/update-desktop.md).
-
 ## Project shortcuts
 
 Press **Cmd+;** on macOS or **Alt+;** on other systems. Then press **P** and one of these keys.

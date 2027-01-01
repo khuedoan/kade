@@ -46,9 +46,7 @@ On an Intel Mac, use the native Rust and Xcode tools and run the Cargo command a
 
 When Nix supplies its build shell, new terminals use the shell set for your account.
 
-To enable updates in a Mac bundle or Linux Nix package built from a clean Git checkout,
-open **Check for updates** in the command palette. See
-[Update the desktop and CLI](../how-to/update-desktop.md).
+See [Update the desktop and CLI](../how-to/update-desktop.md).
 
 Use `kade-desktop --version` and `kade --version` to check the desktop and CLI versions.
 

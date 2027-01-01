@@ -62,7 +62,6 @@
     "kade-paths",
     "kade-preview",
     "kade-protocol",
-    "kade-release",
     "kade-terminal",
     "nix",
     "notify",

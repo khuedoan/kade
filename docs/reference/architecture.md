@@ -147,7 +147,6 @@ A part of Kade gets its own crate if it keeps a large dependency out of other co
 | Retry a group close or Undo | `server/src/session/close_replay.rs` | Check the caller, close ID and original selection. Session Undo also matches the catalog version of the close. A retained result returns without a second edit. |
 | Call a service | `server/src/blocks/provider.rs` | The registry controls the service lifetime. A call uses the endpoint and checks the caller's access. |
 | Apply a host layout | `workspace/hosted_tabs.rs` and `layout.rs` | Skip a pending edit during refresh. Check the pane names, split tree and floating groups before attaching any terminal. |
-| Switch releases | `updates/installation.rs` and `updates/installation/release.rs` | Verify the selected desktop and CLI as a pair. A running desktop keeps the CLI that it selected at startup. |
 | Select a release | `release/src/feed.rs` and `release/src/artifact.rs` | Check the channel, platform and release number before the caller can use a downloaded file. |
 | Copy a batch | `cli/src/copy/route.rs`, `client/src/files/native.rs` and `paths/src/transfer/merge.rs` | The CLI and Lua share one route. The receiver checks all staged entries before it changes the destination. |
 | Edit a split tree, floating group or pane placement | `session/src/layout/` | Hosts and clients call the same functions on pane indexes. A rejected edit leaves the layout unchanged. |

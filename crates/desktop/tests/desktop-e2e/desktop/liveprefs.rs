@@ -45,38 +45,6 @@ fn desktop_settings_applies_font_to_the_existing_shell() -> Result<()> {
     rig.expect_shell(initial.pid, "the original shell accepts input after Save")
 }
 
-#[test]
-#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
-fn desktop_updates_saves_a_channel_without_an_installation() -> Result<()> {
-    let mut rig = Rig::try_new()?;
-    let _services = rig.enable_accessibility()?;
-    let (app, workspace) = open_local(&rig)?;
-    let shell = rig.shell_pid("the shell before opening updates")?;
-    rig.palette("Check for updates")?;
-    let updates = native_window(&rig, &app, "Kade Updates")?;
-    let display = &rig.display;
-    display.focus(updates)?;
-
-    rig.accessible(&["Preview", "press"])?;
-    let saved = fixture::nonempty(
-        &rig.path("config/kade/desktop-updates/preferences.json"),
-        "the selected update channel",
-    )?;
-    assert_eq!(
-        serde_json::from_str::<Value>(&saved)?,
-        json!({"channel": "preview", "daily": false})
-    );
-    rig.screenshot(Some(updates), "live-updates-preview.png")?;
-
-    rig.accessible(&["Close Updates", "press"])?;
-    closed_window(&rig, updates)?;
-    display.focus(workspace)?;
-    rig.expect_shell(
-        shell,
-        "the original shell accepts input after updates close",
-    )
-}
-
 fn open_local(rig: &Rig) -> Result<(Process, u64)> {
     rig.open_command(
         rig.display

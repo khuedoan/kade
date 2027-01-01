@@ -36,7 +36,6 @@ required-features = ["visual-tests"]
 harness = false
 
 [dependencies]
-kade-release.workspace = true
 nix = { workspace = true, features = ["time"], optional = true }
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["fmt"] }
