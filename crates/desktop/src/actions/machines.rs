@@ -249,6 +249,20 @@ mod tests {
     }
 
     #[test]
+    fn invitation_paste_trims_the_cli_line_ending_and_rejects_two_lines() {
+        let mut palette = Palette {
+            page: Page::Connect(ConnectionEntry::Invite),
+            ..Default::default()
+        };
+        assert!(palette.edit_query(Edit::Paste("kadepair1.example\r\n".into())));
+        assert_eq!(palette.query.as_str(), "kadepair1.example");
+        assert!(palette.masks_input());
+        assert!(palette.edit_query(Edit::Paste("one\ntwo".into())));
+        assert!(palette.query.is_empty());
+        assert_eq!(palette.notice.as_deref(), Some("Use a single line of text."));
+    }
+
+    #[test]
     fn connect_shows_destinations_but_hides_invitations_and_answers() {
         let mut palette = Palette {
             page: Page::Connect(ConnectionEntry::Ssh),

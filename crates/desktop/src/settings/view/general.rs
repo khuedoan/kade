@@ -124,10 +124,11 @@ impl SettingsView {
         query: &str,
         cx: &Context<Self>,
     ) -> impl Iterator<Item = Div> {
-        let login = matches(
-            query,
-            &["General desktop launch at login sign in startup autostart"],
-        )
+        let login = (!cfg!(any(target_os = "ios", target_os = "android"))
+            && matches(
+                query,
+                &["General desktop launch at login sign in startup autostart"],
+            ))
         .then(|| self.general.form(ui, cx));
         let confirmation = if matches(
             query,

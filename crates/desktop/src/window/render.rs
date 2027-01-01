@@ -57,7 +57,11 @@ impl Desktop {
 
     fn empty_workspace(&self, in_scope: bool, cx: &Context<Self>) -> Div {
         let ui = self.settings.ui();
-        let (label, command) = if in_scope {
+        let (label, command) = if cfg!(any(target_os = "ios", target_os = "android"))
+            && self.workspace.host().is_this_computer()
+        {
+            ("Add a machine", Command::Action(Builtin::ConnectToHost))
+        } else if in_scope {
             ("New terminal", Command::Action(Builtin::NewTerminal))
         } else {
             ("New tab", Command::Action(Builtin::NewTab))

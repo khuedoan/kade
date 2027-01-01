@@ -12,6 +12,10 @@ pub(crate) enum Preference {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    any(target_os = "ios", target_os = "android"),
+    expect(dead_code, reason = "Mobile platforms have no login items")
+)]
 pub(crate) enum Status {
     Enabled,
     Disabled,
@@ -25,6 +29,8 @@ pub(crate) trait Registration {
 }
 
 pub(crate) fn desktop() -> Result<Box<dyn Registration>> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    anyhow::bail!("Login items are unavailable on mobile devices");
     #[cfg(target_os = "macos")]
     return Ok(Box::new(macos::desktop()?));
     #[cfg(target_os = "linux")]

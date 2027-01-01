@@ -40,7 +40,24 @@ enum Source {
 ///
 /// # Errors
 /// Returns an error for invalid arguments or when the requested operation fails.
+#[cfg(not(target_os = "android"))]
 pub fn run() -> Result<()> {
+    start(gpui_platform::application)
+}
+
+/// Start the shared workspace in an Android activity.
+///
+/// # Errors
+/// Returns an error if the workspace cannot start.
+#[cfg(target_os = "android")]
+pub fn run(app: gpui::Application) -> Result<()> {
+    start(|| app)
+}
+
+fn start(application: impl FnOnce() -> gpui::Application) -> Result<()> {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        return launch(Vec::new(), application);
+    }
     use kade_client::pairing::ssh;
     if let Some(answer) = ssh::helper()? {
         print!("{answer}");
@@ -92,7 +109,7 @@ pub fn run() -> Result<()> {
         }
     }
 
-    launch(hosts)
+    launch(hosts, application)
 }
 
 fn pending_update(
@@ -114,7 +131,7 @@ fn pending_update(
         .flatten()
 }
 
-fn launch(hosts: Vec<Source>) -> Result<()> {
+fn launch(hosts: Vec<Source>, application: impl FnOnce() -> gpui::Application) -> Result<()> {
     use gpui::AppContext as _;
 
     let running = RunningPair::current();
@@ -143,7 +160,7 @@ fn launch(hosts: Vec<Source>) -> Result<()> {
     #[cfg(target_os = "macos")]
     let handoff = macos::handoff::register();
 
-    let desktop_application = gpui_platform::application();
+    let desktop_application = application();
     #[cfg(target_os = "macos")]
     let folders = macos::folders::register(desktop_application.on_reopen(macos::reopen));
     desktop_application

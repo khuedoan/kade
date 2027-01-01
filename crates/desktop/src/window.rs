@@ -172,7 +172,9 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let joined = view.native_io().then(|| hosts::join_host(&mut host, cx));
+        let pairing =
+            cfg!(any(target_os = "ios", target_os = "android")) && host.is_this_computer();
+        let joined = (view.native_io() && !pairing).then(|| hosts::join_host(&mut host, cx));
         let first = joined.as_ref().is_some_and(|join| join.first);
         let feed = joined.as_ref().map(|join| join.feed.clone());
         Self::observe_window(w, cx);
@@ -220,6 +222,11 @@ impl Desktop {
             }
         })
         .detach();
+        if pairing {
+            app.overlay
+                .run_connect_palette(&mut app.workspace, &mut app.input, None);
+            return app;
+        }
         app.open_panes(joined.and_then(|join| join.saved), preferences);
 
         if !app.workspace.view().native_io() {
@@ -273,6 +280,8 @@ impl Desktop {
                 if let Some(palette) = &mut app.overlay.palette {
                     palette.query.blur();
                 }
+                // Mobile permission dialogs also deactivate the window. Native capture stops on backgrounding.
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 app.overlay.stop_camera();
                 app.workspace.report_terminal_focus(None);
                 app.cancel_pane_drag();

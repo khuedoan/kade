@@ -1,7 +1,9 @@
 //! Start the local services shipped with the desktop.
 
 use crate::running_pair::RunningPair;
-use anyhow::{Context as _, Result};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use anyhow::Context as _;
+use anyhow::Result;
 pub use kade_client::host::Host;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -15,6 +17,9 @@ pub(crate) fn cli() -> io::Result<&'static Path> {
 /// Start the server for this computer. It outlives the desktop. If another window starts one
 /// first, the workspace lock stops this one.
 fn start_server() -> io::Result<()> {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let mut command = Command::new(cli()?);
     command
         .args(["host", "--desktop"])
@@ -34,6 +39,9 @@ fn start_server() -> io::Result<()> {
 }
 
 pub(crate) fn this_computer() -> Result<Host> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    let directory = kade_paths::state()?.join("run");
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let directory =
         kade_paths::workspace_dir().context("Cannot find the private workspace directory")?;
     Ok(Host::local(directory, start_server))
@@ -49,7 +57,9 @@ pub(crate) fn workspace(path: PathBuf) -> Result<Host> {
 
 pub(crate) fn label(host: &Host) -> String {
     if host.is_this_computer() {
-        return if cfg!(target_os = "macos") {
+        return if cfg!(any(target_os = "ios", target_os = "android")) {
+            "No machine"
+        } else if cfg!(target_os = "macos") {
             "This Mac"
         } else {
             "This computer"

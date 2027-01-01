@@ -129,7 +129,11 @@ impl Overlay {
             workspace,
             input,
             Palette {
-                page: Page::Connect(ConnectionEntry::Ssh),
+                page: Page::Connect(if cfg!(any(target_os = "ios", target_os = "android")) {
+                    ConnectionEntry::Invite
+                } else {
+                    ConnectionEntry::Ssh
+                }),
                 notice,
                 ..Default::default()
             },

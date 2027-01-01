@@ -52,7 +52,6 @@ serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
 tempfile.workspace = true
 gpui.workspace = true
-gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "wayland"] }
 image = { workspace = true, features = [
     "gif",
     "jpeg",
@@ -66,6 +65,9 @@ unicode-segmentation = "1.13"
 url = "2"
 uuid = { workspace = true, features = ["serde", "v4"] }
 quircs = "0.10.3"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit", "runtime_shaders", "wayland"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

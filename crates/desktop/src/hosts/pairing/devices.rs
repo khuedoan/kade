@@ -144,6 +144,6 @@ impl Overlay {
 
 impl WorkspaceView {
     pub(crate) const fn can_manage_devices(&self) -> bool {
-        self.view().native_io()
+        !cfg!(any(target_os = "ios", target_os = "android")) && self.view().native_io()
     }
 }

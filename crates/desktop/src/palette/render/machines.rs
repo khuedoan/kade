@@ -317,7 +317,8 @@ impl WorkspaceView {
             Page::Connect(ConnectionEntry::Address) => ("Connect to a machine", None, false),
             Page::Connect(_) => (
                 "Add a machine",
-                Some(["Invite code", "SSH"]),
+                (!cfg!(any(target_os = "ios", target_os = "android")))
+                    .then_some(["Invite code", "SSH"]),
                 matches!(palette.page, Page::Connect(ConnectionEntry::Ssh)),
             ),
             Page::Hosts(HostAction::Open, _) | Page::Devices(_) => (

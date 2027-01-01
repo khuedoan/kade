@@ -125,6 +125,16 @@ impl Machines {
             let next = hosts.update(cx, |hosts, cx| hosts.open(host, name, View::Window, w, cx));
             next.update(cx, |app, cx| {
                 activate(app, w, cx);
+                #[cfg(any(target_os = "ios", target_os = "android"))]
+                if origin != HostViewId::current(cx)
+                    && let Some(previous) = hosts.read(cx).view(origin)
+                    && previous.read(cx).workspace.host().is_this_computer()
+                {
+                    hosts.update(cx, |hosts, cx| {
+                        hosts.remove(origin);
+                        cx.notify();
+                    });
+                }
                 app.workspace.remember_host_name(cx);
 
                 if let Some(session) = session {

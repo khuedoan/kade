@@ -295,7 +295,7 @@ fn paint_span(
         SharedString::new(text)
     };
 
-    let runs = if cfg!(target_os = "macos") && !text.is_ascii() {
+    let runs = if cfg!(target_vendor = "apple") && !text.is_ascii() {
         symbol_runs(&text, &run, |ch| {
             let system = window.text_system();
             let supports = |font: &Font| {

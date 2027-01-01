@@ -227,7 +227,9 @@ pub(crate) fn watch(cx: &mut App) {
     if startup_error(cx).is_some() {
         platform::macos::set_menus(cx, &Shortcuts::default());
     }
-    cx.global_mut::<Loaded>().watch = Some(watch::Watch::start(cx, initial));
+    if !cfg!(any(target_os = "ios", target_os = "android")) {
+        cx.global_mut::<Loaded>().watch = Some(watch::Watch::start(cx, initial));
+    }
 }
 
 pub(crate) fn load(cx: &mut Context<Desktop>) -> (Config, Shortcuts) {

@@ -74,7 +74,7 @@ enum HostId {
 impl HostId {
     fn from_host(host: &Host) -> Option<Self> {
         if host.is_this_computer() {
-            Some(Self::Local)
+            (!cfg!(any(target_os = "ios", target_os = "android"))).then_some(Self::Local)
         } else {
             Some(Self::Remote(host.remote_client()?.target_id().clone()))
         }
