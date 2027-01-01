@@ -259,7 +259,10 @@ mod tests {
         assert!(palette.masks_input());
         assert!(palette.edit_query(Edit::Paste("one\ntwo".into())));
         assert!(palette.query.is_empty());
-        assert_eq!(palette.notice.as_deref(), Some("Use a single line of text."));
+        assert_eq!(
+            palette.notice.as_deref(),
+            Some("Use a single line of text.")
+        );
     }
 
     #[test]

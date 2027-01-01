@@ -132,7 +132,7 @@ fn decode_frames(
         }
         #[cfg(not(target_os = "ios"))]
         {
-            let image = GrayImage::from_raw(width as u32, height as u32, pixels)
+            let image = GrayImage::from_raw(width.try_into()?, height.try_into()?, pixels)
                 .expect("complete camera frame");
             let rgba = image::DynamicImage::ImageLuma8(image).into_rgba8();
             let frame = Arc::new(RenderImage::new([Frame::new(rgba)]));

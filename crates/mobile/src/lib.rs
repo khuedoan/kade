@@ -1,4 +1,4 @@
-//! Android NativeActivity entry point for the shared workspace.
+//! Android `NativeActivity` entry point for the shared workspace.
 #![cfg(target_os = "android")]
 
 use gpui_mobile::android::jni as platform;
@@ -20,7 +20,7 @@ fn control(token: i64) -> Result<(), String> {
     })
 }
 
-/// Receive the luminance plane from Android Camera2.
+/// Receive the luminance plane from Android `Camera2`.
 #[jni_mangle("dev.kade.mobile.KadeCamera")]
 pub fn frame<'local>(
     mut env: EnvUnowned<'local>,

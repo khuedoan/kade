@@ -30,8 +30,8 @@ static STREAM: Mutex<Option<Stream>> = Mutex::new(None);
 #[cfg(target_os = "ios")]
 /// Publish the newest preview without waiting for QR recognition.
 pub fn preview(id: i64, pixels: Vec<u8>) {
-    let stream = STREAM.lock().unwrap();
-    if let Some(stream) = &*stream
+    if let Ok(stream) = STREAM.lock()
+        && let Some(stream) = &*stream
         && stream.id == id
         && let Some(image) = image::RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, pixels)
     {
@@ -42,8 +42,8 @@ pub fn preview(id: i64, pixels: Vec<u8>) {
 
 /// Submit a grayscale frame, or an empty buffer if capture failed.
 pub fn frame(id: i64, pixels: Vec<u8>, stride: usize, rotation: i32) {
-    let mut stream = STREAM.lock().unwrap();
-    if let Some(current) = &*stream
+    if let Ok(mut stream) = STREAM.lock()
+        && let Some(current) = &*stream
         && current.id == id
     {
         #[cfg(target_os = "ios")]
@@ -51,11 +51,11 @@ pub fn frame(id: i64, pixels: Vec<u8>, stride: usize, rotation: i32) {
         #[cfg(not(target_os = "ios"))]
         let valid = stride >= 640 && pixels.len() >= stride.saturating_mul(479).saturating_add(640);
         if valid {
-            let _ = current.tx.try_send(Plane {
+            drop(current.tx.try_send(Plane {
                 pixels,
                 stride,
                 rotation,
-            });
+            }));
         } else {
             *stream = None;
         }
@@ -80,7 +80,9 @@ impl Camera {
             frames,
             control,
         };
-        *STREAM.lock().unwrap() = Some(Stream {
+        *STREAM
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Camera unavailable."))? = Some(Stream {
             id,
             tx,
             #[cfg(target_os = "ios")]
@@ -103,12 +105,12 @@ impl Camera {
 
 impl Drop for Camera {
     fn drop(&mut self) {
-        let mut stream = STREAM.lock().unwrap();
-        if stream.as_ref().is_some_and(|s| s.id == self.id) {
+        if let Ok(mut stream) = STREAM.lock()
+            && stream.as_ref().is_some_and(|s| s.id == self.id)
+        {
             *stream = None;
         }
-        drop(stream);
-        let _ = (self.control)(-self.id);
+        drop((self.control)(-self.id));
     }
 }
 
@@ -171,6 +173,6 @@ mod tests {
         assert_eq!(preview[0], 42);
         assert_eq!(preview[240 * 640 + 639], 99);
         frame(second.id, Vec::new(), 0, 0);
-        assert!(second.next().is_err());
+        second.next().unwrap_err();
     }
 }
