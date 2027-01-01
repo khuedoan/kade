@@ -17,10 +17,9 @@ If a reload fails, the open app keeps the last valid configuration.
 | To change | Setting or control |
 | --- | --- |
 | Font and text size | [`terminal.font_family` and `terminal.font_size`](configuration.md#appearance). Use **Cmd+=**, **Cmd+-** and **Cmd+0** for temporary changes. |
-| Launch at login | In **Settings > General**, use [**Launch at login**](desktop.md#desktop-settings). |
 | Cursor and colors | [Themes, cursor and fonts](themes.md) |
 | Key bindings | [`shortcuts.bindings`](configuration.md#shortcuts-and-actions). Use `cmd` for the Command key. |
-| Terminal Option key | In **Settings > General**, choose **Automatic**, **Alt**, **Text**, **Left Option as Alt**, or **Right Option as Alt**. |
+| Terminal Option key | Set [`terminal.option_key`](#use-the-option-key-in-a-terminal). |
 | Alerts | [Program activity](activity.md). For system notifications, use the [app bundle](installation.md) and allow notifications for Kade in macOS. |
 | Desktop automation | [`workspace.client_control`](desktop-control.md) |
 | Live interaction reports | [`workspace.report_interactions`](desktop-control.md#report-desktop-interactions), off by default |

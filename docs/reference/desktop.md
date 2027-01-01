@@ -1,24 +1,5 @@
 # Desktop commands and behavior
 
-## Desktop settings
-
-Choose **Settings** in the command palette. Use **Search settings** to find a control.
-
-In **General**, use **Launch at login** to open the Kade desktop when you sign in.
-A change takes effect immediately for your account. For server startup, use
-[`kade server`](cli.md#run-workspace-commands).
-
-- On macOS 13 or later, open the installed Kade app. If you see **Pending**, allow Kade in **System Settings > General > Login Items**.
-- On Linux, Kade uses `dev.kade.desktop-launch-at-login.desktop` in the user XDG autostart directory.
-
-If Kade reports an existing entry after you move the executable, check the entry in your system startup settings.
-Remove the old entry before you enable launch at login again.
-
-In **Cursor**, select an **Effect** and **Motion** to try them in the terminal preview.
-Select **Save** to apply the draft to your terminals. Select **Discard draft** to restore the last saved settings.
-**Reset cursor** removes the desktop overrides when you save. Kade then uses the values in
-[`config.lua`](appearance.md#cursor-effects) or the defaults.
-
 ## Project shortcuts
 
 Press **Cmd+;** on macOS or **Alt+;** on other systems. Then press **P** and one of these keys.
@@ -175,7 +156,7 @@ On a workspace host, **Close other panes** keeps the focused pane in the current
 
 Choose **Close pane** to close the focused pane or **Close tab** to close an entire host tab. One **Undo** restores all live shells from a group of panes that you closed together. If you change a tab's layout while its pane is closed, Undo keeps those changes. Kade stops the closed shells when the [Undo period](session-restore.md#set-the-undo-period) ends. The default is 60 seconds. Set `workspace.undo_seconds = 0` to disable Undo.
 
-Use **Confirm before closing** in **Settings → General** to set when Kade asks
+Set `workspace.close_confirmation` in `config.lua` to control when Kade asks
 before it closes a pane, tab, or session. The default is **Automatic**.
 The review shows the running programs that the host can identify.
 Select **Go to pane** to open an affected pane and leave the review.
@@ -244,6 +225,8 @@ In Focus Mode, the active terminal fills the content area. Swipe horizontally on
 Move the pointer to the top-right corner to show the sidebar and exit controls. Choose **Toggle Focus Mode** to return to the workspace layout. On Linux, you can also press **Alt+Z**.
 
 ## Lua configuration
+
+Press **Cmd+,** on macOS or **Alt+,** on Linux to open the configuration.
 
 The default theme uses neutral grays on all platforms. Use [`config.lua`](configuration.md) to change the [theme, cursor, and font](themes.md). You can also set terminal padding, sidebar width, and the opacity of unfocused panes. The file can define shortcuts, shortcut modes, and [named actions with arguments](cli.md#run-a-named-action). Kade reloads the file when you save it.
 

@@ -12,7 +12,7 @@ Use **Cmd** on macOS and **Alt** on Linux for **Mod**.
 | Split to fit, create a tab, or close a pane | Mod+Enter, Mod+T, or Mod+W |
 | Copy or paste | Mod+C or Mod+V |
 | Open the command palette | Mod+Shift+; |
-| Open settings | Mod+, |
+| Open configuration | Mod+, |
 | Quit Kade | Mod+Q |
 
 Use `kade keymap` to check unassigned keys on your platform.

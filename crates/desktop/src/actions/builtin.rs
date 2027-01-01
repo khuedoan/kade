@@ -494,11 +494,6 @@ impl Dispatch<'_, '_> {
                 self.apply(WindowOnly, Desktop::new_window)
             }
             Quit => self.apply(WindowOnly, |_, _, cx| cx.quit()),
-            OpenSettings => self.apply(WindowOnly, |Desktop { feedback, .. }, _, cx| {
-                if let Err(error) = settings::open_settings(cx) {
-                    feedback.show(format!("Cannot open settings. {error:#}"), cx);
-                }
-            }),
             OpenConfig => self.apply(WindowOnly, |Desktop { feedback, .. }, _, cx| {
                 if let Err(error) = settings::open_config(cx) {
                     feedback.show(format!("Cannot open config.lua. {error:#}"), cx);

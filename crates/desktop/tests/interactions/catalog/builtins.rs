@@ -99,8 +99,7 @@ const fn menu_bar(action: Builtin) -> bool {
 
     matches!(
         action,
-        OpenSettings
-            | NewWindow
+        NewWindow
             | NewTab
             | NewSession
             | GoToDirectory
@@ -453,7 +452,6 @@ const fn outcome(command: Builtin) -> Contract {
             .keeping(&[Tabs]),
         Quit => super::local("isolated app", Window.shows("window no longer visible"))
             .keeping(&[Native]),
-        OpenSettings => super::local("settings window", Native.shows("settings opens")),
         OpenConfig => super::local("configured editor", Native.shows("configuration opens")),
         ReloadConfig => super::local("valid settings", Notice.shows("configuration reloaded")),
         NextPane => focus("next pane active"),

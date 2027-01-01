@@ -1,10 +1,6 @@
-mod edit;
 mod inspect;
-mod theme;
-mod view;
 mod watch;
 pub(crate) use self::inspect::inspect;
-pub(crate) use self::view::open_settings;
 
 use crate::actions::PendingAction;
 use crate::activity::ActivityPanel;
@@ -24,7 +20,6 @@ use anyhow::Result;
 use gpui::{App, Context, FontFallbacks, FontFeatures, Global, Window};
 use kade_config::{ActionContext, Config, Effect};
 
-use self::edit::Edits;
 use super::actions::shortcuts::Shortcuts;
 use super::window::Desktop;
 use crate::actions::Command;
@@ -59,36 +54,6 @@ fn parse_source(source: &Source) -> Result<(Config, Shortcuts)> {
     Ok((config, shortcuts))
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
-struct Input {
-    lua: Source,
-    edits: Edits,
-}
-
-impl Input {
-    fn read(dir: &Path) -> Result<Self> {
-        Ok(Self {
-            lua: Source::read(dir)?,
-            edits: Edits::read(dir)?,
-        })
-    }
-
-    fn parse(&self) -> Result<(Config, Shortcuts)> {
-        let (mut config, shortcuts) = parse_source(&self.lua)?;
-        self.edits.validate()?;
-        self.edits
-            .apply_appearance(&mut config.theme, &mut config.terminal);
-        if let Some(behavior) = self.edits.option_key {
-            config.terminal.option_key = behavior;
-        }
-        if let Some(mode) = self.edits.close_confirmation {
-            config.workspace.close_confirmation = mode;
-        }
-        let shortcuts = self.edits.apply_shortcuts(shortcuts)?;
-        Ok((config, shortcuts))
-    }
-}
-
 struct Prepared {
     theme: Theme,
     workspace: kade_config::Workspace,
@@ -101,7 +66,7 @@ struct Prepared {
 
 impl Default for Prepared {
     fn default() -> Self {
-        prepare(&Input::default()).expect("valid default configuration")
+        prepare(&Source::default()).expect("valid default configuration")
     }
 }
 
@@ -147,13 +112,13 @@ impl Loaded {
     }
 }
 
-fn validate(input: Result<Input, String>) -> Result<Prepared, String> {
+fn validate(input: Result<Source, String>) -> Result<Prepared, String> {
     prepare(&input?).map_err(|error| format!("{error:#}"))
 }
 
-fn prepare(input: &Input) -> Result<Prepared> {
-    let (config, shortcuts) = input.parse()?;
-    let script = match &input.lua {
+fn prepare(input: &Source) -> Result<Prepared> {
+    let (config, shortcuts) = parse_source(input)?;
+    let script = match input {
         Source::Lua(source) if config.desktop_commands().next().is_some() => Some(source.clone()),
         _ => None,
     };
@@ -172,10 +137,7 @@ fn prepare(input: &Input) -> Result<Prepared> {
 pub(crate) fn prepare_scene(cx: &mut App, lua: Option<&str>) -> Result<()> {
     let mut settings = Loaded::default();
     if let Some(lua) = lua {
-        let prepared = prepare(&Input {
-            lua: Source::Lua(lua.to_owned()),
-            ..Input::default()
-        })?;
+        let prepared = prepare(&Source::Lua(lua.to_owned()))?;
         settings.replace(Ok(prepared));
     }
 
@@ -202,10 +164,10 @@ pub(crate) fn reload(cx: &App) {
     }
 }
 
-fn read_settings() -> Result<Input, String> {
+fn read_settings() -> Result<Source, String> {
     kade_paths::config()
         .map_err(anyhow::Error::from)
-        .and_then(|dir| Input::read(&dir))
+        .and_then(|dir| Source::read(&dir))
         .map_err(|error| format!("{error:#}"))
 }
 

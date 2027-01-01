@@ -53,7 +53,6 @@ A position binding such as `ctrl+physical:16` uses the same key on macOS and
 Linux with Wayland. Position 16 is **Q** on a US keyboard. On a French AZERTY
 keyboard it is **A**. Both systems use the decimal
 [Linux evdev code](https://github.com/torvalds/linux/blob/master/include/uapi/linux/input-event-codes.h).
-To find a position, [record the shortcut in Settings](../how-to/configure.md#record-a-desktop-shortcut).
 
 You can mix positions and names in a sequence, such as `ctrl+physical:16 > up`.
 The active mode has priority. In the same mode, a position takes priority over

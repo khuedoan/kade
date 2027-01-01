@@ -1,4 +1,4 @@
-use super::{Input, Loaded, Source, adjusted_size, command_from_id, metrics_at_size, validate};
+use super::{Loaded, Source, adjusted_size, command_from_id, metrics_at_size, validate};
 use crate::actions::{Command, ScrollAction};
 use crate::theme::CursorStyle;
 use anyhow::Result;
@@ -104,20 +104,16 @@ fn cli_and_desktop_resolve_the_same_commands() {
 #[test]
 fn failed_reload_preserves_actions() {
     let mut settings = Loaded::default();
-    settings.replace(validate(Ok(Input {
-        lua: Source::Lua("return {actions={test=function() end}}".into()),
-        ..Input::default()
-    })));
+    settings.replace(validate(Ok(Source::Lua(
+        "return {actions={test=function() end}}".into(),
+    ))));
 
     for invalid in [
         "return {",
         "return {shortcuts={bindings={x='missing'}}}",
         "while true do end",
     ] {
-        settings.replace(validate(Ok(Input {
-            lua: Source::Lua(invalid.into()),
-            ..Input::default()
-        })));
+        settings.replace(validate(Ok(Source::Lua(invalid.into()))));
         assert!(settings.error.is_some());
         assert!(
             settings
@@ -130,7 +126,7 @@ fn failed_reload_preserves_actions() {
         );
     }
 
-    settings.replace(validate(Ok(Input::default())));
+    settings.replace(validate(Ok(Source::default())));
     assert!(settings.error.is_none());
     assert!(
         settings

@@ -282,24 +282,6 @@ pub(crate) fn install(cx: &mut App) {
     cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
 }
 
-const WINDOW_SHORTCUTS: [(&str, &str); 5] = [
-    ("cmd+q", "Quit Kade"),
-    ("cmd+alt+h", "Hide Others"),
-    ("cmd+m", "Minimize"),
-    ("cmd+ctrl+f", "Toggle Full Screen"),
-    ("cmd+shift+w", "Close Window"),
-];
-
-pub(crate) fn window_shortcut_owner(key: &str) -> Option<&'static str> {
-    use kade_config::key;
-    use kade_protocol::terminal::KeyAction;
-    let event = key::input(key, KeyAction::Press).ok()?;
-    WINDOW_SHORTCUTS.iter().find_map(|&(default, owner)| {
-        let default = key::input(default, KeyAction::Press).ok()?;
-        (event.key == default.key && event.modifiers == default.modifiers).then_some(owner)
-    })
-}
-
 pub(crate) const SHORTCUT_CONTEXT: &str = "ShortcutOwner";
 
 fn window_bindings_with_shortcut_context(
@@ -313,23 +295,25 @@ fn window_bindings_with_shortcut_context(
 }
 
 fn window_bindings(shortcuts: &Shortcuts) -> impl Iterator<Item = KeyBinding> {
-    let [quit, hide, minimize, full_screen, close] = WINDOW_SHORTCUTS.map(|(key, _)| key);
     [
-        (quit, window_bindings_with_shortcut_context("cmd-q", Quit)),
         (
-            hide,
+            "cmd+q",
+            window_bindings_with_shortcut_context("cmd-q", Quit),
+        ),
+        (
+            "cmd+alt+h",
             window_bindings_with_shortcut_context("cmd-alt-h", HideOthers),
         ),
         (
-            minimize,
+            "cmd+m",
             window_bindings_with_shortcut_context("cmd-m", Minimize),
         ),
         (
-            full_screen,
+            "cmd+ctrl+f",
             window_bindings_with_shortcut_context("cmd-ctrl-f", FullScreen),
         ),
         (
-            close,
+            "cmd+shift+w",
             window_bindings_with_shortcut_context("cmd-shift-w", CloseWindow),
         ),
     ]
@@ -403,7 +387,7 @@ pub(crate) fn set_menus(cx: &mut App, shortcuts: &Shortcuts) {
 
     cx.set_menus([
         Menu::new("Kade").items([
-            item("Settings…", Builtin::OpenSettings),
+            item("Open Configuration…", Builtin::OpenConfig),
             Separator,
             MenuItem::action("Hide Kade", Hide),
             MenuItem::action("Hide Others", HideOthers),

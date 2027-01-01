@@ -5,8 +5,8 @@ use crate::components::chrome::metrics::BUTTON;
 use crate::theme::Ui;
 use gpui::prelude::*;
 use gpui::{
-    App, ClickEvent, CursorStyle, Decorations, Div, FontWeight, MouseButton, Pixels, ResizeEdge,
-    Window, WindowControls, div, px, rgb,
+    App, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Window, WindowControls,
+    div, px,
 };
 use kade_config::SidebarPosition;
 use std::env;
@@ -45,34 +45,6 @@ pub(crate) fn show_controls(window: &Window) -> bool {
     cfg!(target_os = "linux")
         && !window.is_fullscreen()
         && (is_client(window) || env::var_os("SWAYSOCK").is_some())
-}
-
-pub(crate) fn panel(
-    window: &Window,
-    ui: Ui,
-    title: &'static str,
-    close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Option<Div> {
-    show_controls(window).then(|| {
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .bg(rgb(ui.chrome))
-            .border_b_1()
-            .border_color(rgb(ui.edge))
-            .px_2()
-            .child(
-                div()
-                    .flex_1()
-                    .px_3()
-                    .py_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title)
-                    .on_mouse_down(MouseButton::Left, titlebar_press),
-            )
-            .child(toolbar_button(ui, "close-panel", "x", format!("Close {title}")).on_click(close))
-    })
 }
 
 pub(crate) fn native_controls_width(window: &Window) -> f32 {
@@ -143,7 +115,7 @@ pub(super) fn native_controls(
             .when(visible, |controls| {
                 controls
                     .occlude()
-                    .bg(rgb(ui.chrome))
+                    .bg(gpui::rgb(ui.chrome))
                     .rounded_br_lg()
                     .on_mouse_down(MouseButton::Left, titlebar_press)
             })

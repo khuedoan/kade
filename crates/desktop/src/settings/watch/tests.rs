@@ -1,4 +1,4 @@
-use super::{edit, inputs, observe, observe_files};
+use super::{inputs, observe};
 use anyhow::Result;
 use std::path::Path;
 use std::sync::mpsc;
@@ -12,28 +12,6 @@ fn expect_change(file: &Path, edit: impl FnOnce() -> io::Result<()>) -> Result<(
     })?;
     edit()?;
     rx.recv_timeout(Duration::from_secs(4))?;
-    Ok(())
-}
-
-#[test]
-fn watches_atomic_desktop_saves_and_lua_edits_together() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let lua = dir.path().join("config.lua");
-    let settings = dir.path().join(edit::FILE);
-    let paths = [lua.clone(), settings.clone()];
-    let temp = dir.path().join("out.json");
-    fs::write(&temp, "{}")?;
-    let expect = |edit: &dyn Fn() -> io::Result<()>| -> Result<()> {
-        let (tx, rx) = mpsc::channel();
-        let _watch = observe_files(&paths, move || {
-            tx.send(()).expect("active watcher");
-        })?;
-        edit()?;
-        rx.recv_timeout(Duration::from_secs(4))?;
-        Ok(())
-    };
-    expect(&|| fs::rename(&temp, &settings))?;
-    expect(&|| fs::write(&lua, "return {}"))?;
     Ok(())
 }
 

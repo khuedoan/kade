@@ -6,7 +6,7 @@ use kade_config::{Config, Workspace, activity};
 use kade_protocol::terminal::Activity;
 use serde_json::{Value, json};
 
-use super::{Input, Source, metrics_at_size};
+use super::{Source, metrics_at_size, parse_source};
 use crate::resume::{PanePreferences, ViewPreferences};
 
 pub(crate) fn inspect(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -22,26 +22,22 @@ pub(crate) fn inspect(mut args: impl Iterator<Item = String>) -> Result<()> {
     );
 
     let input = if let Some(path) = path {
-        Input {
-            lua: Source::Lua(
-                kade_config::read_source(Path::new(&path))?
-                    .with_context(|| format!("File not found: {path}"))?,
-            ),
-            ..Input::default()
-        }
+        Source::Lua(
+            kade_config::read_source(Path::new(&path))?
+                .with_context(|| format!("File not found: {path}"))?,
+        )
     } else {
-        Input::read(&kade_paths::config()?)?
+        Source::read(&kade_paths::config()?)?
     };
-    let (config, _) = input.parse()?;
+    let (config, _) = parse_source(&input)?;
 
     let output = match command.as_str() {
         "check" => {
             println!(
                 "{}",
-                match (&input.lua, input.edits == super::Edits::default()) {
-                    (Source::Defaults, true) => "No configuration file. Using defaults.",
-                    (Source::Lua(_), true) => "Valid Lua configuration.",
-                    (_, false) => "Valid desktop settings.",
+                match input {
+                    Source::Defaults => "No configuration file. Using defaults.",
+                    Source::Lua(_) => "Valid Lua configuration.",
                 }
             );
             return Ok(());

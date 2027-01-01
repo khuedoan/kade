@@ -283,9 +283,8 @@ commands! {
     FullScreen "app.fullscreen" = "Fullscreen",
     NewWindow "app.new_window" = "New window" => platform(&[], &["Cmd Shift N"]),
     Quit "app.quit" = "Quit" => platform(&["Alt Q"], &[]),
-    OpenSettings "settings.open" = "Settings" search ["preferences", "theme", "fonts", "shortcuts"] =>
+    OpenConfig "config.open" = "Open configuration" search ["settings", "preferences", "config.lua"] =>
         platform(&["Alt ,"], &["Cmd ,"]),
-    OpenConfig "config.open" = "Open configuration",
     ReloadConfig "config.reload" = "Reload configuration",
 
     BalanceSplits "pane.balance" [Client] = "Balance splits" search ["equalize", "reset splits"],

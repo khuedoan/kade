@@ -1,4 +1,4 @@
-use super::{Action, Binding, Engine, Mode, ShortcutError, key_name};
+use super::{Action, Engine, Mode, ShortcutError, key_name};
 use crate::commands::{Builtin, Invocation, SplitStep};
 use crate::key::{Chord, Key, Modifiers};
 use kade_protocol::api::window::SplitDirection;
@@ -63,7 +63,7 @@ impl<T: Clone> Engine<T> {
     #[must_use]
     pub fn effective_bindings(&self) -> BTreeMap<String, Option<String>> {
         let defaults = defaults()
-            .filter(|(key, action)| !self.shadows(key) && !self.is_reassigned(*action))
+            .filter(|(key, _)| !self.shadows(key))
             .map(|(key, command)| (key, Some(command.to_string())));
         defaults
             .chain(
@@ -71,90 +71,6 @@ impl<T: Clone> Engine<T> {
                     .map(|(key, action)| (key.to_owned(), action.map(str::to_owned))),
             )
             .collect()
-    }
-
-    fn is_reassigned(&self, action: Invocation) -> bool {
-        matches!(action, Invocation::Builtin(action) if self.reassigned.contains(&action))
-    }
-
-    /// Replace global bindings for the selected commands. Mode bindings keep their scope.
-    ///
-    /// # Errors
-    /// Rejects invalid chords and conflicts with other global bindings or defaults.
-    /// Rebuild overrides from an engine with its defaults installed.
-    pub fn with_global_shortcuts(
-        mut self,
-        overrides: Vec<(Builtin, String)>,
-        resolve: impl Fn(Builtin) -> T,
-    ) -> Result<Self, ShortcutError> {
-        if overrides.is_empty() {
-            return Ok(self);
-        }
-
-        let targets: Vec<_> = overrides.iter().map(|(action, _)| *action).collect();
-        let mut user_count = 0;
-        let mut index = 0;
-        self.bindings.retain(|binding| {
-            let keep = !binding
-                .name
-                .as_deref()
-                .and_then(Builtin::parse)
-                .is_some_and(|action| targets.contains(&action));
-            if keep && index < self.user_bindings {
-                user_count += 1;
-            }
-            index += 1;
-            keep
-        });
-        self.user_bindings = user_count;
-        self.reassigned = targets;
-        self.clear();
-
-        for (action, label) in overrides {
-            let keys = Binding::<T>::parse_keys(&label)?;
-            let owner = self
-                .bindings
-                .iter()
-                .find(|binding| binding.conflicts(&keys))
-                .map(|binding| {
-                    binding.name.as_deref().map_or_else(
-                        || format!("disabled shortcut {}", binding.label),
-                        |name| {
-                            Builtin::parse(name)
-                                .map_or_else(|| name.to_owned(), |action| action.label().to_owned())
-                        },
-                    )
-                })
-                .or_else(|| {
-                    defaults()
-                        .filter(|(_, other)| !self.is_reassigned(*other))
-                        .find(|(name, _)| {
-                            !self.shadows(name)
-                                && Chord::parse(name)
-                                    .is_ok_and(|chord| keys.first() == Some(&chord))
-                        })
-                        .map(|(_, other)| match other {
-                            Invocation::Builtin(builtin) => builtin.label().to_owned(),
-                            other => other.to_string(),
-                        })
-                });
-            if let Some(owner) = owner {
-                return Err(ShortcutError::Assigned { key: label, owner });
-            }
-
-            self.bindings.insert(
-                self.user_bindings,
-                Binding {
-                    keys,
-                    action: Action::Run(resolve(action)),
-                    name: Some(action.invocation().into()),
-                    label,
-                },
-            );
-            self.user_bindings += 1;
-        }
-
-        Ok(self)
     }
 
     /// Add the built-in sequences and modes unless a user binding replaces them.

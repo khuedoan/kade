@@ -101,7 +101,6 @@ Some actions take an argument.
 | `session.remove` | Remove empty session | No |
 | `session.rename` | Rename session | No |
 | `session.select SESSION_ID` | Select session | Yes |
-| `settings.open` | Settings | No |
 | `sidebar.filter` | Filter sidebar | No |
 | `sidebar.toggle` | Toggle sidebar | Yes |
 | `sidebar.toggle_activity` | Toggle Activity sidebar | No |

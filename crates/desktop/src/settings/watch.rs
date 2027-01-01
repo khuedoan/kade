@@ -1,4 +1,4 @@
-use super::{Input, apply_settings, edit, read_settings, validate};
+use super::{Source, apply_settings, read_settings, validate};
 use async_channel::Sender;
 use gpui::{App, AppContext as _, Task};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
@@ -17,7 +17,7 @@ pub(super) struct Watch {
 }
 
 impl Watch {
-    pub(super) fn start(cx: &App, mut previous: Result<Input, String>) -> Self {
+    pub(super) fn start(cx: &App, mut previous: Result<Source, String>) -> Self {
         let (reload, changes) = async_channel::bounded(1);
         let (tx, rx) = async_channel::bounded(1);
         let signal = reload.clone();
@@ -27,7 +27,7 @@ impl Watch {
             loop {
                 let wake = signal.clone();
                 let _watcher = kade_paths::config().ok().and_then(|dir| {
-                    observe_files(&[dir.join("config.lua"), dir.join(edit::FILE)], move || {
+                    observe(&dir.join("config.lua"), move || {
                         drop(wake.try_send(Request::Changed));
                     })
                     .inspect_err(|_| {
@@ -96,16 +96,8 @@ fn inputs(file: &Path) -> BTreeSet<PathBuf> {
     inputs
 }
 
-#[cfg(test)]
 fn observe(file: &Path, wake: impl Fn() + Send + 'static) -> notify::Result<RecommendedWatcher> {
-    observe_files(&[file.to_owned()], wake)
-}
-
-fn observe_files(
-    paths: &[PathBuf],
-    wake: impl Fn() + Send + 'static,
-) -> notify::Result<RecommendedWatcher> {
-    let files: BTreeSet<_> = paths.iter().flat_map(|path| inputs(path)).collect();
+    let files = inputs(file);
     let dirs = files
         .iter()
         .filter_map(|file| file.parent().map(Path::to_owned))

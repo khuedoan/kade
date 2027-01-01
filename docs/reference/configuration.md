@@ -4,47 +4,37 @@ Put your preferences, shortcuts, [panels](#build-a-panel), and custom actions in
 
 On Linux and macOS, save the file at `~/.config/kade/config.lua`. If you set `XDG_CONFIG_HOME` to an absolute path, Kade reads `$XDG_CONFIG_HOME/kade/config.lua` instead. Use UTF-8 and keep the file at or below 128 KiB.
 
-## Desktop settings
+## Open the configuration
 
-Choose **Settings** in the command palette. Use **Search settings** to find a theme,
-terminal color, font control, or shortcut. The terminal preview shows the draft
-palette and font. Select **Save** to apply the changes to all Kade windows on this
-computer.
+Press **Cmd+,** on macOS or **Alt+,** on Linux. You can also select **Open configuration**
+in the command palette. If the file does not exist, Kade opens the configuration
+directory. Create `config.lua` there.
 
-Kade saves these overrides in `desktop-settings.json` in the configuration
-directory. An override applies over the corresponding Lua setting. **Reset**
-restores the Lua value, or the Kade default when the Lua file has no value.
-**Discard draft** returns to the current files. **Reload saved** reads the files again.
+### Move saved preferences to Lua
 
-### Import a terminal theme
+Kade no longer reads or changes `desktop-settings.json`. If you used the old
+Settings window, keep that file as a reference. Copy the values you want into
+the corresponding tables in `config.lua`. Skip empty and null values.
 
-1. In **Settings**, select **Appearance**.
-2. Under **Edit palette**, select **Light** or **Dark**.
-3. Select **Import theme…** and choose a Ghostty theme or an iTerm2 `.itermcolors` file.
-4. Check the terminal preview. Select **Save** to apply and store the theme, or **Cancel** to return to your draft.
+- Put font, ligature, Option key and cursor preferences in [`terminal`](appearance.md).
+- Put `close_confirmation` in [`workspace`](#workspace-behavior).
+- Set the mode and the active light and dark colors in [`theme`](themes.md).
+- In [`shortcuts.bindings`](#shortcuts-and-actions), use the key combination as the
+  key and the action ID as the value. Replace `settings.open` with `config.open`.
 
-Kade uses the file name as the theme name. To reuse a theme, select a palette, select the theme
-under **Terminal themes**, and select **Save**. You can reuse a saved theme after you remove the
-source file. If a different theme already uses that name, rename the source file and import it again.
+For example, if the JSON file has `"window.new": "ctrl+t"`, add
+`["ctrl+t"] = "window.new"` to `shortcuts.bindings`. To disable the original
+shortcut, also add `["cmd+t"] = false` on macOS or `["alt+t"] = false` on Linux.
 
-Ghostty themes accept six-digit RGB values and palette indices from 0 to 255. Kade accepts XML
-and binary iTerm2 presets, including Display P3 colors converted to sRGB. For an iTerm2 preset
-with two variants, Kade imports the matching variant and adds **Light** or **Dark** to its name.
-Files must be 128 KiB or less. The import updates the terminal colors present in the file.
+Remove bindings for `help.getting_started`, `diagnostics.open`, and
+`app.check_for_updates`. These actions no longer exist. Run
+`kade-desktop config check` to validate the file. Use `kade-desktop config show`
+to check the settings and `kade keymap` to check the shortcuts.
 
-### Record shortcuts
-
-The shortcut recorder accepts one chord per built-in action. A recording replaces
-that action's global bindings. **Key name** follows the layout and is the default.
-**Position** saves a [physical key code](terminal-input.md#bind-logical-and-physical-keys).
-If a key has no known position, the recorder asks you to select another key or use **Key name**.
-
-Use Ctrl, Alt, or the platform modifier, or use a function key. The recorder
-reserves platform shortcuts such as Cmd+Q on macOS. Use `config.lua` for
-multi-key sequences, modes, custom actions, and host settings.
-
-Select **Open config.lua** to open the Lua file in your system editor. If the
-file does not exist, Kade opens its directory.
+To stop Kade from starting at login, remove it from Login Items in macOS
+System Settings. On Linux, remove the old
+`autostart/dev.kade.desktop-launch-at-login.desktop` entry under
+`$XDG_CONFIG_HOME` (default `~/.config`).
 
 ## File locations
 
@@ -76,9 +66,9 @@ The configuration cannot read files, start processes directly, load more code, o
 
 ## Reload settings
 
-The desktop watches the local configuration directory and the target of a `config.lua` symbolic link. When you save or replace a configuration file, the changes apply to all host views on this desktop. If you delete a file, Kade uses the remaining settings and the defaults. To read the file again, select **Reload configuration** in the command palette.
+The desktop watches the local configuration directory and the target of a `config.lua` symbolic link. When you save or replace the file, the changes apply to all host views on this desktop. If you delete the file, Kade uses the defaults. To read the file again, select **Reload configuration** in the command palette.
 
-The desktop validates the files and the shortcuts before it applies a change. If an edit fails, the desktop shows an error and keeps the last valid settings. It pauses client control until the file is valid again. A successful reload resets active shortcut modes and incomplete key sequences.
+The desktop validates the file and the shortcuts before it applies a change. If an edit fails, the desktop shows an error and keeps the last valid settings. It pauses client control until the file is valid again. A successful reload resets active shortcut modes and incomplete key sequences.
 
 The desktop uses the configured font size when it opens a window. Zoom changes apply to the open window.
 
@@ -255,8 +245,7 @@ If the window is too narrow, Kade reduces the sidebar width to leave at least 48
 
 Choose **Filter sidebar** to search by host or tab. Press **Enter** or click the terminal to keep the filter and type in the terminal. While editing, press **Esc** to clear it. Drag a host header onto another host to reorder them. The desktop saves the order and remembers which host and session groups you collapse.
 
-Set `close_confirmation` in **Settings → General → Confirm before closing** or in Lua.
-The Settings choice overrides Lua. Select **Use Lua setting** to remove the override.
+Set `workspace.close_confirmation` in Lua.
 
 **Automatic** asks when the host reports a foreground executable other than a
 common shell, such as Bash, Zsh, or Fish. The host can only sample the foreground

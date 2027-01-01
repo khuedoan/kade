@@ -3,7 +3,7 @@
 mod chord;
 mod defaults;
 
-use crate::commands::{Builtin, Invocation, ModeCommand};
+use crate::commands::{Builtin, ModeCommand};
 use crate::key::{Chord, Key, KeyError, Modifiers, PhysicalKey};
 use crate::lua::bindings::{Bindings, Shortcuts as ShortcutConfig};
 use std::sync::Arc;
@@ -33,14 +33,6 @@ pub enum ShortcutError {
     /// Two bindings match the same prefix.
     #[error("Shortcut {0:?} conflicts with another shortcut")]
     Conflict(String),
-    /// The recorder found an existing global binding.
-    #[error("{key} is already assigned to {owner}")]
-    Assigned {
-        /// The attempted shortcut.
-        key: String,
-        /// The existing action or key sequence.
-        owner: String,
-    },
 }
 
 /// Format a default key label in the syntax accepted by Lua configuration.
@@ -206,7 +198,6 @@ struct Pending {
 pub struct Engine<T> {
     show_hints: bool,
     user_bindings: usize,
-    reassigned: Vec<Builtin>,
     bindings: Vec<Binding<T>>,
     modes: Vec<Mode<T>>,
 
@@ -231,7 +222,6 @@ impl<T> Default for Engine<T> {
         Self {
             show_hints: true,
             user_bindings: 0,
-            reassigned: Vec::new(),
             bindings: Vec::new(),
             modes: Vec::new(),
 
@@ -545,7 +535,7 @@ impl<T: Clone> Engine<T> {
     ) -> KeyMatch<T> {
         let mode = self.mode().filter(|_| !in_palette);
         if self.bindings.is_empty() && mode.is_none() {
-            return self.direct_match(key, modifiers);
+            return KeyMatch::Default;
         }
 
         let (key, modifiers) = modifiers.normalize_key(key);
@@ -585,7 +575,7 @@ impl<T: Clone> Engine<T> {
             return if selected.0.is_some() {
                 KeyMatch::Pending
             } else {
-                self.direct_match(key, modifiers)
+                KeyMatch::Default
             };
         };
         if in_palette && !binding.opens_palette() {
@@ -608,17 +598,6 @@ impl<T: Clone> Engine<T> {
             deadline: now + SEQUENCE_TIMEOUT,
         });
         KeyMatch::Pending
-    }
-
-    fn direct_match(&self, key: &str, modifiers: Modifiers) -> KeyMatch<T> {
-        if !self.reassigned.is_empty()
-            && let Some(Invocation::Builtin(action)) = Invocation::shortcut(key, modifiers)
-            && self.reassigned.contains(&action)
-        {
-            return KeyMatch::Unbound;
-        }
-
-        KeyMatch::Default
     }
 
     fn select(

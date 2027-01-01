@@ -1,16 +1,5 @@
 # Change a shortcut
 
-## Record a desktop shortcut
-
-1. Choose **Settings** in the command palette.
-2. Select **Shortcuts**, or use **Search settings** to find the action.
-3. Under **Record by**, keep **Key name** to follow the keyboard layout. Select **Position** to use the same physical key when you change layouts.
-4. Select the current shortcut or **Record**. Press the new key combination. Press **Esc** to cancel.
-5. Select **Save**. If another action uses the shortcut, choose a different combination.
-
-To restore the shortcut from Lua or the Kade defaults, select **Reset**, then
-select **Save**.
-
 ## Set a key sequence in Lua
 
 To open a tab with **Ctrl+B** followed by **T**, set a sequence in Lua.
