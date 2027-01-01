@@ -21,9 +21,6 @@ pub enum Channel {
 }
 
 impl Channel {
-    /// The channels in the order shown to the user.
-    pub const ALL: [Self; 3] = [Self::Stable, Self::Preview, Self::Snapshot];
-
     /// The channel name in paths and commands.
     #[must_use]
     pub const fn file_name(self) -> &'static str {

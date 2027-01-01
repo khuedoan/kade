@@ -1,8 +1,5 @@
 //! A lost reply permits a lookup of the original launch, never a second launch.
 
-mod window;
-
-pub use self::window::WindowLaunch;
 use super::Host;
 use crate::block::Priority;
 use crate::session::structure::{Admission, LaunchBinding, Reply};

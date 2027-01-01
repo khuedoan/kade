@@ -187,7 +187,7 @@ pub struct Scheme {
 
 /// The two editable color schemes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Appearance {
+enum Appearance {
     /// The dark color scheme.
     Dark,
     /// The light color scheme.
@@ -272,26 +272,6 @@ impl Theme {
     #[must_use]
     pub const fn mode(&self) -> &'static str {
         self.mode.name()
-    }
-
-    /// The current rule for selecting a scheme.
-    #[must_use]
-    pub const fn selection(&self) -> ThemeMode {
-        self.mode
-    }
-
-    /// Change the rule for selecting a scheme.
-    pub const fn set_mode(&mut self, mode: ThemeMode) {
-        self.mode = mode;
-    }
-
-    /// Get one named scheme irrespective of the current mode.
-    #[must_use]
-    pub const fn scheme(&self, appearance: Appearance) -> &Scheme {
-        match appearance {
-            Appearance::Dark => &self.dark,
-            Appearance::Light => &self.light,
-        }
     }
 
     /// Choose a scheme. Only system mode uses the operating system preference.

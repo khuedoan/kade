@@ -24,7 +24,7 @@ pub use connection::{ATTACH_TIMEOUT, Host};
 use kade_protocol::SessionId;
 use kade_protocol::api::activity::{ActivityUpdate, HostNotice};
 use kade_protocol::api::catalog::WorkspaceSnapshot;
-pub use launch::{PendingLaunch, Registration, WindowLaunch};
+pub use launch::{PendingLaunch, Registration};
 pub(crate) use run::ServerRun;
 pub use snapshot::HostSnapshot;
 use std::sync::Arc;

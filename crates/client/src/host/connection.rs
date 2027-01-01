@@ -9,8 +9,7 @@ use crate::{Connection, Endpoint, Error, Result, Stream, api};
 use kade_protocol::api::discovery::{ProtocolPolicy, WorkspaceProtocol};
 use kade_protocol::api::framing;
 use kade_protocol::api::framing::launch;
-use kade_protocol::api::request::{ApiRequest, ServerRequest};
-use kade_protocol::api::server::ServerInfo;
+use kade_protocol::api::request::ApiRequest;
 use kade_protocol::terminal::{AttachRequest, PendingAttachment};
 use kade_protocol::{BootId, ClientId};
 use kade_transport::local;
@@ -268,18 +267,6 @@ impl Host {
     /// Reject failed discovery or an incomplete write. A failed command is never resent here.
     pub fn workspace_request<'a>(&self, command: &'a ApiRequest) -> Result<WorkspaceReply<'a>> {
         self.workspace_request_in_epoch(command, None)
-    }
-
-    /// Read the boot ID from the workspace selected by this host.
-    ///
-    /// # Errors
-    /// Reject a connection failure, incompatible protocol, or missing host information.
-    pub fn discover_epoch(&self) -> Result<BootId> {
-        let request = ApiRequest::Server(ServerRequest::Info);
-        Ok(self
-            .workspace_request(&request)?
-            .one::<ServerInfo>(b'm')?
-            .epoch)
     }
 
     /// Open a terminal service stream with the first frame included in admission.
