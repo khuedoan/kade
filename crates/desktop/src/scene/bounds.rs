@@ -7,8 +7,6 @@ mod file_panes;
 mod file_playback;
 mod files;
 mod groups;
-#[cfg(target_os = "macos")]
-mod handoff;
 mod host;
 mod keyboard;
 mod managed_split;

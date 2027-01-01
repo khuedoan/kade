@@ -8,7 +8,7 @@ use crate::components::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
 #[cfg(feature = "frame-trace")]
 use crate::frame_recorder;
 #[cfg(target_os = "macos")]
-use crate::platform::macos::{CloseWindow, FullScreen, Minimize, SHORTCUT_CONTEXT, Zoom, handoff};
+use crate::platform::macos::{CloseWindow, FullScreen, Minimize, SHORTCUT_CONTEXT, Zoom};
 use crate::settings::Settings;
 use crate::sidebar::{FocusMode, Sidebar};
 use crate::{components, layout};
@@ -401,8 +401,6 @@ impl Desktop {
     fn window_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let ui = self.settings.ui();
         self.workspace.remember_focus(&self.machines, w, cx);
-        #[cfg(target_os = "macos")]
-        handoff::advertise(self, w, cx);
         if self
             .input
             .keyboard

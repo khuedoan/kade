@@ -4,11 +4,7 @@ use anyhow::Result;
 use kade_client::files::{CopyEvent, CopyOptions, FileError, LocalTargets, RemoteTarget, Transfer};
 use kade_protocol::filesystem::{CopyKey, CopyLayout, TransferError, TransferLimit};
 use kade_transport::iroh::Error as TransportError;
-#[cfg(target_os = "macos")]
-use kade_transport::iroh::publisher::ID_SOCKET;
-use std::io::Write as _;
-#[cfg(target_os = "macos")]
-use std::os::unix::fs::FileTypeExt as _;
+use std::io::{self, Write as _};
 use std::os::unix::fs::{self as unix, PermissionsExt as _};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -17,17 +13,8 @@ use std::{fs, future};
 use tokio::sync::oneshot;
 use tokio::time;
 
-pub(super) fn upload_entries(directory: &Path) -> Result<Vec<fs::DirEntry>> {
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        #[cfg(target_os = "macos")]
-        if entry.file_name() == ID_SOCKET && entry.file_type()?.is_socket() {
-            continue;
-        }
-        entries.push(entry);
-    }
-    Ok(entries)
+pub(super) fn upload_entries(directory: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    fs::read_dir(directory)?.collect()
 }
 
 fn executable(path: &Path) -> Result<()> {

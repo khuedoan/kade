@@ -1,6 +1,5 @@
 pub(crate) mod badge;
 pub(crate) mod folders;
-pub(crate) mod handoff;
 mod hotkeys;
 mod link;
 mod local_directory;

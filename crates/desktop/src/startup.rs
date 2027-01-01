@@ -146,9 +146,6 @@ fn launch(hosts: Vec<Source>, application: impl FnOnce() -> gpui::Application) -
     #[cfg(feature = "frame-trace")]
     let trace_file = frame_recorder::open()?;
 
-    #[cfg(target_os = "macos")]
-    let handoff = macos::handoff::register();
-
     let desktop_application = application();
     #[cfg(target_os = "macos")]
     let folders = macos::folders::register(desktop_application.on_reopen(macos::reopen));
@@ -166,12 +163,7 @@ fn launch(hosts: Vec<Source>, application: impl FnOnce() -> gpui::Application) -
 
             cx.set_app_identity(APP_ID, "Kade");
             #[cfg(target_os = "macos")]
-            {
-                macos::install(cx);
-                if let Some(handoff) = handoff {
-                    macos::handoff::install(cx, handoff, access.remote());
-                }
-            }
+            macos::install(cx);
 
             let closing = clients.clone();
             cx.on_app_quit(move |cx| {

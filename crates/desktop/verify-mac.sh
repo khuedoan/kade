@@ -39,7 +39,6 @@ for key in "${purposes[@]}"; do
     fi
 done
 
-[[ $(plutil -extract NSUserActivityTypes.0 raw "$info") == dev.kade.handoff.pane ]]
 [[ $(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$info") == kade ]]
 
 otool -l "$binary" "$pdf" "$contents/Helpers/kade" "$contents/Helpers/KadeCamera" | awk '

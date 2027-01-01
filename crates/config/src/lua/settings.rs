@@ -164,8 +164,6 @@ type States = BTreeMap<String, bool>;
 settings!(Workspace, "workspace", {
     pub macos_icon: MacIcon => choice,
     pub macos_activity_badge: bool => lua::boolean,
-    pub macos_script_launch: bool => lua::boolean,
-    pub macos_remote_script_launch: bool => lua::boolean,
     pub toggle_visibility_shortcut: Option<String> => global_shortcut,
     pub quick_terminal_shortcut: Option<String> => global_shortcut,
 

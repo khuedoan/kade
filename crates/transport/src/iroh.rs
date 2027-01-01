@@ -5,8 +5,6 @@ mod connection;
 mod error;
 pub mod identity;
 pub mod listener;
-#[cfg(target_os = "macos")]
-pub mod publisher;
 pub mod relay;
 mod relays;
 pub mod service;

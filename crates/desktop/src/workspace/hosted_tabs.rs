@@ -46,49 +46,6 @@ impl Desktop {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) fn show_handoff_pane(
-        &mut self,
-        process: ProcessRef,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let catalog = &self.workspace.catalog;
-        let Some(name) = catalog.process_name(process) else {
-            return false;
-        };
-        let Some(entry) = catalog.owner(process.block).cloned() else {
-            return false;
-        };
-        if catalog.pending_write(entry.id)
-            || self
-                .workspace
-                .attached_pane(name)
-                .is_some_and(|id| self.workspace.panes[&id].process != Some(process))
-        {
-            return false;
-        }
-
-        let previous = self.workspace.layout().focused();
-        let session = entry.session;
-        let Some((index, Some(pane))) = self.workspace.attach_hosted_tab(
-            &self.settings,
-            &mut self.input,
-            entry,
-            Some(process.block),
-        ) else {
-            return false;
-        };
-
-        self.workspace.follow_tab_scope(&mut self.input, session);
-        self.workspace.tabs[index].layout.reveal_pane(pane);
-        self.workspace.file_panes.select(pane, pane);
-        self.workspace
-            .reconcile_layout_focus(&mut self.input, &mut self.overlay, previous);
-        self.show_tab(index, cx);
-        cx.notify();
-        true
-    }
-
     pub(crate) fn load_shared_tab(
         &mut self,
         entry: WindowView,

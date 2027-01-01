@@ -7,8 +7,6 @@ mod error;
 mod files;
 mod forward;
 mod local;
-#[cfg(target_os = "macos")]
-mod public_identity;
 mod reverse;
 mod shared;
 mod store;
@@ -231,19 +229,7 @@ async fn serve_with_shared(
     {
         tracing::warn!(%error, "Upload staging recovery did not finish");
     }
-    #[cfg(target_os = "macos")]
-    let workspace = services.workspace.clone();
-    let connections = serve_connections(listener, services, access, shared);
-    #[cfg(target_os = "macos")]
-    {
-        tokio::pin!(connections);
-        tokio::select! {
-            () = &mut connections => (),
-            () = public_identity::serve(&workspace, listener.public_id()) => connections.await,
-        }
-    }
-    #[cfg(target_os = "linux")]
-    connections.await;
+    serve_connections(listener, services, access, shared).await;
 }
 
 async fn serve_connections(

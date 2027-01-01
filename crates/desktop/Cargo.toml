@@ -74,12 +74,9 @@ objc2.workspace = true
 objc2-foundation = { workspace = true, features = [
     "NSArray",
     "NSBundle",
-    "NSDictionary",
     "NSError",
     "NSGeometry",
-    "NSSet",
     "NSString",
-    "NSUserActivity",
     "NSURL",
 ] }
 gpui_platform_macos = { version = "=0.3.0", default-features = false, optional = true, features = [
@@ -106,7 +103,6 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
     "NSStatusBar",
     "NSStatusBarButton",
     "NSStatusItem",
-    "NSUserActivity",
     "NSView",
     "NSWindow",
     "NSWorkspace",

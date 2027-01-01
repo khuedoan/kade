@@ -217,7 +217,7 @@ impl Layout {
             .map(|group| group.pane)
     }
 
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(test)]
     fn edit_floating(&mut self, edit: FloatingEdit<PaneId>) -> bool {
         let Some(placed) = &mut self.panes else {
             return false;
@@ -341,14 +341,6 @@ impl Layout {
         placed.focus = id;
         placed.zoom = zoomed;
         changed
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn reveal_pane(&mut self, id: PaneId) {
-        if self.can_raise_float(id) {
-            self.edit_floating(FloatingEdit::Raise { pane: id });
-        }
-        self.sync_focus(id, false);
     }
 
     pub(crate) fn focus_visible_pane(&mut self, id: PaneId) {
