@@ -1,4 +1,4 @@
-use super::{Link, SessionLink};
+use super::SessionLink;
 use crate::session;
 use anyhow::Result;
 use kade_client::connection::Access;
@@ -17,17 +17,10 @@ const PEER: &str = "586666666666666666666666666666666666666666666666666666666666
 const OTHER_PEER: &str = "14361b133182ce7aa97ddf22370a7fe436446e30323f3ec0c7a2ea4cd95c58da";
 
 #[test]
-fn settings_and_diagnostics_keep_their_exact_addresses() {
-    for (url, link) in [
-        ("kade:settings", Link::Settings),
-        ("kade://settings", Link::Settings),
-        ("kade:diagnostics", Link::Diagnostics),
-        ("kade://diagnostics", Link::Diagnostics),
-    ] {
-        assert_eq!(Link::parse(url), Some(link));
-    }
-
+fn reject_non_session_links() {
     for url in [
+        "kade://settings",
+        "kade://diagnostics",
         "kade://settings/server",
         "kade://settings?approve=true",
         "kade://settings#diagnostics",
@@ -40,7 +33,7 @@ fn settings_and_diagnostics_keep_their_exact_addresses() {
         "file:///settings",
         "https://settings",
     ] {
-        assert!(Link::parse(url).is_none(), "{url}");
+        assert!(SessionLink::parse(url).is_none(), "{url}");
     }
 }
 
@@ -48,12 +41,12 @@ fn settings_and_diagnostics_keep_their_exact_addresses() {
 fn session_addresses_require_the_canonical_machine_run_and_session() {
     for machine in ["local", PEER] {
         let url = format!("kade://session/{machine}/{BOOT}/{WORK}");
-        let Some(Link::Session(link)) = Link::parse(&url) else {
+        let Some(link) = SessionLink::parse(&url) else {
             panic!("Expected session link for {url}");
         };
         assert_eq!(link.to_string(), url);
         for suffix in ["/", "?command=echo", "#fragment", "\n", "%20"] {
-            assert!(Link::parse(&format!("{url}{suffix}")).is_none());
+            assert!(SessionLink::parse(&format!("{url}{suffix}")).is_none());
         }
     }
 
@@ -67,7 +60,7 @@ fn session_addresses_require_the_canonical_machine_run_and_session() {
         &OTHER_PEER.to_uppercase(),
     ] {
         let url = format!("kade://session/{machine}/{BOOT}/{WORK}");
-        assert!(Link::parse(&url).is_none(), "{url}");
+        assert!(SessionLink::parse(&url).is_none(), "{url}");
     }
 
     for path in [
@@ -76,7 +69,7 @@ fn session_addresses_require_the_canonical_machine_run_and_session() {
         format!("local/{BOOT}/{}", "0".repeat(32)),
         format!("local/1/{WORK}"),
     ] {
-        assert!(Link::parse(&format!("kade://session/{path}")).is_none());
+        assert!(SessionLink::parse(&format!("kade://session/{path}")).is_none());
     }
 }
 
@@ -221,7 +214,7 @@ async fn a_session_link_shows_only_the_matching_open_machine(cx: &mut gpui::Test
 
     let url = format!("kade://session/local/{BOOT}/{WORK}");
     let app = cx.to_async();
-    Link::parse(&url).unwrap().show(&app).await.unwrap();
+    SessionLink::parse(&url).unwrap().show(&app).await.unwrap();
 
     cx.update(|cx| {
         assert_eq!(window.read(cx).unwrap().active(cx), views[1]);
@@ -241,7 +234,11 @@ async fn a_session_link_shows_only_the_matching_open_machine(cx: &mut gpui::Test
     });
 
     let empty = format!("kade://session/local/{BOOT}/{EMPTY}");
-    Link::parse(&empty).unwrap().show(&app).await.unwrap();
+    SessionLink::parse(&empty)
+        .unwrap()
+        .show(&app)
+        .await
+        .unwrap();
     cx.update(|cx| {
         let target = &views[1].read(cx).workspace;
         assert_eq!(
@@ -253,7 +250,7 @@ async fn a_session_link_shows_only_the_matching_open_machine(cx: &mut gpui::Test
         views[1].update(cx, |app, _| app.disconnect_catalog());
     });
 
-    assert!(Link::parse(&url).unwrap().show(&app).await.is_err());
+    assert!(SessionLink::parse(&url).unwrap().show(&app).await.is_err());
     cx.update(|cx| {
         assert_eq!(window.read(cx).unwrap().active(cx), views[1]);
         assert!(

@@ -84,66 +84,6 @@ fn package(dir: &Path, script: &str) -> Result<()> {
 }
 
 #[test]
-fn mac_release_feed_requires_shortcuts_in_the_signed_bundle() -> Result<()> {
-    let dir = mac_release()?;
-    let app = dir.path().join("Kade.app");
-    let metadata = app.join("Contents/Resources/Metadata.appintents");
-    if metadata.exists() {
-        fs::remove_dir_all(&metadata)?;
-    }
-
-    let sign = || -> Result<()> {
-        ensure!(
-            Command::new("/usr/bin/codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(&app)
-                .output()?
-                .status
-                .success(),
-            "Could not sign the temporary app"
-        );
-        Ok(())
-    };
-    let verify = |feed: &str| {
-        Command::new("/bin/bash")
-            .current_dir("../..")
-            .arg("crates/desktop/verify-mac.sh")
-            .arg(&app)
-            .arg(feed)
-            .output()
-    };
-
-    sign()?;
-    let local = verify("file:///tmp/kade-test-feed/")?;
-    assert!(
-        local.status.success(),
-        "{}",
-        String::from_utf8_lossy(&local.stderr)
-    );
-    let feed = "https://example.invalid/kade/";
-    let release = verify(feed)?;
-    assert!(!release.status.success());
-    assert!(String::from_utf8_lossy(&release.stderr).contains("Missing App Intents metadata"));
-
-    fs::create_dir(&metadata)?;
-    fs::write(metadata.join("extract.actionsdata"), [])?;
-    fs::write(metadata.join("version.json"), [])?;
-    sign()?;
-    let release = verify(feed)?;
-    assert!(!release.status.success());
-    assert!(String::from_utf8_lossy(&release.stderr).contains("empty App Intents metadata"));
-
-    fs::write(metadata.join("extract.actionsdata"), r#"{"actions":{}}"#)?;
-    fs::write(metadata.join("version.json"), r#"{"version":"test"}"#)?;
-    sign()?;
-    let release = verify(feed)?;
-    assert!(!release.status.success());
-    assert!(String::from_utf8_lossy(&release.stderr).contains("action GetKadeSessions"));
-
-    Ok(())
-}
-
-#[test]
 #[ignore = "requires macOS disk image services"]
 fn mac_dmg_keeps_the_verified_image_when_a_resource_changes_after_signing() -> Result<()> {
     let dir = mac_release()?;
@@ -228,12 +168,6 @@ fn mac_app_only_uses_system_libraries_and_keeps_its_identity() -> Result<()> {
     }
 
     let resources = app.join("Contents/Resources");
-    assert_eq!(metadata["NSAppleScriptEnabled"], true);
-    assert_eq!(metadata["OSAScriptingDefinition"], "Kade.sdef");
-    assert_eq!(
-        fs::read(resources.join("Kade.sdef"))?,
-        include_bytes!("../mac/Kade.sdef")
-    );
     assert!(fs::read(resources.join("Kade.icns"))?.starts_with(b"icns"));
     assert_eq!(
         fs::read(resources.join("Lucide-LICENSE"))?,

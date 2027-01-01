@@ -6,13 +6,12 @@
 )]
 
 mod native;
-mod shortcuts;
 #[cfg(test)]
 mod tests;
 
 use self::native::FolderServices;
 use super::front_window;
-use super::link::Link;
+use super::link::SessionLink;
 use super::local_directory::LocalDirectory;
 use crate::actions::Command;
 use crate::connection::{self, Host};
@@ -49,20 +48,18 @@ pub(crate) fn register(app: &Application) -> OpenEvents {
             tracing::warn!(%error, "Cannot open URL");
         }
     });
-    shortcuts::install(sender.clone());
     OpenEvents { sender, inbox }
 }
 
 enum OpenRequest {
     Folder(OpenFolder),
-    Link(Link),
-    Shortcut(shortcuts::Shortcut),
+    Link(SessionLink),
 }
 
 impl OpenRequest {
     fn from_urls(urls: &[String]) -> Result<Self> {
         if let [url] = urls
-            && let Some(link) = Link::parse(url)
+            && let Some(link) = SessionLink::parse(url)
         {
             return Ok(Self::Link(link));
         }
@@ -81,7 +78,6 @@ impl OpenRequest {
                     report("Cannot open link", &error, cx);
                 }
             }
-            Self::Shortcut(shortcut) => shortcut.run(cx).await,
         }
     }
 }

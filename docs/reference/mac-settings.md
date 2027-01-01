@@ -88,36 +88,11 @@ If another app owns a shortcut, Kade keeps the last working settings.
 
 ## Links
 
-Open `kade://settings` to show Settings. Open `kade://diagnostics` to show
-Diagnostics. These links accept no arguments.
-
 To get a session link, right-click the session name in the Kade sidebar and
 select **Copy session link**. Open the link to select that session in Kade.
 Keep the machine open in Kade. For a remote machine, use a saved machine.
 The link stays valid if you rename the session. Copy a new link after the host
 restarts. Session links only change what Kade shows.
-
-## Shortcuts
-
-Use a macOS release bundle from an HTTPS feed or a local bundle built with
-full Xcode. For a bundle built with Command Line Tools, use
-[Run AppleScript](#applescript) in Shortcuts.
-
-In Shortcuts, search for **Kade**. Use **Get Kade Sessions** to get the sessions
-in the front window, or set **Only Current Session**. Pass a session to **Open
-Kade Session** to show it.
-
-- **New Kade Session** starts a session. You can set its name, machine,
-  first folder, and command.
-- **Run Command in Kade** opens a new tab. You can select a session and a
-  local folder. Kade uses the current session if you omit **Session**.
-- **Run Kade Action** uses the desktop control action list.
-- **Open Folders in Kade** opens a local tab for each selected folder.
-
-Actions that start a command use the [launch settings](#launch-behavior) below.
-A remote command needs a session on a saved machine. A file from Shortcuts
-specifies a local folder. Use AppleScript with an absolute path for a remote
-folder.
 
 ## Requests from terminal programs
 
@@ -126,89 +101,3 @@ the requester. For example, a command can ask to add a calendar event, use
 the microphone, record system audio, or control another app. Approve access
 only if you expect the command to use that resource. To review or change a
 decision, open **System Settings → Privacy & Security** and select the resource.
-
-## AppleScript
-
-Use the [macOS app bundle](installation.md). In Shortcuts, add **Run AppleScript**.
-The first time a script controls Kade, macOS can ask for permission.
-
-```applescript
-tell application "Kade"
-    set work to new session named "Review"
-    perform action "pane.split right"
-    return id of work
-end tell
-```
-
-The script uses the front Kade window. Sessions belong to one machine.
-Use a machine ID from `list machines` to select a machine.
-
-```applescript
-tell application "Kade"
-    set target to id of (current machine)
-    set saved to list sessions on machine target
-    if saved is not {} then
-        show session (id of item 1 of saved) on machine target
-    end if
-end tell
-```
-
-Use `current session` for the active session and `list actions` for the action IDs.
-Each item has an `id` and a `name`. A session name can select a single match.
-`perform action` uses the [desktop control](desktop-control.md) command checks.
-It cannot paste text, send shell input or pair a machine.
-
-### Start a local project
-
-To allow scripts with macOS Automation permission to start programs in Kade,
-set `workspace.macos_script_launch = true` in your Kade configuration. The
-setting is off by default. Change the setting to `false` to revoke this access.
-
-```applescript
-tell application "Kade"
-    set projectFolder to POSIX file "/Users/me/Projects/sample"
-    set work to new session named "Sample" at projectFolder running "pwd"
-    run command "ls" in session (id of work) at projectFolder
-end tell
-```
-
-Use an open Kade window with a connected local workspace. To select a different
-local workspace, give its machine ID with `on machine`. A local folder can be a
-file reference, an absolute POSIX path, or a path that starts with `~/`.
-
-### Start a project on a saved machine
-
-Set `workspace.macos_remote_script_launch = true` in your Kade configuration.
-This setting is off by default. It applies to remote machines with a current
-access grant. Change the setting to `false` to block new remote launches.
-
-Open the saved machine in the front Kade window. Use `list machines` to get its
-ID. Pass that ID with `on machine` in each launch command.
-
-```applescript
-set buildMachine to "PASTE_ID_FROM_LIST_MACHINES"
-set projectFolder to "/srv/projects/sample"
-tell application "Kade"
-    set work to new session named "Sample" on machine buildMachine at projectFolder running "pwd"
-    run command "ls" in session (id of work) on machine buildMachine at projectFolder
-end tell
-```
-
-Use absolute path text for a remote folder. Kade checks the folder on the
-selected machine. Finder, Dock, and AppleScript file references require a
-local file URL without credentials, a port, a query, or a fragment. Paths
-that start with `~/` are for local workspaces. Remote launches leave the
-selected machine in the window unchanged.
-To display the new session, use `show session` with its ID and machine ID.
-
-### Launch behavior
-
-`new session` starts the default shell if you omit `running`.
-`run command` adds a tab to the selected session. If you omit `in session`,
-Kade uses the current session on that machine. If you omit `at` in
-`run command`, Kade uses the focused terminal's folder when the terminal is
-in that session. Otherwise, Kade uses the host's initial folder.
-
-Command text requires `/bin/sh` on the selected machine. Kade keeps the tab
-open after the command exits. Each command returns the session after the host
-confirms the launch.

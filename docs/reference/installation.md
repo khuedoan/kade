@@ -29,8 +29,7 @@ local installation. The image contains the signed app and an Applications
 link. If you already have `kade` and `kade-desktop` from the same build, put
 them in one directory. Pass that directory to `crates/desktop/bundle-mac.sh`
 and then to `crates/desktop/dmg-mac.sh`. Command Line Tools can package the
-local app and disk image. Use full Xcode for
-[native Shortcuts actions](mac-settings.md#shortcuts).
+local app and disk image.
 
 To use Handoff between Macs, sign both apps with the same Apple Developer Team.
 Set `KADE_MAC_SIGN_IDENTITY` before you run the Mac build command.

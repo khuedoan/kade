@@ -2,7 +2,6 @@
 set -euo pipefail
 
 export PATH=/usr/bin:/bin
-shortcuts_developer_dir=${DEVELOPER_DIR-}
 unset DEVELOPER_DIR SDKROOT
 release=${1:?Pass the Cargo release directory}
 sign_identity=${KADE_MAC_SIGN_IDENTITY:--}
@@ -30,7 +29,6 @@ assets=crates/desktop/assets
 mkdir "$stage/Kade.iconset"
 xcrun --sdk macosx swift crates/desktop/mac/icon.swift "$assets/icons/terminal.svg" "$stage/Kade.iconset"
 iconutil -c icns "$stage/Kade.iconset" -o "$contents/Resources/Kade.icns"
-install -m 644 crates/desktop/mac/Kade.sdef "$contents/Resources/Kade.sdef"
 install -m 644 "$assets/Lucide-LICENSE" "$contents/Resources/Lucide-LICENSE"
 version=$("$source_bin" --version)
 [[ $version == "kade-desktop "* ]] || { echo "Expected a Kade build at $source_bin" >&2; exit 1; }
@@ -61,12 +59,9 @@ plutil -insert CFBundlePackageType -string APPL "$info"
 plutil -insert CFBundleShortVersionString -string "${version#kade-desktop }" "$info"
 plutil -insert CFBundleVersion -string "$build" "$info"
 plutil -insert LSMinimumSystemVersion -string "$minimum" "$info"
-plutil -insert NSAppleScriptEnabled -bool true "$info"
-plutil -insert OSAScriptingDefinition -string Kade.sdef "$info"
 plutil -insert NSHighResolutionCapable -bool true "$info"
 plutil -lint "$info"
 
-DEVELOPER_DIR="$shortcuts_developer_dir" bash crates/desktop/mac/shortcuts-metadata.sh "$contents" "$stage" "$minimum"
 codesign --force --sign "$sign_identity" "$app"
 bash crates/desktop/verify-mac.sh "$app"
 

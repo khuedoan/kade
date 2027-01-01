@@ -4,7 +4,6 @@ pub(crate) mod handoff;
 mod hotkeys;
 mod link;
 mod local_directory;
-mod scripting;
 
 pub(crate) use self::hotkeys::check_hotkeys;
 pub(crate) use self::link::SessionLink;
@@ -275,7 +274,6 @@ pub(crate) fn configure(
 pub(crate) fn install(cx: &mut App) {
     update_motion_preference(cx);
     hotkeys::install(cx);
-    scripting::install(cx);
     cx.on_action(Activate::run);
 
     cx.on_action(|_: &Quit, cx| cx.quit());

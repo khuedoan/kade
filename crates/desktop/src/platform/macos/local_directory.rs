@@ -36,17 +36,6 @@ impl LocalDirectory {
         Self::from_path(path)
     }
 
-    pub(super) fn from_text(text: String) -> Result<Self> {
-        let path = if text == "~" {
-            kade_paths::home()?
-        } else if let Some(relative) = text.strip_prefix("~/") {
-            kade_paths::home()?.join(relative.trim_start_matches('/'))
-        } else {
-            PathBuf::from(text)
-        };
-        Self::from_path(path)
-    }
-
     fn from_path(path: PathBuf) -> Result<Self> {
         ensure!(path.is_absolute(), "Expected an absolute folder path");
         let path = path

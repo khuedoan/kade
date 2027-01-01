@@ -58,22 +58,17 @@ fn dock_accepts_one_local_file_url_without_interpreting_the_path() -> Result<()>
 fn native_open_requests_keep_links_and_folder_launches_separate() -> Result<()> {
     let root = tempfile::tempdir()?;
     let folder = file_url(root.path())?;
-    let link = String::from("kade://diagnostics");
-    assert!(
-        matches!(
-            OpenRequest::from_urls(slice::from_ref(&link))?,
-            OpenRequest::Link(_)
-        ),
-        "diagnostics link"
-    );
     let session = String::from(concat!(
         "kade://session/local/00000000000000000000000000000001/",
         "00000000000000000000000000000002"
     ));
-    assert!(matches!(
-        OpenRequest::from_urls(slice::from_ref(&session))?,
-        OpenRequest::Link(super::Link::Session(_))
-    ));
+    assert!(
+        matches!(
+            OpenRequest::from_urls(slice::from_ref(&session))?,
+            OpenRequest::Link(_)
+        ),
+        "session link"
+    );
     assert!(
         matches!(
             OpenRequest::from_urls(slice::from_ref(&folder))?,
@@ -81,9 +76,12 @@ fn native_open_requests_keep_links_and_folder_launches_separate() -> Result<()> 
         ),
         "local folder"
     );
-    assert!(OpenRequest::from_urls(&[link.clone(), session]).is_err());
     assert!(
-        OpenRequest::from_urls(&[link, folder]).is_err(),
+        OpenRequest::from_urls(&[session.clone(), session.clone()]).is_err(),
+        "multiple session links"
+    );
+    assert!(
+        OpenRequest::from_urls(&[session, folder]).is_err(),
         "mixed list"
     );
     assert!(

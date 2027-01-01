@@ -43,7 +43,7 @@ digest=$("$stage/pack" "$feed_url" "$channel" "$target" "$sequence" "$version" "
 if [[ $target == macos-desktop-* ]]; then
     mkdir "$stage/check"
     /usr/bin/tar -xzf "$stage/artifact" -C "$stage/check"
-    bash "$(dirname "$0")/../desktop/verify-mac.sh" "$stage/check/Kade.app" "$feed_url"
+    bash "$(dirname "$0")/../desktop/verify-mac.sh" "$stage/check/Kade.app"
 fi
 
 openssl pkeyutl -sign -rawin -inkey "$key" -in "$stage/payload.json" -out "$stage/signature"

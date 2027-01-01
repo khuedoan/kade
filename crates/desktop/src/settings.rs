@@ -327,16 +327,6 @@ pub(crate) fn startup_error(cx: &App) -> Option<String> {
         .map(|error| format!("Cannot load configuration. Copy sharing is off. {error}"))
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) fn script_launch(cx: &App) -> Result<&kade_config::Workspace> {
-    let loaded = cx.global::<Loaded>();
-    anyhow::ensure!(
-        loaded.error.is_none(),
-        "Fix the Kade configuration before using AppleScript project launches"
-    );
-    Ok(&loaded.valid.workspace)
-}
-
 pub(crate) fn parse_lua(source: &str) -> Result<(Config, Shortcuts)> {
     let mut config = Config::parse(source)?;
     let shortcuts = config.take_shortcuts(command_from_id, Command::CustomAction)?;

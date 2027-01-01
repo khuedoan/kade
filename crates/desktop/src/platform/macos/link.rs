@@ -3,7 +3,6 @@
 #[cfg(test)]
 mod tests;
 
-use super::Activate;
 use crate::hosts::{HostDeck, activate};
 use crate::window::Desktop;
 use anyhow::{Context as _, Result, bail, ensure};
@@ -12,41 +11,17 @@ use kade_client::connection::hosts::{self, SavedHost};
 use kade_client::connection::{Access, PeerId};
 use kade_client::host::Host;
 use kade_client::workspace::Workspace;
-use kade_config::commands::Builtin;
 use kade_protocol::{BootId, SessionId};
 use std::fmt;
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Link {
-    Settings,
-    Diagnostics,
-    Session(SessionLink),
-}
-
-impl Link {
-    pub(super) fn parse(url: &str) -> Option<Self> {
-        match url {
-            "kade:settings" | "kade://settings" => Some(Self::Settings),
-            "kade:diagnostics" | "kade://diagnostics" => Some(Self::Diagnostics),
-            _ => SessionLink::parse(url).map(Self::Session),
-        }
-    }
-
+impl SessionLink {
     #[expect(
         clippy::future_not_send,
         reason = "Link display updates GPUI windows on the main thread"
     )]
     pub(super) async fn show(self, cx: &AsyncApp) -> Result<()> {
-        let action = match self {
-            Self::Settings => Builtin::OpenSettings,
-            Self::Diagnostics => Builtin::OpenDiagnostics,
-            Self::Session(link) => {
-                let saved = cx.update(|cx| link.saved_host(cx)).await?;
-                return cx.update(|cx| link.show(saved.as_ref(), cx));
-            }
-        };
-        cx.update(|cx| Activate(Some(action)).run(cx));
-        Ok(())
+        let saved = cx.update(|cx| self.saved_host(cx)).await?;
+        cx.update(|cx| self.show_session(saved.as_ref(), cx))
     }
 }
 
@@ -66,7 +41,7 @@ pub(crate) struct SessionLink {
 impl SessionLink {
     const PREFIX: &str = "kade://session/";
 
-    fn parse(url: &str) -> Option<Self> {
+    pub(super) fn parse(url: &str) -> Option<Self> {
         let (machine, target) = url.strip_prefix(Self::PREFIX)?.split_once('/')?;
         let (boot, session) = target.split_once('/')?;
         let boot = boot.parse().ok()?;
@@ -157,7 +132,7 @@ impl SessionLink {
         .detach();
     }
 
-    fn show(&self, saved: Option<&SavedHost>, cx: &mut App) -> Result<()> {
+    fn show_session(&self, saved: Option<&SavedHost>, cx: &mut App) -> Result<()> {
         let handles = cx
             .window_stack()
             .unwrap_or_default()
