@@ -256,6 +256,69 @@ impl Render for HostDeck {
             app.focus.clone().focus(w, cx);
         }
 
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            use crate::components::chrome::{self, Pressable as _};
+            use gpui::{Role, div, rgb};
+
+            let inset = w.insets().effective();
+            let ui = active.read(cx).settings.ui();
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(ui.canvas))
+                .pt(inset.top)
+                .pb(inset.bottom)
+                .pl(inset.left)
+                .pr(inset.right)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .overflow_hidden()
+                        .child(active),
+                )
+                .when(Desktop::android_keys(w), |root| {
+                    let keys = [
+                        ("Paste", "ctrl-shift-v"),
+                        ("Esc", "escape"),
+                        ("Tab", "tab"),
+                        ("^C", "ctrl-c"),
+                        ("←", "left"),
+                        ("↓", "down"),
+                        ("↑", "up"),
+                        ("→", "right"),
+                    ];
+                    root.child(
+                        chrome::pane_rail(ui)
+                            .gap_0()
+                            .px_0()
+                            .children(keys.into_iter().map(|(label, key)| {
+                                div()
+                                    .id(key)
+                                    .role(Role::Button)
+                                    .aria_label(label)
+                                    .flex_1()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_sm()
+                                    .text_color(rgb(ui.text))
+                                    .child(label)
+                                    .on_press(move |_, w, cx| {
+                                        w.dispatch_keystroke(
+                                            gpui::Keystroke::parse(key).expect("keyboard shortcut"),
+                                            cx,
+                                        );
+                                    })
+                            })),
+                    )
+                })
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         active
     }
 }

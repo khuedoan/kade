@@ -19,7 +19,7 @@ use kade_protocol::terminal::ControlState;
 
 impl Desktop {
     pub(crate) fn window_width(w: &Window) -> i32 {
-        layout::whole_units(w.viewport_size().width).max(1)
+        layout::whole_units(w.fully_visible_bounds().size.width).max(1)
     }
 
     pub(crate) fn dims(&self, w: &Window, cx: &App) -> (i32, i32) {
@@ -28,12 +28,19 @@ impl Desktop {
             - self.docked_sidebar_width(window_width, cx)
             - self.panel_width(window_width, cx);
 
-        let mut height = f32::from(w.viewport_size().height);
+        let mut height = f32::from(w.fully_visible_bounds().size.height);
         if self.sidebar.compact_layout(window_width) {
             height -= chrome::COMPACT_TOOLBAR_HEIGHT + chrome::PANE_RAIL_HEIGHT;
         }
 
+        if Self::android_keys(w) {
+            height -= chrome::PANE_RAIL_HEIGHT;
+        }
         (width, layout::whole_units(height).max(1))
+    }
+
+    pub(crate) fn android_keys(w: &Window) -> bool {
+        cfg!(target_os = "android") && w.insets().ime.bottom > px(0.)
     }
 
     fn file_dialog(&mut self, cx: &Context<Self>) -> Option<Div> {
@@ -70,6 +77,12 @@ impl Desktop {
         div().flex_1().flex().items_center().justify_center().child(
             div()
                 .id("empty-workspace-new-terminal")
+                .when(chrome::metrics::TOUCH, |button| {
+                    button
+                        .min_h(px(chrome::metrics::TOUCH_TARGET))
+                        .flex()
+                        .items_center()
+                })
                 .rounded_md()
                 .text_sm()
                 .px_4()
@@ -431,3 +444,7 @@ impl Render for Desktop {
         root
     }
 }
+        if chrome::metrics::TOUCH {
+            // GPUI's text_sm is 0.875 rem. Match labels specified in logical pixels.
+            w.set_rem_size(px(chrome::metrics::LABEL / 0.875));
+        }

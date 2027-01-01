@@ -184,7 +184,10 @@ impl WorkspaceView {
         let ui = settings.ui();
         let focused = self.focused_display_pane();
         let can_move = self.has_tab_drop_targets();
-        let visible = chrome::pane_page(layout::logical_pixels(width), order, focused);
+        let mobile = metrics::TOUCH;
+        let available =
+            layout::logical_pixels(width) - if mobile { chrome::PANE_RAIL_HEIGHT } else { 0. };
+        let visible = chrome::pane_page(available, order, focused);
 
         let target = |id, icon, label| {
             buttons::toolbar_button(ui, id, icon, label)
@@ -214,11 +217,14 @@ impl WorkspaceView {
                     .tooltip(buttons::tooltip(label, ui))
                     .child(chrome::pane_chip(
                         ui,
-                        svg().path(icon).size(px(16.)).text_color(rgb(if selected {
-                            readable_accent(ui.accent, ui.selection)
-                        } else {
-                            ui.muted
-                        })),
+                        svg()
+                            .path(icon)
+                            .size(px(metrics::ICON))
+                            .text_color(rgb(if selected {
+                                readable_accent(ui.accent, ui.selection)
+                            } else {
+                                ui.muted
+                            })),
                         selected,
                         pane.and_then(|pane| pane.indicator(ui, &settings.config.workspace, muted)),
                     ))
@@ -232,6 +238,19 @@ impl WorkspaceView {
             });
 
         chrome::pane_rail(ui)
+            .when(mobile, |rail| {
+                rail.child(
+                    target("compact-keyboard", "keyboard", "Toggle keyboard")
+                        .bg(rgb(ui.surface))
+                        .on_press(|_, w, _| {
+                            if w.insets().ime.bottom > px(0.) {
+                                w.dismiss_virtual_keyboard();
+                            } else {
+                                w.request_virtual_keyboard();
+                            }
+                        }),
+                )
+            })
             .when(order.len() > 1 || can_move, |rail| rail.child(panes))
             .child(
                 target("compact-new-pane", "plus", "New pane")

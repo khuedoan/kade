@@ -112,6 +112,17 @@ impl InputHandler for Handler {
         Some(text)
     }
 
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    fn paste(&mut self, item: gpui::ClipboardItem, _: &mut Window, cx: &mut App) {
+        if let Some(text) = item.text() {
+            window::update_if_alive(&self.app, cx, |app, cx| {
+                if app.accepts_composition(self.pane) {
+                    app.paste_clipboard_text(kade_terminal::Paste::Text(text), cx);
+                }
+            });
+        }
+    }
+
     fn replace_text_in_range(
         &mut self,
         range: Option<Range<usize>>,

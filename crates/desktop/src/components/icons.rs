@@ -48,6 +48,7 @@ icons!(
     "git-branch" as "branch",
     "globe",
     "grip-vertical",
+    "keyboard",
     "laptop",
     "layers",
     "layers-plus",

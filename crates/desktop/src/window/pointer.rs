@@ -231,6 +231,13 @@ pub(crate) fn mouse_events(
                         .is_some_and(Emulator::accepts_pointer)
                 {
                     mouse_down(app, id, index, event, bounds, gesture, cx);
+                    if cfg!(any(target_os = "ios", target_os = "android"))
+                        && button == MouseButton::Left
+                        && w.last_input_was_touch()
+                        && w.insets().ime.bottom == Pixels::ZERO
+                    {
+                        w.request_virtual_keyboard();
+                    }
                 }
             }),
         );

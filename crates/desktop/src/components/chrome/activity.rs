@@ -51,7 +51,7 @@ impl ActivityIndicator {
 pub(crate) fn tab_chevron(ui: Ui, attention: Option<ActivityIndicator>) -> Svg {
     let chevron = svg()
         .path("chevron-right")
-        .size(px(12.))
+        .size(px(metrics::ICON - metrics::STEP))
         .flex_shrink_0()
         .text_color(rgb(attention.map_or(ui.muted, |indicator| indicator.color)));
     let down = Transformation::rotate(radians(FRAC_PI_2));

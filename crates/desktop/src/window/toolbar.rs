@@ -53,7 +53,11 @@ fn hidden_actions(shown: [Option<Tool>; 4], zoomed: bool) -> impl Iterator<Item 
         .filter(move |tool| matches!(tool, Tool::Commands { .. }) || !shown.contains(&Some(*tool)))
 }
 
-const TOOLBAR_PADDING: f32 = metrics::BUTTON_INSET;
+const TOOLBAR_PADDING: f32 = if metrics::TOUCH {
+    metrics::TEXT_INSET
+} else {
+    metrics::BUTTON_INSET
+};
 
 impl Desktop {
     #[expect(
@@ -204,6 +208,13 @@ impl Desktop {
                 .unwrap_or("Session")
         };
 
+        let mobile = metrics::TOUCH;
+        let pane = self
+            .workspace
+            .focused_display_pane()
+            .filter(|_| mobile && self.workspace.active_tab_in_scope())
+            .map(|id| self.workspace.block(id).label().to_owned())
+            .filter(|title| !title.is_empty() && title != label);
         let attention = self
             .workspace
             .other_tab_attention(&self.settings)
@@ -271,7 +282,36 @@ impl Desktop {
                     }
                 }),
             )
-            .child(div().min_w_0().flex_1().truncate().child(label.to_owned()))
+            .when(mobile, |row| row.bg(rgb(ui.chrome)).line_height(px(20.)))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .when(mobile && pane.is_none(), |col| {
+                        col.font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .when(mobile && pane.is_some(), |col| {
+                        col.text_size(px(metrics::CAPTION))
+                    })
+                    .when_some(pane, |col, title| {
+                        col.child(
+                            div()
+                                .truncate()
+                                .text_size(px(metrics::LABEL))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(title),
+                        )
+                    })
+                    .child(
+                        div()
+                            .truncate()
+                            .when(mobile, |text| text.text_color(rgb(ui.text)))
+                            .child(label.to_owned()),
+                    ),
+            )
             .when_some(
                 self.settings.tab_activity_indicator(
                     ui,

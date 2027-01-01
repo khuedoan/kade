@@ -13,6 +13,11 @@ pub const STEP: f32 = GUTTER / 2.;
 /// Space occupied by a pane outline, including a hidden outline.
 pub const BORDER: f32 = 1.;
 
+/// Use logical points for touch controls on both mobile platforms.
+pub const TOUCH: bool = cfg!(any(target_os = "ios", target_os = "android"));
+/// Minimum height for touch actions in the workspace and menus.
+pub const TOUCH_TARGET: f32 = 11. * STEP;
+
 /// Height of the top strip that contains the window controls.
 pub const WINDOW_CONTROLS_HEIGHT: f32 = 11. * STEP;
 /// Pane title and controls share this row.
@@ -28,19 +33,27 @@ pub fn header_padding(height: f32) -> (f32, f32) {
 }
 
 /// Side length of a toolbar button and its pointer target.
-pub const BUTTON: f32 = HEADER_HEIGHT - STEP;
+pub const BUTTON: f32 = if TOUCH {
+    TOUCH_TARGET
+} else {
+    HEADER_HEIGHT - STEP
+};
 /// Side length of an action inside a pane header.
 pub const PANE_BUTTON: f32 = HEADER_HEIGHT - GUTTER;
 /// Diameter of a pane or tab activity dot.
 pub const ACTIVITY_DOT: f32 = STEP + BORDER;
 /// Standard Lucide icon size.
-pub const ICON: f32 = 4. * STEP;
+pub const ICON: f32 = if TOUCH { 20. } else { 4. * STEP };
 /// Font size of a tab or pane label.
-pub const LABEL: f32 = 13.;
+pub const LABEL: f32 = if TOUCH { 16. } else { 13. };
 /// Size for session headings, relative time and supporting text.
 pub const CAPTION: f32 = LABEL - 1.5;
 /// A sidebar row leaves one point above and below its selection background.
-pub const ROW_HEIGHT: f32 = HEADER_HEIGHT - BORDER - BORDER;
+pub const ROW_HEIGHT: f32 = if TOUCH {
+    TOUCH_TARGET
+} else {
+    HEADER_HEIGHT - BORDER - BORDER
+};
 
 /// Width of the square terminal icon in each tab row.
 pub const TAB_ICON: f32 = 5. * STEP;

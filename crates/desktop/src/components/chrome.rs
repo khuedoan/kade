@@ -60,11 +60,23 @@ impl<T: StatefulInteractiveElement> Pressable for T {}
 /// Windows narrower than this many logical pixels use the compact layout.
 pub(crate) const COMPACT_WIDTH: i32 = 720;
 /// Height reserved below the compact grid for pane navigation.
-pub(crate) const PANE_RAIL_HEIGHT: f32 = 12. * metrics::STEP;
+pub(crate) const PANE_RAIL_HEIGHT: f32 = if metrics::TOUCH {
+    metrics::TOUCH_TARGET + 2. * metrics::STEP
+} else {
+    12. * metrics::STEP
+};
 /// Diameter of the Add and More buttons in the compact pane rail.
-pub(crate) const PANE_RAIL_BUTTON: f32 = PANE_RAIL_HEIGHT - metrics::STEP;
+pub(crate) const PANE_RAIL_BUTTON: f32 = if metrics::TOUCH {
+    metrics::TOUCH_TARGET
+} else {
+    PANE_RAIL_HEIGHT - metrics::STEP
+};
 /// Height reserved above the compact grid for workspace controls.
-pub(crate) const COMPACT_TOOLBAR_HEIGHT: f32 = 14. * metrics::STEP;
+pub(crate) const COMPACT_TOOLBAR_HEIGHT: f32 = if metrics::TOUCH {
+    PANE_RAIL_HEIGHT
+} else {
+    14. * metrics::STEP
+};
 
 /// Build a toolbar button that highlights its background on hover.
 pub(super) fn toolbar_button(

@@ -1,6 +1,6 @@
 use super::{Command, Desktop, Page, Palette, buttons};
 use crate::actions::{ConnectionEntry, HostAction, Invite};
-use crate::components::chrome::Pressable as _;
+use crate::components::chrome::{Pressable as _, metrics};
 use crate::hosts::{RemoteView, pairing, saved};
 use crate::settings::Settings;
 use crate::theme::Ui;
@@ -114,7 +114,7 @@ impl Desktop {
                 .p_1()
                 .rounded_sm()
                 .hover(|s| s.bg(rgb(ui.edge)))
-                .child(buttons::icon("ellipsis", 16., ui.muted))
+                .child(buttons::icon("ellipsis", metrics::ICON, ui.muted))
                 .on_press(cx.listener(move |app, _, _, cx| {
                     saved::confirm_forget(app, &forget, cx);
                 })),
@@ -134,12 +134,12 @@ impl Desktop {
         let expanded = can_show && matches!(palette.page, Page::Share { show_qr: true, .. });
         let preview = invite.map_or_else(String::new, Invite::preview);
         field
-            .child(buttons::icon("link", 16., ui.muted))
+            .child(buttons::icon("link", metrics::ICON, ui.muted))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.))
+                    .text_size(px(metrics::LABEL))
                     .truncate()
                     .child(preview),
             )
@@ -237,7 +237,7 @@ impl Desktop {
             })
         };
         let submit = enabled && !sharing;
-        let action = buttons::picker_row(ui, id, label, 34., submit)
+        let action = buttons::picker_row(ui, id, label, super::PickerRows::ACTION_HEIGHT, submit)
             .when_some(ssh_scope.filter(|_| enabled), |row, scope| {
                 row.aria_description(scope)
             })

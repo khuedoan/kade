@@ -48,6 +48,11 @@ pub(super) struct PickerRows {
 }
 
 impl PickerRows {
+    const ACTION_HEIGHT: f32 = if metrics::TOUCH {
+        metrics::TOUCH_TARGET
+    } else {
+        34.
+    };
     pub(super) fn new(palette: &Palette, pick: Option<&Pick>) -> Self {
         let kind = match &palette.page {
             Page::Sessions(_) => RowKind::Session,
@@ -78,9 +83,10 @@ impl PickerRows {
 
     pub(super) const fn height(self) -> f32 {
         match (self.anchored, self.kind) {
-            (true, _) => 28.,
-            (false, RowKind::Stacked) => 50.,
-            (false, _) => 34.,
+            (true, _) if !metrics::TOUCH => 28.,
+            (_, RowKind::Stacked) if metrics::TOUCH => 56.,
+            (_, RowKind::Stacked) => 50.,
+            _ => Self::ACTION_HEIGHT,
         }
     }
 }
@@ -427,7 +433,7 @@ impl Desktop {
             .mx(px(metrics::FIELD_INSET))
             .mt(px(metrics::FIELD_INSET))
             .mb(px(3.))
-            .h(px(30.))
+            .h(px(metrics::ROW_HEIGHT))
             .px(px(10.))
             .bg(rgba((ui.text << 8) | 0x20))
             .rounded(px(12.));
@@ -464,7 +470,7 @@ impl Desktop {
                     )
                 },
             )
-            .child(buttons::icon("search", 15., ui.muted))
+            .child(buttons::icon("search", metrics::ICON - 1., ui.muted))
             .child(query_field::editor(
                 "picker-query",
                 placeholder,
