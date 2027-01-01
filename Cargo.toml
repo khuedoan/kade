@@ -131,6 +131,7 @@ opt-level = 3
 
 [patch.crates-io]
 gpui = { path = ".gpui/gpui" }
+gpui-mobile = { path = ".gpui/gpui-mobile" }
 gpui_platform_apple = { path = ".gpui/gpui_platform_apple" }
 gpui_platform_ios = { path = ".gpui/gpui_platform_ios" }
 gpui_platform_linux = { path = ".gpui/gpui_platform_linux" }

@@ -1,3 +1,12 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -58,5 +58,5 @@
+ anyhow       = "1"
+ log          = { version = "0.4", features = ["kv_unstable_serde", "serde"] }
+-parking_lot  = "0.13"
++parking_lot  = "0.12"
+ futures      = "0.3"
+ raw-window-handle = "0.6"
 --- a/src/android/window.rs
 +++ b/src/android/window.rs
 @@ -1545,6 +1545,14 @@

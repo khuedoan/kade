@@ -19,6 +19,6 @@ gpui_platform_ios = "=0.3.0"
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6.1", features = ["native-activity"] }
 gpui.workspace = true
-gpui-mobile = { path = "../../.gpui/gpui-mobile", default-features = false, features = ["clipboard"] }
+gpui-mobile = { version = "=0.1.0", default-features = false, features = ["clipboard"] }
 jni = "0.22"
 rustls-platform-verifier = "0.7.1"
