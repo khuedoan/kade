@@ -10,8 +10,8 @@ use super::list::ListedTab;
 use crate::actions::Command;
 use crate::blocks::preview::Target;
 use crate::components::buttons;
-use crate::components::chrome::metrics;
 use crate::components::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
+use crate::components::chrome::{self, metrics};
 use crate::settings::Settings;
 use crate::theme::Ui;
 use crate::window::overlay::Overlay;
@@ -19,13 +19,14 @@ use crate::window::{Desktop, titlebar};
 use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Div, Keystroke, MouseButton, Role, ScrollStrategy, SharedString, Stateful, Toggled,
-    UniformListScrollHandle, Window, div, px, rgb, svg, uniform_list,
+    AnyElement, ClickEvent, Div, Keystroke, MouseButton, Role, ScrollStrategy, SharedString,
+    Stateful, Toggled, UniformListScrollHandle, Window, div, px, rgb, svg, uniform_list,
 };
 use kade_config::commands::Builtin;
 use kade_protocol::WindowId;
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Instant;
 use uuid::Uuid;
 
 struct DraggedSelection {
@@ -49,7 +50,7 @@ struct Card {
 pub(crate) struct Overview {
     selected: WindowId,
     marked: Rc<Vec<WindowId>>,
-    pressed: Option<(WindowId, std::time::Instant)>,
+    pressed: Option<(WindowId, Instant)>,
 
     scroll: UniformListScrollHandle,
     revealed: Option<(usize, grid::Grid)>,
@@ -197,7 +198,7 @@ impl Desktop {
 
         let ui = self.settings.ui();
         let width = f32::from(w.viewport_size().width);
-        let compact = crate::components::chrome::compact(Self::window_width(w));
+        let compact = chrome::compact(Self::window_width(w));
         let (title, hint, hint_width) = if marked == 0 {
             ("Tabs".to_owned(), "Space to mark a tab", 390.)
         } else {
@@ -338,6 +339,63 @@ impl WorkspaceView {
         (label, title)
     }
 
+    fn overview_drop_target(
+        card: Stateful<Div>,
+        selection: &Rc<Vec<WindowId>>,
+        target: WindowId,
+        ui: Ui,
+        cx: &Context<Desktop>,
+    ) -> Stateful<Div> {
+        let selection = Rc::clone(selection);
+        let app = cx.weak_entity();
+
+        card.can_drop(move |item, _, cx| {
+            item.downcast_ref::<DraggedSelection>().is_some_and(|drag| {
+                drag.can_drop(&selection, target)
+                    && app.upgrade().is_some_and(|app| {
+                        app.read(cx)
+                            .workspace
+                            .reorder_target(&selection, target)
+                            .is_some()
+                    })
+            })
+        })
+        .drag_over::<DraggedSelection>(move |style, _, _, _| {
+            style.bg(rgb(ui.selection)).border_color(rgb(ui.accent))
+        })
+        .on_drop(cx.listener(move |app, drag: &DraggedSelection, _, cx| {
+            app.workspace
+                .drop_overview_tabs(&app.overlay, &mut app.feedback, drag, target, cx);
+        }))
+    }
+
+    fn overview_preview(
+        &self,
+        display: &ListedTab<'_>,
+        ui: Ui,
+        cx: &Context<Desktop>,
+    ) -> Option<AnyElement> {
+        let focused = display
+            .index
+            .and_then(|index| self.tabs()[index].layout.focused())
+            .map(|id| self.file_panes().focused(id));
+        Some(match focused {
+            Some(Target::Terminal(id)) => {
+                preview::terminal(display.target, id, cx).into_any_element()
+            }
+            Some(Target::File(id)) => {
+                let file = self.file_panes().get(id)?;
+                file.selected()
+                    .view
+                    .snapshot(cx)
+                    .body(ui, file.label(), &gpui::ScrollHandle::new())
+                    .overflow_hidden()
+                    .into_any_element()
+            }
+            None => preview::on_host(ui, display.directory).into_any_element(),
+        })
+    }
+
     fn overview_card(
         &self,
         settings: &Settings,
@@ -351,23 +409,7 @@ impl WorkspaceView {
     ) -> Option<Div> {
         let ui = settings.ui();
         let display = self.listed_tab(settings, target)?;
-        let focused = display
-            .index
-            .and_then(|index| self.tabs()[index].layout.focused())
-            .map(|id| self.file_panes().focused(id));
-        let preview = match focused {
-            Some(Target::Terminal(id)) => preview::terminal(target, id, cx).into_any_element(),
-            Some(Target::File(id)) => {
-                let file = self.file_panes().get(id)?;
-                file.selected()
-                    .view
-                    .snapshot(cx)
-                    .body(ui, file.label(), &gpui::ScrollHandle::new())
-                    .overflow_hidden()
-                    .into_any_element()
-            }
-            None => preview::on_host(ui, display.directory).into_any_element(),
-        };
+        let preview = self.overview_preview(&display, ui, cx)?;
         let marked = selection.contains(&target);
         let (label, title) = self.overview_title(settings, display);
         let selecting = !selection.is_empty();
@@ -413,34 +455,7 @@ impl WorkspaceView {
                 })
             })
             .when(!marked, |card| {
-                let selection = Rc::clone(selection);
-                let app = cx.weak_entity();
-
-                card.can_drop(move |item, _, cx| {
-                    item.downcast_ref::<DraggedSelection>().is_some_and(|drag| {
-                        drag.can_drop(&selection, target)
-                            && app.upgrade().is_some_and(|app| {
-                                app.read(cx)
-                                    .workspace
-                                    .reorder_target(&selection, target)
-                                    .is_some()
-                            })
-                    })
-                })
-                .drag_over::<DraggedSelection>(move |style, _, _, _| {
-                    style.bg(rgb(ui.selection)).border_color(rgb(ui.accent))
-                })
-                .on_drop(cx.listener(
-                    move |app, drag: &DraggedSelection, _, cx| {
-                        app.workspace.drop_overview_tabs(
-                            &app.overlay,
-                            &mut app.feedback,
-                            drag,
-                            target,
-                            cx,
-                        );
-                    },
-                ))
+                Self::overview_drop_target(card, selection, target, ui, cx)
             })
             .on_mouse_down(
                 MouseButton::Left,

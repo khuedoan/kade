@@ -61,7 +61,7 @@ impl<T: StatefulInteractiveElement> Pressable for T {}
 pub(crate) const COMPACT_WIDTH: i32 = 720;
 /// Height reserved below the compact grid for pane navigation.
 pub(crate) const PANE_RAIL_HEIGHT: f32 = if metrics::TOUCH {
-    metrics::TOUCH_TARGET + 2. * metrics::STEP
+    metrics::TOUCH_TARGET + metrics::GUTTER
 } else {
     12. * metrics::STEP
 };

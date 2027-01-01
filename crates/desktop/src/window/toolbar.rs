@@ -195,6 +195,44 @@ impl Desktop {
             })
     }
 
+    fn selector_title(&self, label: &str) -> Div {
+        let ui = self.settings.ui();
+        let mobile = metrics::TOUCH;
+        let pane = self
+            .workspace
+            .focused_display_pane()
+            .filter(|_| mobile && self.workspace.active_tab_in_scope())
+            .map(|id| self.workspace.block(id).label().to_owned())
+            .filter(|title| !title.is_empty() && title != label);
+        div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .when(mobile && pane.is_none(), |col| {
+                col.font_weight(gpui::FontWeight::SEMIBOLD)
+            })
+            .when(mobile && pane.is_some(), |col| {
+                col.text_size(px(metrics::CAPTION))
+            })
+            .when_some(pane, |col, title| {
+                col.child(
+                    div()
+                        .truncate()
+                        .text_size(px(metrics::LABEL))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+            })
+            .child(
+                div()
+                    .truncate()
+                    .when(mobile, |text| text.text_color(rgb(ui.text)))
+                    .child(label.to_owned()),
+            )
+    }
+
     pub(crate) fn tab_selector(&self, cx: &Context<Self>) -> Stateful<Div> {
         let ui = self.settings.ui();
         let workspace = self.workspace.tabs().current();
@@ -209,12 +247,6 @@ impl Desktop {
         };
 
         let mobile = metrics::TOUCH;
-        let pane = self
-            .workspace
-            .focused_display_pane()
-            .filter(|_| mobile && self.workspace.active_tab_in_scope())
-            .map(|id| self.workspace.block(id).label().to_owned())
-            .filter(|title| !title.is_empty() && title != label);
         let attention = self
             .workspace
             .other_tab_attention(&self.settings)
@@ -283,35 +315,7 @@ impl Desktop {
                 }),
             )
             .when(mobile, |row| row.bg(rgb(ui.chrome)).line_height(px(20.)))
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .when(mobile && pane.is_none(), |col| {
-                        col.font_weight(gpui::FontWeight::SEMIBOLD)
-                    })
-                    .when(mobile && pane.is_some(), |col| {
-                        col.text_size(px(metrics::CAPTION))
-                    })
-                    .when_some(pane, |col, title| {
-                        col.child(
-                            div()
-                                .truncate()
-                                .text_size(px(metrics::LABEL))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                    })
-                    .child(
-                        div()
-                            .truncate()
-                            .when(mobile, |text| text.text_color(rgb(ui.text)))
-                            .child(label.to_owned()),
-                    ),
-            )
+            .child(self.selector_title(label))
             .when_some(
                 self.settings.tab_activity_indicator(
                     ui,
@@ -383,6 +387,20 @@ impl Desktop {
                 cx.notify();
             },
         ))
+    }
+
+    fn compact_sidebar_button(&self, ui: Ui, cx: &Context<Self>) -> Stateful<Div> {
+        use chrome::Pressable as _;
+        let (icon, label) = if self.sidebar.compact_open {
+            ("x", "Close sidebar")
+        } else {
+            ("chevron-left", "Show machines and tabs")
+        };
+        buttons::toolbar_button(ui, "compact-sidebar", icon, label)
+            .size(px(metrics::TOUCH_TARGET))
+            .flex_shrink_0()
+            .bg(rgb(ui.surface))
+            .on_press(cx.listener(|app, _, w, cx| app.toggle_compact_sidebar(w, cx)))
     }
 
     pub(super) fn toolbar(
@@ -459,21 +477,7 @@ impl Desktop {
                     .items_center()
                     .gap_3()
                     .when(mobile || self.sidebar.compact_open, |el| {
-                        use chrome::Pressable as _;
-                        let (icon, label) = if self.sidebar.compact_open {
-                            ("x", "Close sidebar")
-                        } else {
-                            ("chevron-left", "Show machines and tabs")
-                        };
-                        el.gap_0().child(
-                            buttons::toolbar_button(ui, "compact-sidebar", icon, label)
-                                .size(px(metrics::TOUCH_TARGET))
-                                .flex_shrink_0()
-                                .bg(rgb(ui.surface))
-                                .on_press(
-                                    cx.listener(|app, _, w, cx| app.toggle_compact_sidebar(w, cx)),
-                                ),
-                        )
+                        el.gap_0().child(self.compact_sidebar_button(ui, cx))
                     })
                     .when(!docked, |el| {
                         el.child(

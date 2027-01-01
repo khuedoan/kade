@@ -100,7 +100,10 @@ impl Snapshot {
         window: &mut Window,
         cx: &Context<Desktop>,
     ) -> Self {
-        debug_assert!(app.workspace.tabs().position(target).is_some());
+        debug_assert!(
+            app.workspace.tabs().position(target).is_some(),
+            "preview requires an open tab"
+        );
         let mut clock = app.grid.pane_clock.frame(false);
         let pane = app
             .workspace

@@ -6,7 +6,7 @@ use crate::components::navigation::WORKSPACE_GUTTER;
     clippy::cast_precision_loss,
     reason = "The workspace gutter is a small integer constant"
 )]
-const GUTTER: f32 = WORKSPACE_GUTTER as f32;
+pub(super) const GUTTER: f32 = WORKSPACE_GUTTER as f32;
 
 /// Half the gap between panes. A shared edge gets one step from each pane.
 pub const STEP: f32 = GUTTER / 2.;

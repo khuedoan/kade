@@ -367,21 +367,8 @@ impl Desktop {
             }))
     }
 
-    fn window_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn window_root(&self, cx: &Context<Self>) -> Div {
         let ui = self.settings.ui();
-        self.workspace.remember_focus(&self.machines, w, cx);
-        #[cfg(target_os = "macos")]
-        handoff::advertise(self, w, cx);
-        if self
-            .input
-            .keyboard
-            .composition
-            .as_ref()
-            .is_some_and(|state| !w.is_window_active() || !self.accepts_composition(state.pane))
-        {
-            self.input.keyboard.composition = None;
-        }
-
         let root = pointer::mouse_releases(div(), cx)
             .relative()
             .size_full()
@@ -407,6 +394,26 @@ impl Desktop {
             .on_action(|_: &Zoom, w, _| w.zoom_window())
             .on_action(|_: &FullScreen, w, _| w.toggle_fullscreen())
             .on_action(|_: &CloseWindow, w, _| w.remove_window());
+
+        root
+    }
+
+    fn window_content(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
+        let ui = self.settings.ui();
+        self.workspace.remember_focus(&self.machines, w, cx);
+        #[cfg(target_os = "macos")]
+        handoff::advertise(self, w, cx);
+        if self
+            .input
+            .keyboard
+            .composition
+            .as_ref()
+            .is_some_and(|state| !w.is_window_active() || !self.accepts_composition(state.pane))
+        {
+            self.input.keyboard.composition = None;
+        }
+
+        let root = self.window_root(cx);
 
         if self.overlay.palette.is_some() || self.previews.file_dialog_open(&self.input) {
             self.overlay.tab_overview = None;
