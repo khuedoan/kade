@@ -1,7 +1,6 @@
 use super::DraggedSelection;
 use crate::actions::TabMark;
 use crate::components::feedback::Feedback;
-use crate::platform;
 use crate::tabs::close::CloseRequest;
 use crate::window::Desktop;
 use crate::window::overlay::Overlay;
@@ -83,7 +82,6 @@ impl Desktop {
         match action {
             Action::Mute => {
                 self.workspace.toggle_tabs_mute(&overview.marked);
-                platform::refresh_badge(cx);
             }
             Action::Read => self
                 .workspace

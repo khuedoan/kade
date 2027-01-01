@@ -53,7 +53,7 @@ Two windows on the same machine share mute and unread marks. Closing a tab clear
 
 If the previous display is missing, Kade fits the window on the main display. The window manager can change the position or prevent full screen mode. Close a window to remove it from the list. If you close all windows, Kade uses the last window's size and machines when you open a window again.
 
-On macOS, Kade stays open when you close the last window. Alerts and the Dock count stop until you open a workspace again. Click the Kade icon in the Dock or choose **Show Kade** from the menu bar icon to open a window again. Choose **Quit Kade** or press **Cmd+Q** to stop the app.
+On macOS, Kade stays open when you close the last window. Alerts stop until you open a workspace again. Click the Kade icon in the Dock or choose **Show Kade** from the menu bar icon to open a window again. Choose **Quit Kade** or press **Cmd+Q** to stop the app.
 
 Use **Undo** before the close message disappears to restore a tab with its splits. If you type `exit` in the shell, that process ends and you cannot restore it with Undo.
 

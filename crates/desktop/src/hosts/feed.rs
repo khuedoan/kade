@@ -7,7 +7,6 @@ mod notifications;
 
 use super::{Desktop, Host};
 use crate::hosts::forwarding::Forwards;
-use crate::platform;
 use crate::resume::{HostViews, ViewPreferences};
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, WeakEntity};
@@ -112,7 +111,6 @@ pub(crate) fn join_host(host: &mut Host, cx: &mut Context<Desktop>) -> Joined {
                 app.transfer_host_events(next, cx);
             }
         }
-        platform::refresh_badge(cx);
     })
     .detach();
 
@@ -209,7 +207,6 @@ impl Desktop {
                         app.configure_client_control(cx);
                     }
                     app.disconnect_catalog();
-                    platform::refresh_badge(cx);
                 }
                 Change::Connected(_) | Change::Workspace => {
                     if let Some(snapshot) = current {
@@ -235,12 +232,10 @@ impl Desktop {
         {
             self.workspace.record_host_activity(activity);
             self.receive_workspace(&workspace, cx);
-            platform::refresh_badge(cx);
         }
     }
 
-    fn receive_activity(&mut self, activity: Arc<HostActivity>, cx: &mut Context<Self>) {
-        platform::refresh_badge(cx);
+    fn receive_activity(&mut self, activity: Arc<HostActivity>, cx: &Context<Self>) {
         if Arc::ptr_eq(self.workspace.host_activity(), &activity) {
             return;
         }

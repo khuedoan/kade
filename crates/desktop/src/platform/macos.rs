@@ -1,4 +1,3 @@
-pub(crate) mod badge;
 mod hotkeys;
 mod link;
 
@@ -264,7 +263,6 @@ pub(crate) fn configure(
     hotkeys::apply(settings, cx)?;
     set_menus(cx, shortcuts);
     MenuBar::update(cx, settings.macos_icon);
-    badge::configure(cx, settings);
     Ok(())
 }
 

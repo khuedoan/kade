@@ -391,25 +391,6 @@ fn a_stale_alert_cannot_activate_a_window_still_showing_the_old_process(cx: &mut
     });
 }
 
-#[cfg(target_os = "macos")]
-#[gpui::test]
-fn the_dock_follows_mute_without_another_report_or_a_local_screen(cx: &mut TestAppContext) {
-    use crate::platform::macos::badge;
-
-    let Windows { owner, second, .. } = windows(cx);
-    owner.update(cx, |app, cx| {
-        let settings = &mut app.settings.config.workspace;
-        settings.macos_activity_badge = true;
-        badge::configure(cx, settings);
-    });
-    report(cx, &owner, vec![row("job", Blocked), row("main", Error)]);
-    assert_eq!(cx.read(badge::shown), 2);
-    assert!(run(cx, &second, Builtin::MuteTab));
-    assert_eq!(cx.read(badge::shown), 1);
-    assert!(run(cx, &second, Builtin::UnmuteTab));
-    assert_eq!(cx.read(badge::shown), 2);
-}
-
 #[gpui::test]
 fn a_checkpoint_from_the_other_window_restores_both_marks_and_its_own_selection(
     cx: &mut TestAppContext,

@@ -4,6 +4,7 @@ use super::dispatch::ActionPolicy::{HandlerNotifies, KeepPalette, Workspace};
 use super::dispatch::{Dispatch, Unavailable, ensure, require};
 use crate::actions::{Command, Confirmation, NameEntry, Page, Palette, PaneTarget, TabMark};
 use crate::blocks::preview::{PreviewRequest, Target};
+use crate::connection;
 use crate::hosts::saved::{self, SavedPage};
 use crate::hosts::sessions as remote_sessions;
 #[cfg(target_os = "macos")]
@@ -12,8 +13,7 @@ use crate::tabs::close::CloseRequest;
 use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
 use crate::workspace::split_resize::Adjustment;
-use crate::{connection, platform};
-use gpui::{AppContext as _, Context};
+use gpui::AppContext as _;
 use kade_client::workspace::SessionSave;
 use kade_protocol::{SessionId, WindowId};
 use std::sync::Arc;
@@ -425,7 +425,9 @@ impl Dispatch<'_, '_> {
         mark: TabMark,
     ) -> Result<(), Unavailable> {
         let id = require(self.desktop().workspace.tab_to_mark(target, mark))?;
-        self.apply(Workspace, |app, _, cx| app.workspace.mark_tab(id, mark, cx))
+        self.apply(Workspace, |app, _, _| {
+            app.workspace.apply_tab_mark(&[id], mark);
+        })
     }
 
     pub(super) fn close_tabs_action(self, tabs: &[WindowId]) -> Result<(), Unavailable> {
@@ -455,15 +457,6 @@ impl Dispatch<'_, '_> {
         self.apply(Workspace, |app, w, cx| {
             app.rearrange_panes(w, |app| app.adjust_split(adjustment, w, cx));
         })
-    }
-}
-
-impl WorkspaceView {
-    pub(super) fn mark_tab(&self, id: WindowId, mark: TabMark, cx: &mut Context<Desktop>) {
-        self.apply_tab_mark(&[id], mark);
-        if matches!(mark, TabMark::Mute | TabMark::Unmute) {
-            platform::refresh_badge(cx);
-        }
     }
 }
 

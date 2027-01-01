@@ -96,7 +96,6 @@ fn settings(config: &Config) -> Value {
 
     resolved["activity_indicators"] = json!(states(Workspace::activity_indicator_visible));
     resolved["activity_animations"] = json!(states(Workspace::activity_indicator_animated));
-    resolved["badge_states"] = json!(states(Workspace::counts_toward_badge));
     resolved["program_notifications"] = json!(
         workspace
             .program_notifications

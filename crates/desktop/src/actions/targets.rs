@@ -78,7 +78,7 @@ impl Dispatch<'_, '_> {
                         let Some(id) = owner.workspace.tab_to_mark(Some(target), mark) else {
                             return false;
                         };
-                        owner.workspace.mark_tab(id, mark, cx);
+                        owner.workspace.apply_tab_mark(&[id], mark);
                         cx.notify();
                         true
                     })

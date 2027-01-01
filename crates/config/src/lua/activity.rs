@@ -57,15 +57,6 @@ impl Workspace {
             .unwrap_or(false)
     }
 
-    /// Select the program states that count when the Mac Dock badge is enabled.
-    #[must_use]
-    pub fn counts_toward_badge(&self, activity: Activity) -> bool {
-        self.badge_states
-            .get(state_name(activity))
-            .copied()
-            .unwrap_or(matches!(activity, Activity::Blocked | Activity::Error))
-    }
-
     /// Read a notification override. By default, only the working state is silent.
     #[must_use]
     pub fn notification_enabled(&self, state: &str) -> bool {

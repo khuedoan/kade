@@ -31,7 +31,7 @@ After an alert, Kade skips terminal notifications and `working` or `done` alerts
 
 Click an alert to focus the pane that sent it. Kade first looks for a window that shows that pane. If several windows show it, Kade uses the front one. If none shows it, Kade opens the tab in the most recent window for that host.
 
-Keep at least one window connected to the host to receive its alerts. On macOS, closing the last window also clears the Dock count.
+Keep at least one window connected to the host to receive its alerts.
 
 Use the `notification` key in `notification_states` or `notification_sounds` for terminal notifications. [Enable terminal notifications](terminal-input.md#enable-terminal-notifications)
 

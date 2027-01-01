@@ -5,11 +5,13 @@ pub(crate) use self::inspect::inspect;
 use crate::actions::PendingAction;
 use crate::activity::ActivityPanel;
 use crate::blocks::terminal;
+#[cfg(target_os = "macos")]
+use crate::platform;
 use crate::resume::PanePreferences;
 use crate::sidebar::filter::Choice;
 use crate::theme::Ui;
 use crate::workspace::WorkspaceView;
-use crate::{components, layout, platform};
+use crate::{components, layout};
 use kade_config::commands::Invocation;
 use kade_config::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, TerminalColors, Theme};
 use std::fs;
@@ -259,7 +261,6 @@ pub(crate) fn load(cx: &mut Context<Desktop>) -> (Config, Shortcuts) {
         }
 
         app.settings.config = config;
-        platform::refresh_badge(cx);
         app.configure_client_control(cx);
         app.input.shortcuts = shortcuts;
         app.workspace.update_colors(&app.settings);

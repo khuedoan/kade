@@ -54,11 +54,6 @@ fn inspect_configuration_without_opening_a_window() -> Result<()> {
             && workspace["max_terminals"] == 3
     );
     ensure!(workspace["tab_indicators"] == true && workspace["tab_icons"] == true);
-    ensure!(workspace["macos_activity_badge"] == false);
-    ensure!(
-        workspace["badge_states"]
-            == json!({"blocked": true, "error": true, "working": false, "done": false})
-    );
     ensure!(workspace["sidebar_swipe"] == true && workspace["restore_scrollback"] == false);
     ensure!(show["commands"][0] == "Never run");
 
@@ -96,8 +91,6 @@ fn config_rejects_invalid_settings_without_partial_output() -> Result<()> {
         "workspace = {max_tabs_per_session = 1025}",
         "workspace = {max_terminals = -1}",
         "workspace = {activity_indicators = {notification=true}}",
-        "workspace = {badge_states = {notification=true}}",
-        "workspace = {macos_activity_badge = 1}",
         "workspace = {sidebar_swipe = 1}",
         "workspace = {client_control={locality='invalid client'}}",
     ] {

@@ -161,7 +161,6 @@ type States = BTreeMap<String, bool>;
 
 settings!(Workspace, "workspace", {
     pub macos_icon: MacIcon => choice,
-    pub macos_activity_badge: bool => lua::boolean,
     pub toggle_visibility_shortcut: Option<String> => global_shortcut,
     pub quick_terminal_shortcut: Option<String> => global_shortcut,
 
@@ -197,7 +196,6 @@ settings!(Workspace, "workspace", {
     pub activity_group: ActivityGroup => choice,
     pub(super) activity_indicators: States => |v| states(v, activity::indicator_states),
     pub(super) activity_animations: States => |v| states(v, activity::indicator_states),
-    pub(super) badge_states: States => |v| states(v, activity::indicator_states),
 
     pub program_notifications: Option<bool> => flag,
     pub notification_states: States => |v| states(v, activity::notification_states),

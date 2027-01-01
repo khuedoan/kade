@@ -59,14 +59,6 @@ create a tab or session, or add and manage machines. Set `workspace.macos_icon`
 to `"dock"` (default), `"menu_bar"` or `"both"`. Menu bar mode removes Kade from
 the Dock and Cmd+Tab. The terminal icon in the menu bar opens the same commands.
 
-Set `workspace.macos_activity_badge = true` to show a count on the Dock icon.
-Kade counts blocked and failed programs on connected hosts. A program that
-appears in two windows counts once. Muted tabs do not count.
-
-To include finished programs, set `workspace.badge_states = { done = true }`.
-The other states keep their defaults. The badge works independently of
-system notifications. It is off by default.
-
 ## Global keyboard shortcuts
 
 Global shortcuts work while another app is active. They are off by default.

@@ -243,8 +243,6 @@ If the window is too narrow, Kade reduces the sidebar width to leave at least 48
 | `workspace.restore_scrollback` | [Save recent terminal text on clean shutdown](session-restore.md#keep-terminal-text-after-a-clean-shutdown). Disabled by default. |
 | `workspace.program_notifications` | Enable desktop system notifications for changes to host program status. |
 | `workspace.notification_states` | Choose which states can send notifications when enabled. The defaults are `{ working = false, blocked = true, error = true, done = true, notification = true }`. |
-| `workspace.macos_activity_badge` | Show a count of programs on the [Dock icon](mac-settings.md#dock-and-menu-bar). The default is `false`. |
-| `workspace.badge_states` | Choose the states that count on the Dock icon. The defaults are `{ working = false, blocked = true, error = true, done = false }`. |
 | `workspace.activity_group` | Set the initial order of [Activity search results](activity.md) to `"priority"` (default) or `"session"`. The sidebar groups reports by state. |
 | `workspace.client_control` | [Allow selected hosts to send desktop requests](desktop-control.md). Disabled by default. |
 
