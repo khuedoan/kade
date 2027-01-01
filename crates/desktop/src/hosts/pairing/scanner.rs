@@ -3,21 +3,32 @@ use crate::actions::{ConnectionEntry, HostTask, Page, Palette};
 use crate::window::overlay::Overlay;
 use crate::window::{Desktop, with_progress};
 use crate::workspace::{View, WorkspaceView};
-use anyhow::{Context as _, Result, bail};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use anyhow::Context as _;
+use anyhow::{Result, bail};
 use async_channel::Sender;
 use gpui::{Context, RenderImage};
+#[cfg(not(target_os = "ios"))]
 use image::{Frame, GrayImage};
 use kade_client::connection::Destination;
 use quircs::Quirc;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::io::Read;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "ios")]
+use crate::camera::{HEIGHT, WIDTH};
+#[cfg(not(target_os = "ios"))]
 const WIDTH: usize = 640;
+#[cfg(not(target_os = "ios"))]
 const HEIGHT: usize = 480;
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn camera() -> Command {
     #[cfg(target_os = "macos")]
     {
@@ -33,6 +44,7 @@ fn camera() -> Command {
     ffmpeg("v4l2", "/dev/video0")
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn ffmpeg(format: &str, input: &str) -> Command {
     let mut camera = Command::new("ffmpeg");
     camera.args([
@@ -52,6 +64,7 @@ fn ffmpeg(format: &str, input: &str) -> Command {
     camera
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn scan(updates: &Sender<Arc<RenderImage>>) -> Result<String> {
     let mut child = camera()
         .stdin(Stdio::null())
@@ -75,14 +88,39 @@ fn scan(updates: &Sender<Arc<RenderImage>>) -> Result<String> {
     })
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn read_frames(mut input: impl Read, updates: &Sender<Arc<RenderImage>>) -> Result<String> {
-    let mut decoder = Quirc::default();
-    while !updates.is_closed() {
+    decode_frames(updates, WIDTH, HEIGHT, || {
         let mut pixels = vec![0; WIDTH * HEIGHT];
         input
             .read_exact(&mut pixels)
             .context("Cannot read the camera. Check camera access.")?;
-        for code in decoder.identify(WIDTH, HEIGHT, &pixels).flatten() {
+        Ok(Some(pixels))
+    })
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn scan(updates: &Sender<Arc<RenderImage>>) -> Result<String> {
+    let camera = crate::camera::Camera::open(updates)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    decode_frames(updates, WIDTH, HEIGHT, || {
+        if Instant::now() >= deadline {
+            bail!("Scan timed out. Try again.");
+        }
+        camera.next()
+    })
+}
+
+fn decode_frames(
+    updates: &Sender<Arc<RenderImage>>,
+    width: usize,
+    height: usize,
+    mut next: impl FnMut() -> Result<Option<Vec<u8>>>,
+) -> Result<String> {
+    let mut decoder = Quirc::default();
+    while !updates.is_closed() {
+        let Some(pixels) = next()? else { continue };
+        for code in decoder.identify(width, height, &pixels).flatten() {
             if let Ok(data) = code.decode()
                 && let Ok(text) = String::from_utf8(data.payload)
                 && text
@@ -92,10 +130,14 @@ fn read_frames(mut input: impl Read, updates: &Sender<Arc<RenderImage>>) -> Resu
                 return Ok(text);
             }
         }
-        let image = GrayImage::from_raw(640, 480, pixels).expect("complete camera frame");
-        let rgba = image::DynamicImage::ImageLuma8(image).into_rgba8();
-        let frame = Arc::new(RenderImage::new([Frame::new(rgba)]));
-        drop(updates.force_send(frame));
+        #[cfg(not(target_os = "ios"))]
+        {
+            let image = GrayImage::from_raw(width as u32, height as u32, pixels)
+                .expect("complete camera frame");
+            let rgba = image::DynamicImage::ImageLuma8(image).into_rgba8();
+            let frame = Arc::new(RenderImage::new([Frame::new(rgba)]));
+            drop(updates.force_send(frame));
+        }
     }
     bail!("Scan canceled")
 }
@@ -162,19 +204,19 @@ impl Overlay {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(any(target_os = "ios", target_os = "android"))))]
 mod tests {
     use super::*;
 
-    fn frame(text: &str) -> Result<Vec<u8>> {
+    fn frame(text: &str, width: usize, height: usize) -> Result<Vec<u8>> {
         let qr = crate::invitation_qr(text)?;
-        let mut pixels = vec![255; WIDTH * HEIGHT];
-        let scale = HEIGHT / (qr.len() + 8);
+        let mut pixels = vec![255; width * height];
+        let scale = height / (qr.len() + 8);
         for (y, row) in qr.iter().enumerate() {
             for (x, dark) in row.iter().enumerate() {
                 if *dark {
                     for dy in 0..scale {
-                        let offset = ((y + 4) * scale + dy) * WIDTH + (x + 4) * scale;
+                        let offset = ((y + 4) * scale + dy) * width + (x + 4) * scale;
                         pixels[offset..offset + scale].fill(0);
                     }
                 }
@@ -186,12 +228,19 @@ mod tests {
     #[test]
     fn camera_ignores_unrelated_codes_and_stops_at_an_invitation() -> Result<()> {
         let code = "kadepair1.eyJpZCI6IjU4NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjYiLCJhZGRycyI6W10sImludml0ZSI6IkFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUEifQ";
-        let mut frames = frame("ssh://example.org")?;
-        frames.extend(frame("kadepair1.invalid")?);
-        frames.extend(frame(code)?);
+        let mut frames = frame("ssh://example.org", WIDTH, HEIGHT)?;
+        frames.extend(frame("kadepair1.invalid", WIDTH, HEIGHT)?);
+        frames.extend(frame(code, WIDTH, HEIGHT)?);
         let (tx, rx) = async_channel::bounded(1);
         assert_eq!(read_frames(frames.as_slice(), &tx)?, code);
         assert_eq!(rx.len(), 1);
+        let mut iphone = Some(frame(code, 960, 720)?);
+        assert_eq!(
+            decode_frames(&tx, 960, 720, || Ok(Some(
+                iphone.take().expect("one frame")
+            )))?,
+            code
+        );
         drop(rx);
         read_frames(frames.as_slice(), &tx).unwrap_err();
         Ok(())

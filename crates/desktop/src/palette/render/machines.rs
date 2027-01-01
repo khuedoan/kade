@@ -278,7 +278,9 @@ impl Desktop {
         } else {
             (
                 "scan-qr-code",
-                if cfg!(target_os = "macos") {
+                if cfg!(any(target_os = "ios", target_os = "android")) {
+                    "Scan QR code"
+                } else if cfg!(target_os = "macos") {
                     "Scan QR code (⌘R)"
                 } else {
                     "Scan QR code (Ctrl+R)"
@@ -286,7 +288,10 @@ impl Desktop {
             )
         };
         buttons::pane_button(self.settings.ui(), "scan-invite", icon, label).on_press(cx.listener(
-            |app, _, _, cx| {
+            |app, _, window, cx| {
+                if cfg!(any(target_os = "ios", target_os = "android")) {
+                    window.dismiss_virtual_keyboard();
+                }
                 app.overlay.toggle_camera(&app.workspace, cx);
                 cx.notify();
             },
