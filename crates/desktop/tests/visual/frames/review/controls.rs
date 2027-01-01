@@ -49,6 +49,10 @@ pub(super) fn compare(
     ] {
         let pixels = rows.flat_map(|y| columns.clone().map(move |x| (x, y)));
         for (x, y) in pixels {
+            // The sidebar's “Filter” label uses the system font on both platforms.
+            if (40..76).contains(&x) && (502..520).contains(&y) {
+                continue;
+            }
             let actual = image.get_pixel(x, y).0;
             let expected = reference.get_pixel(x, y).0;
             let mut channels = actual.into_iter().zip(expected);
