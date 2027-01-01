@@ -407,25 +407,28 @@ fn interaction_events_include_the_registered_client_and_no_clipboard_contents() 
         frame::write_frame(&mut client, b'x', &[]).unwrap();
 
         next_frame(&mut client, INTERACTION_POLL);
+        let events = ["clipboard_paste", "selection", "click", "clipboard_copy"]
+            .map(|kind| json!({"kind":kind,"pane":pane,"process":process}));
         frame::write_frame(
             &mut client,
             INTERACTION_POLL,
-            &serde_json::to_vec(&json!([{"kind":"clipboard_copy","pane":pane,"process":process}]))
-                .unwrap(),
+            &serde_json::to_vec(&events).unwrap(),
         )
         .unwrap();
-        let copy = next();
-        let Event::Interaction(event) = serde_json::from_value(copy.clone()).unwrap() else {
-            panic!("missing copy event")
-        };
-        assert_eq!(event.details.source.id, id);
-        assert_eq!(
-            copy,
-            json!({
-                "kind": "clipboard_copy", "client": "desk", "registration": id,
-                "pane": pane, "process": process, "session": session.id
-            })
-        );
+        for kind in ["selection", "click", "clipboard_copy"] {
+            let report = next();
+            let Event::Interaction(event) = serde_json::from_value(report.clone()).unwrap() else {
+                panic!("missing {kind} event")
+            };
+            assert_eq!(event.details.source.id, id);
+            assert_eq!(
+                report,
+                json!({
+                    "kind":kind, "client":"desk", "registration":id,
+                    "pane":pane, "process":process, "session":session.id
+                })
+            );
+        }
 
         next_frame(&mut client, PROMPT_POLL);
         frame::write_frame(&mut client, b'm', b"true").unwrap();

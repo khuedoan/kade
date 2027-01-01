@@ -94,12 +94,12 @@ impl Desktop {
         {
             let (col, row) = terminal.cell_at(position, bounds);
             if terminal.link_at(col, row).as_ref() == Some(&press.target) {
-                self.open_terminal_link(press.target, cx);
+                self.open_terminal_link(press.pane, press.target, cx);
             }
         }
     }
 
-    fn open_terminal_link(&mut self, link: TerminalLink, cx: &mut Context<Self>) {
+    fn open_terminal_link(&mut self, id: PaneId, link: TerminalLink, cx: &mut Context<Self>) {
         if !self.workspace.view().native_io() {
             return;
         }
@@ -121,6 +121,8 @@ impl Desktop {
                 );
             }
             TerminalLink::Web(url) => {
+                self.client_control
+                    .report_interaction(&self.workspace, id, InteractionKind::Click);
                 if let Err(error) = self.workspace.open_browser_link(&url, cx) {
                     self.feedback.show(error.to_string(), cx);
                 }
@@ -189,8 +191,7 @@ fn finish_selection(app: &mut Desktop, id: PaneId, cx: &mut Context<Desktop>) {
             .report_interaction(&app.workspace, id, InteractionKind::Selection);
         match copied {
             Ok(Some(text)) if !text.is_empty() => {
-                app.client_control
-                    .copy_terminal_text(&app.workspace, id, text, cx);
+                app.workspace.view().write_clipboard(text, cx);
             }
             Err(error) => {
                 app.feedback
@@ -303,11 +304,6 @@ fn mouse_down(
         .finish_sidebar_filter(&mut app.workspace, &mut app.input, cx);
 
     let inside = app.overlay.palette.is_none() && bounds.contains(&event.position);
-    if inside {
-        app.client_control
-            .report_interaction(&app.workspace, id, InteractionKind::Click);
-    }
-
     if app.input.keyboard.copy_mode.is_some() {
         app.input.exit_copy_mode(&mut app.workspace);
         cx.notify();
@@ -336,7 +332,7 @@ fn mouse_down(
         }
 
         app.focus_id(id, cx);
-        app.open_terminal_link(link, cx);
+        app.open_terminal_link(id, link, cx);
         cx.stop_propagation();
         return;
     }

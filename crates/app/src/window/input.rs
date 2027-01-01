@@ -30,7 +30,6 @@ use kade_config::commands::Builtin;
 #[cfg(target_os = "macos")]
 use kade_config::key::option::OptionKeyInput;
 use kade_protocol::SessionId;
-use kade_protocol::api::client::InteractionKind;
 use kade_protocol::terminal::KeyAction;
 use kade_terminal::{Paste, PasteDecision};
 use std::collections::{BTreeMap, HashSet};
@@ -350,12 +349,7 @@ impl Desktop {
             ClipboardAction::Copy => {
                 if !terminal.defer_copy() {
                     match terminal.copy_selection() {
-                        Ok(Some(text)) => self.client_control.copy_terminal_text(
-                            &self.workspace,
-                            focused,
-                            text,
-                            cx,
-                        ),
+                        Ok(Some(text)) => self.workspace.view().write_clipboard(text, cx),
                         Ok(None) => {}
                         Err(error) => {
                             self.feedback
@@ -412,16 +406,8 @@ impl Desktop {
                 cx.notify();
             }
             Ok(PasteDecision::Write(input)) => {
-                if self
-                    .workspace
-                    .send_terminal_input(&self.settings, input, cx)
-                {
-                    self.client_control.report_interaction(
-                        &self.workspace,
-                        focused,
-                        InteractionKind::ClipboardPaste,
-                    );
-                }
+                self.workspace
+                    .send_terminal_input(&self.settings, input, cx);
             }
             Err(error) => self.feedback.show(format!("Cannot paste. {error}"), cx),
         }

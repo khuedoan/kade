@@ -13,7 +13,7 @@ use gpui::{App, Context, Entity, Window};
 use kade_client::PaneId;
 use kade_client::control::{Delivery, Registration, Request};
 use kade_config::commands::{Invocation, Origin};
-use kade_protocol::api::client::{ClientAction, Interaction, InteractionKind};
+use kade_protocol::api::client::{ClientAction, InteractionKind};
 
 pub(crate) struct Control {
     tx: async_channel::Sender<Delivery>,
@@ -37,36 +37,17 @@ impl Control {
     }
 
     pub(crate) fn report_interaction(
-        &mut self,
+        &self,
         workspace: &WorkspaceView,
-        pane: PaneId,
+        id: PaneId,
         kind: InteractionKind,
     ) {
-        let Some(registration) = &mut self.registration else {
-            return;
-        };
-        let Some(pane) = workspace.panes().get(&pane) else {
-            return;
-        };
-        let Some(process) = pane.process else {
-            return;
-        };
-        registration.report(Interaction {
-            process,
-            pane: pane.resource.clone(),
-            kind,
-        });
-    }
-
-    pub(crate) fn copy_terminal_text(
-        &mut self,
-        workspace: &WorkspaceView,
-        pane: PaneId,
-        text: String,
-        cx: &App,
-    ) {
-        self.report_interaction(workspace, pane, InteractionKind::ClipboardCopy);
-        workspace.view().write_clipboard(text, cx);
+        if let Some(registration) = &self.registration
+            && let Some(pane) = workspace.panes().get(&id)
+            && let Some(process) = pane.process
+        {
+            registration.report(kind, &pane.resource, process);
+        }
     }
 
     pub(crate) fn new(owns_host_events: bool, w: &Window, cx: &Context<Desktop>) -> Self {

@@ -115,8 +115,7 @@ impl Desktop {
             }
             Ok(Effect::Exit(text)) => {
                 if let Some(text) = text {
-                    self.client_control
-                        .copy_terminal_text(&self.workspace, id, text, cx);
+                    self.workspace.view().write_clipboard(text, cx);
                 }
                 self.input.exit_copy_mode(&mut self.workspace);
             }

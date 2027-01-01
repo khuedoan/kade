@@ -27,13 +27,13 @@ pub struct Interaction {
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InteractionKind {
-    /// A pointer press inside a terminal.
+    /// Activation of a web link in a terminal.
     Click,
     /// Completion of a text selection, independent of automatic copy.
     Selection,
-    /// Transfer of terminal text to the system clipboard.
+    /// A terminal program wrote to the system clipboard.
     ClipboardCopy,
-    /// Paste from the system clipboard into the focused pane.
+    /// Accepted from older clients that report pastes.
     ClipboardPaste,
 }
 

@@ -7,11 +7,12 @@ use kade_protocol::api::client::prompt::{
 };
 use kade_protocol::api::client::{
     ClientAction, ClientSubscription, INTERACTION_BATCH, INTERACTION_POLL, Interaction,
+    InteractionKind,
 };
 use kade_protocol::api::framing;
 use kade_protocol::api::framing::COMMAND;
 use kade_protocol::api::request::{ApiRequest, ClientRequest};
-use kade_protocol::{ErrorCode, Rejection, frame};
+use kade_protocol::{ErrorCode, ProcessRef, Rejection, frame};
 use std::fmt::Display;
 use std::sync::{Arc, Mutex, Once, Weak, mpsc};
 use std::time::{Duration, Instant};
@@ -82,11 +83,13 @@ impl Registration {
     ) -> Self {
         let target = Arc::new(Mutex::new(tx));
         let active = Arc::downgrade(&target);
-        let (send, interactions) = mpsc::sync_channel(INTERACTION_BATCH);
+        let (events, interactions) = report
+            .then(|| mpsc::sync_channel(INTERACTION_BATCH))
+            .unzip();
         let registration = Self {
             name: name.clone(),
             target,
-            events: report.then_some(send),
+            events,
         };
 
         thread::spawn(move || {
@@ -97,7 +100,7 @@ impl Registration {
                     continue;
                 }
 
-                if listen(&host, &name, &active, report.then_some(&interactions)).is_err()
+                if listen(&host, &name, &active, interactions.as_ref()).is_err()
                     && active.strong_count() > 0
                 {
                     report_failure.call_once(|| {
@@ -119,11 +122,13 @@ impl Registration {
     }
 
     /// Queue a report when the host requested events and has room in its inbox.
-    pub fn report(&mut self, event: Interaction) {
-        if let Some(tx) = &self.events
-            && let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send(event)
-        {
-            self.events = None;
+    pub fn report(&self, kind: InteractionKind, pane: &str, process: ProcessRef) {
+        if let Some(tx) = &self.events {
+            drop(tx.try_send(Interaction {
+                kind,
+                pane: pane.to_owned(),
+                process,
+            }));
         }
     }
 

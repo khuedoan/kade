@@ -33,7 +33,7 @@ Use [job status](host-lua.md) to check a result after a disconnect.
 | --- | --- |
 | `session_created`, `session_renamed`, `session_deleted`, `session_closed`, `session_restored` | `session`, `name` |
 | `client_connected`, `client_disconnected` | `client`, `registration` |
-| `click`, `selection`, `clipboard_copy`, `clipboard_paste` | `client`, `registration`, `pane`, `process` |
+| `click`, `selection`, `clipboard_copy` | `client`, `registration`, `pane`, `process` |
 
 The host assigns a new `registration` ID each time a desktop connects. The ID stays the same for its interaction events and its disconnect. Use it to distinguish two connections that reuse a `client` name. The ID does not grant access to the desktop or its Undo history.
 

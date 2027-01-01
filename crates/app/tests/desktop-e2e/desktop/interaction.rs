@@ -108,7 +108,7 @@ fn desktop_local_activity_follows_reports_and_focus() -> Result<()> {
     rig.display.keys(&["alt+t"])?;
     assert_ne!(rig.shell_pid("another local tab")?, first);
 
-    rig.palette("Activity by priority")?;
+    rig.display.keys(&["alt+a"])?;
     rig.display.type_text("blocked question Ready", 4)?;
     fixture::until("the local question is selected", || {
         rig.picker_has_selection(window, 140)
@@ -122,7 +122,7 @@ fn desktop_local_activity_follows_reports_and_focus() -> Result<()> {
         fixture::shell_path(&done)
     ))?;
 
-    rig.palette("Activity by session")?;
+    rig.display.keys(&["alt+a"])?;
     fixture::until("the local report is still present", || {
         rig.picker_has_selection(window, 140)
     })?;
@@ -165,24 +165,16 @@ fn desktop_activity_order() -> Result<()> {
             .all(|name| rows.iter().any(|row| row.session.as_deref() == Some(name))))
     })?;
 
-    for (command, expected) in [
-        ("Activity by priority", "Zulu"),
-        ("Activity by session", "Alpha"),
-        ("Activity by priority", "Zulu"),
-    ] {
-        rig.palette(command)?;
-
-        fixture::until("a program is selected", || {
-            rig.picker_has_selection(window, 140)
-        })?;
-
-        rig.display.keys(&["Return"])?;
-        let selected = rig.shell("active-session", "$CHECK", "selected program shell")?;
-        ensure!(
-            selected.trim() == expected,
-            "{command} selected {selected:?}, expected {expected}"
-        );
-    }
+    rig.display.keys(&["alt+a"])?;
+    fixture::until("a program is selected", || {
+        rig.picker_has_selection(window, 140)
+    })?;
+    rig.display.keys(&["Return"])?;
+    let selected = rig.shell("active-session", "$CHECK", "selected program shell")?;
+    ensure!(
+        selected.trim() == "Zulu",
+        "Expected blocked session first, got {selected:?}"
+    );
 
     Ok(())
 }

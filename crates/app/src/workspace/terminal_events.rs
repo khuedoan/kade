@@ -10,6 +10,7 @@ use kade_client::terminal::ScreenStatus as Status;
 use kade_client::terminal::viewer::ApplyError;
 use kade_client::workspace::work::Work;
 use kade_client::{PaneId, Result};
+use kade_protocol::api::client::InteractionKind;
 use kade_protocol::{ProcessRef, terminal};
 use kade_terminal::Update;
 
@@ -72,6 +73,11 @@ impl Desktop {
                     && self.workspace.live_input(id)
                 {
                     self.workspace.view().write_clipboard(text, cx);
+                    self.client_control.report_interaction(
+                        &self.workspace,
+                        id,
+                        InteractionKind::ClipboardCopy,
+                    );
                 }
             }
             Ok(Update::SizeControl(_) | Update::Paint(_)) => {}

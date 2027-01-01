@@ -23,7 +23,16 @@ The first window that opens a host receives commands for that client name. If yo
 
 Set `workspace.report_interactions = true` to send interaction events to the hosts in `workspace.client_control`. Leave it off to keep these actions local.
 
-A [host Lua script](host-lua.md#handle-events-and-timers) can listen for `click`, `selection`, `clipboard_copy`, and `clipboard_paste`. Each event reports `client`, `pane` and the `process` address that the desktop displayed. The host treats this data as a report from the client. Kade omits pointer coordinates, selected text, and clipboard contents. The desktop queues up to 16 events. It can discard events while the connection is busy or disconnected.
+A [host Lua script](host-lua.md#handle-events-and-timers) can listen for three events.
+
+| Event | When Kade sends it |
+| --- | --- |
+| `selection` | You finish a pointer selection, even if automatic copy is off. |
+| `click` | You activate a web link in a terminal. |
+| `clipboard_copy` | A terminal program writes to the clipboard. |
+
+Ordinary clicks, manual copies and pastes do not send separate events.
+Each event reports `client`, `pane` and the `process` address that the desktop displayed. The host treats this data as a report from the client. Kade omits URLs, pointer coordinates, selected text and clipboard contents. The desktop queues up to 16 events. It can discard events while the connection is busy or disconnected.
 
 The host also reports `client_connected` and `client_disconnected` for registered desktops. Terminal events include `pane_focused`, `owner_changed`, and `pane_resized`. A focus request can leave the current controller in place. Use `owner_changed` to track control.
 
