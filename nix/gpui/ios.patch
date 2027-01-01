@@ -1,0 +1,311 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -139,6 +139,7 @@
+     "UIGeometry",
+     "UIGestureRecognizer",
+     "UIPanGestureRecognizer",
++    "UIPinchGestureRecognizer",
+     "UIScreenEdgePanGestureRecognizer",
+     "UIInterface",
+     "UIOpenURLContext",
+--- a/src/ios/text_input.rs
++++ b/src/ios/text_input.rs
+@@ -136,6 +136,38 @@
+     unsafe impl NSObjectProtocol for TextInputView {}
+ 
+     impl TextInputView {
++        #[unsafe(method_id(inputAccessoryView))]
++        fn keyboard_accessory(&self) -> Option<Retained<UIView>> {
++            objc2::runtime::AnyClass::get(c"KadeKeyboard").and_then(|class| {
++                // KadeKeyboard is a UIInputView subclass linked by the mobile executable.
++                let instance: objc2::rc::Allocated<UIView> = unsafe { msg_send![class, alloc] };
++                unsafe { msg_send![instance, initWithInput: self] }
++            })
++        }
++
++        #[unsafe(method(pasteText:))]
++        fn paste_text(&self, text: &NSString) {
++            self.edit(|handler| handler.paste(gpui::ClipboardItem::new_string(text.to_string())));
++        }
++
++        #[unsafe(method(paste:))]
++        fn paste(&self, _sender: Option<&AnyObject>) {
++            let board = UIPasteboard::generalPasteboard();
++            if let Some(text) = unsafe { board.string() } {
++                self.edit(|handler| handler.paste(gpui::ClipboardItem::new_string(text.to_string())));
++            }
++        }
++
++        #[unsafe(method(accessoryHeightChanged:))]
++        fn accessory_height_changed(&self, height: f64) {
++            self.ivars().window.with_window(|window| window.set_accessory_height(height as f32));
++        }
++
++        #[unsafe(method(sendKey:))]
++        fn send_key(&self, key: &NSString) {
++            self.ivars().window.with_window(|window| window.keyboard_key(&key.to_string()));
++        }
++
+         #[unsafe(method(canBecomeFirstResponder))]
+         fn can_become_first_responder(&self) -> bool {
+             self.ivars().keyboard_desired.get()
+@@ -200,10 +232,18 @@
+         }
+         #[unsafe(method(insertText:))]
+         fn insert_text(&self, text: &NSString) {
+-            self.edit(|handler| handler.replace_text_in_range(None, &text.to_string()));
++            if text.to_string() == "\n" && self.markedTextRange().is_none() {
++                self.ivars().window.with_window(|window| window.keyboard_key("enter"));
++            } else {
++                self.edit(|handler| handler.replace_text_in_range(None, &text.to_string()));
++            }
+         }
+         #[unsafe(method(deleteBackward))]
+         fn delete_backward(&self) {
++            if self.markedTextRange().is_none() {
++                self.ivars().window.with_window(|window| window.keyboard_key("backspace"));
++                return;
++            }
+             self.edit(|handler| {
+                 let Some(selection) = handler.selected_text_range(false) else { return; };
+                 let mut range = selection.range;
+@@ -323,25 +363,27 @@
+             self.new_position(self.document_range().map_or(0, |range| range.end))
+         }
+         #[unsafe(method_id(textRangeFromPosition:toPosition:))]
+-        fn text_range(&self, start: &UITextPosition, end: &UITextPosition) -> Option<Retained<UITextRange>> {
++        fn text_range(&self, start: Option<&UITextPosition>, end: Option<&UITextPosition>) -> Option<Retained<UITextRange>> {
+             (|| {
+-            let start = self.validated_offset(start)?;
+-            let end = self.validated_offset(end)?;
++            let start = self.validated_offset(start?)?;
++            let end = self.validated_offset(end?)?;
+             Some(self.new_range(start.min(end)..start.max(end)))
+             })()
+         }
+         #[unsafe(method_id(positionFromPosition:offset:))]
+-        fn position_offset(&self, position: &UITextPosition, offset: isize) -> Option<Retained<UITextPosition>> {
++        fn position_offset(&self, position: Option<&UITextPosition>, offset: isize) -> Option<Retained<UITextPosition>> {
+             (|| {
+-            let position = self.validated_offset(position)?;
++            // UIKit can pass nil while dismissing the keyboard after a field loses focus.
++            let position = self.validated_offset(position?)?;
+             let range = self.document_range()?;
+             let offset = checked_offset(position, offset, range.end)?;
+             (offset >= range.start).then(|| self.new_position(offset))
+             })()
+         }
+         #[unsafe(method_id(positionFromPosition:inDirection:offset:))]
+-        fn position_direction(&self, position: &UITextPosition, direction: UITextLayoutDirection, offset: isize) -> Option<Retained<UITextPosition>> {
++        fn position_direction(&self, position: Option<&UITextPosition>, direction: UITextLayoutDirection, offset: isize) -> Option<Retained<UITextPosition>> {
+             (|| {
++            let position = position?;
+             self.validated_offset(position)?;
+             if direction == UITextLayoutDirection::Left {
+                 return self.positionFromPosition_offset(position, offset.checked_neg()?);
+@@ -355,8 +397,8 @@
+             })()
+         }
+         #[unsafe(method(comparePosition:toPosition:))]
+-        fn compare_position(&self, position: &UITextPosition, other: &UITextPosition) -> NSComparisonResult {
+-            let (Some(position), Some(other)) = (self.validated_offset(position), self.validated_offset(other)) else {
++        fn compare_position(&self, position: Option<&UITextPosition>, other: Option<&UITextPosition>) -> NSComparisonResult {
++            let (Some(position), Some(other)) = (position.and_then(|p| self.validated_offset(p)), other.and_then(|p| self.validated_offset(p))) else {
+                 return NSComparisonResult::Same;
+             };
+             match position.cmp(&other) {
+@@ -366,10 +408,10 @@
+             }
+         }
+         #[unsafe(method(offsetFromPosition:toPosition:))]
+-        fn offset_from_position(&self, start: &UITextPosition, end: &UITextPosition) -> isize {
++        fn offset_from_position(&self, start: Option<&UITextPosition>, end: Option<&UITextPosition>) -> isize {
+             let (Some(start), Some(end)) = (
+-                self.validated_offset(start).and_then(|offset| isize::try_from(offset).ok()),
+-                self.validated_offset(end).and_then(|offset| isize::try_from(offset).ok()),
++                start.and_then(|p| self.validated_offset(p)).and_then(|offset| isize::try_from(offset).ok()),
++                end.and_then(|p| self.validated_offset(p)).and_then(|offset| isize::try_from(offset).ok()),
+             ) else { return 0; };
+             end.saturating_sub(start)
+         }
+@@ -393,16 +435,16 @@
+             })()
+         }
+         #[unsafe(method_id(characterRangeByExtendingPosition:inDirection:))]
+-        fn extending_range(&self, position: &UITextPosition, direction: UITextLayoutDirection) -> Option<Retained<UITextRange>> {
++        fn extending_range(&self, position: Option<&UITextPosition>, direction: UITextLayoutDirection) -> Option<Retained<UITextRange>> {
+             (|| {
+-            let offset = self.validated_offset(position)?;
++            let offset = self.validated_offset(position?)?;
+             let backwards = direction == UITextLayoutDirection::Left || direction == UITextLayoutDirection::Up;
+             self.character_range(if backwards { offset.checked_sub(1)? } else { offset })
+             })()
+         }
+         #[unsafe(method(baseWritingDirectionForPosition:inDirection:))]
+-        fn base_writing_direction(&self, position: &UITextPosition, _direction: UITextStorageDirection) -> NSWritingDirection {
+-            if self.validated_offset(position).is_none() { return NSWritingDirection::Natural; }
++        fn base_writing_direction(&self, position: Option<&UITextPosition>, _direction: UITextStorageDirection) -> NSWritingDirection {
++            if position.and_then(|p| self.validated_offset(p)).is_none() { return NSWritingDirection::Natural; }
+             NSWritingDirection::Natural
+         }
+         #[unsafe(method(setBaseWritingDirection:forRange:))]
+@@ -417,8 +459,8 @@
+             self.validated_range(range).and_then(|range| self.bounds(range)).unwrap_or(CGRect::ZERO)
+         }
+         #[unsafe(method(caretRectForPosition:))]
+-        fn caret_rect(&self, position: &UITextPosition) -> CGRect {
+-            self.validated_offset(position)
++        fn caret_rect(&self, position: Option<&UITextPosition>) -> CGRect {
++            position.and_then(|p| self.validated_offset(p))
+                 .and_then(|offset| self.bounds(offset..offset))
+                 .map(nonempty_caret_rect)
+                 .unwrap_or(CGRect::ZERO)
+@@ -955,6 +997,12 @@
+         let first = fields.insert(());
+         let second = fields.insert(());
+         view.set_input_field(Some(first));
++        // Exercise the Objective-C boundary, where UIKit may supply a nil position.
++        let missing: Option<&UITextPosition> = None;
++        let result: Option<Retained<UITextPosition>> = unsafe {
++            msg_send![&*view, positionFromPosition: missing, offset: 1isize]
++        };
++        assert!(result.is_none());
+         let old_start = view.beginningOfDocument();
+         let old_range = view.new_range(1..3);
+         assert_eq!(view.validated_range(&old_range), Some(1..3));
+--- a/src/ios/window.rs
++++ b/src/ios/window.rs
+@@ -40,7 +40,8 @@
+ };
+ use objc2_ui_kit::{
+     UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
+-    UIGestureRecognizerDelegate, UIPanGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
++    UIGestureRecognizerDelegate, UIGestureRecognizerState, UIPanGestureRecognizer,
++    UIPinchGestureRecognizer, UIRectCorner, UIRectEdge, UIScreen,
+     UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
+     UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
+     UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
+@@ -193,6 +194,35 @@
+                 .with_window(|window| window.handle_scroll(recognizer));
+         }
+ 
++        #[unsafe(method(handlePinch:))]
++        fn handle_pinch(&self, recognizer: &UIPinchGestureRecognizer) {
++            let phase = match recognizer.state() {
++                UIGestureRecognizerState::Began => TouchPhase::Started,
++                UIGestureRecognizerState::Changed => TouchPhase::Moved,
++                UIGestureRecognizerState::Ended => TouchPhase::Ended,
++                UIGestureRecognizerState::Cancelled | UIGestureRecognizerState::Failed => {
++                    TouchPhase::Cancelled
++                }
++                _ => return,
++            };
++            let delta = (recognizer.scale() - 1.) as f32;
++            recognizer.setScale(1.);
++            self.ivars().with_window(|window| {
++                // Keep the pinch with its initial target when one finger lifts first.
++                if phase == TouchPhase::Started {
++                    let location = recognizer.locationInView(Some(self));
++                    window.pinch_center.set(Point::new(px(location.x as f32), px(location.y as f32)));
++                }
++                let event = gpui::PinchEvent {
++                    position: window.pinch_center.get(),
++                    delta,
++                    modifiers: window.modifiers.get(),
++                    phase,
++                };
++                window.input_callback.with(|callback| callback(PlatformInput::Pinch(event)));
++            });
++        }
++
+         #[unsafe(method(handleBackGesture:))]
+         fn handle_back_gesture(&self, recognizer: &UIScreenEdgePanGestureRecognizer) {
+             self.ivars()
+@@ -201,9 +231,12 @@
+     }
+ 
+     unsafe impl UIGestureRecognizerDelegate for MetalView {
+-        // Only the back-gesture recognizer uses this view as its delegate.
++        // UIKit also calls this selector on the hosting UIView for other recognizers.
+         #[unsafe(method(gestureRecognizerShouldBegin:))]
+         fn gesture_recognizer_should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
++            if !recognizer.isKindOfClass(UIScreenEdgePanGestureRecognizer::class()) {
++                return unsafe { msg_send![super(self), gestureRecognizerShouldBegin: recognizer] };
++            }
+             self.ivars()
+                 .with_window(|window| window.begin_back_gesture(recognizer))
+                 .unwrap_or(false)
+@@ -283,7 +316,9 @@
+     keyboard_dismiss_touch: Cell<Option<KeyboardDismissTouch>>,
+     /// Where the back gesture an element claimed started, while it runs.
+     back_gesture_start: Cell<Option<Point<Pixels>>>,
++    pinch_center: Cell<Point<Pixels>>,
+     keyboard_height: Cell<f32>,
++    accessory_height: Cell<f32>,
+     /// Current mouse position (from touch)
+     mouse_position: Cell<Point<Pixels>>,
+     /// Current modifiers
+@@ -374,6 +409,16 @@
+         scroll_recognizer.setAllowedTouchTypes(&NSArray::new());
+         scroll_recognizer.setCancelsTouchesInView(false);
+         view.addGestureRecognizer(&scroll_recognizer);
++
++        // SAFETY: MetalView implements handlePinch: and owns the recognizer.
++        let pinch = unsafe {
++            UIPinchGestureRecognizer::initWithTarget_action(
++                UIPinchGestureRecognizer::alloc(main_thread),
++                Some(scroll_target),
++                Some(sel!(handlePinch:)),
++            )
++        };
++        view.addGestureRecognizer(&pinch);
+ 
+         // The leading-edge swipe is iOS's back gesture. The delegate lets it
+         // begin only when an element claims it; it then cancels the touches it
+@@ -443,7 +488,9 @@
+             insets_changed_callback: CallbackSlot::default(),
+             keyboard_dismiss_touch: Cell::new(None),
+             back_gesture_start: Cell::new(None),
++            pinch_center: Cell::default(),
+             keyboard_height: Cell::new(0.),
++            accessory_height: Cell::new(0.),
+             mouse_position: Cell::new(Point::default()),
+             modifiers: Cell::new(Modifiers::default()),
+             renderer: Mutex::new(renderer),
+@@ -671,7 +718,11 @@
+                 left: px(left),
+             },
+             ime: Edges {
+-                bottom: px(self.keyboard_height.get()),
++                bottom: px(self.keyboard_height.get().max(if self.accessory_height.get() > 0. {
++                    bottom + self.accessory_height.get()
++                } else {
++                    0.
++                })),
+                 ..Default::default()
+             },
+             corner_radii: self.display_corner_radii(),
+@@ -718,6 +769,23 @@
+ 
+     pub fn hide_keyboard(&self) {
+         self.text_input_view.set_keyboard_visible(false);
++    }
++
++    pub(super) fn set_accessory_height(&self, height: f32) {
++        if self.accessory_height.replace(height) != height {
++            self.notify_insets_changed();
++        }
++    }
++
++    pub(super) fn keyboard_key(&self, key: &str) {
++        if let Ok(keystroke) = gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Ios) {
++            self.input_callback.with(|callback| callback(PlatformInput::KeyDown(gpui::KeyDownEvent {
++                keystroke,
++                physical_key: None,
++                is_held: false,
++                prefer_character_input: false,
++            })));
++        }
+     }
+ 
+     pub(super) fn with_input_handler<R>(

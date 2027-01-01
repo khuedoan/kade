@@ -173,3 +173,53 @@ in
     ];
   };
 }
+// lib.optionalAttrs isDarwin {
+  ios = pkgs.mkShellNoCC {
+    KADE_GPUI_SOURCE = toolchain.gpui;
+    GHOSTTY_RELEASE_DIR = toolchain.ghostty.release;
+    packages = [
+      (rust.override {
+        targets = [
+          "aarch64-apple-ios-sim"
+          "aarch64-apple-ios"
+        ];
+      })
+      pkgs.just
+    ];
+    shellHook = prepare + ''
+      unset SDKROOT DEVELOPER_DIR
+      export IPHONEOS_DEPLOYMENT_TARGET=17.0
+      export CARGO_TARGET_AARCH64_APPLE_IOS_SIM_LINKER=/usr/bin/clang
+      export CARGO_TARGET_AARCH64_APPLE_IOS_LINKER=/usr/bin/clang
+      export CC_aarch64_apple_ios_sim=/usr/bin/clang
+      export CC_aarch64_apple_ios=/usr/bin/clang
+    '';
+  };
+}
+// {
+  android = pkgs.mkShellNoCC {
+    RUSTLS_ANDROID = pkgs.fetchurl {
+      url = "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/maven-archive/android-release-support/maven/org/rustls/rustls-platform-verifier/0.2.0/rustls-platform-verifier-0.2.0.aar";
+      hash = "sha256-qgIXlCMPvC8L41WZniz2c5jdVj3gZqLhcAH/vQtpEBs=";
+    };
+    # Android Build Tools 36 reads Kotlin metadata through 2.2.
+    KOTLIN_STDLIB = pkgs.fetchurl {
+      url = "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.21/kotlin-stdlib-2.2.21.jar";
+      hash = "sha256-ZVij0jPaVqIJNLMhWfnbX4btWBbvCY94osIj3Gq7ed0=";
+    };
+    GHOSTTY_SOURCE = toolchain.ghostty.source;
+    GHOSTTY_DEPS = toolchain.ghostty.deps;
+    packages = [
+      (rust.override { targets = [ "aarch64-linux-android" ]; })
+      pkgs.unzip
+      pkgs.jdk17
+      pkgs.kotlin
+      pkgs.zig_0_17
+      pkgs.cmake
+      pkgs.gnumake
+      pkgs.perl
+      pkgs.zip
+    ];
+    shellHook = prepare;
+  };
+}

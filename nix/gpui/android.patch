@@ -1,0 +1,50 @@
+--- a/src/android/window.rs
++++ b/src/android/window.rs
+@@ -1545,6 +1545,14 @@
+             // The root node needs the window's bounds (see `with_root_bounds`).
+             adapter.update_if_active(|| super::a11y::with_root_bounds(tree_update));
+         }
++    }
++
++    fn show_soft_keyboard(&self) {
++        super::jni::show_keyboard_android(crate::KeyboardType::Default);
++    }
++
++    fn hide_soft_keyboard(&self) {
++        super::jni::hide_keyboard_android();
+     }
+ 
+     fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
+@@ -1834,6 +1842,7 @@
+                 let event = if key_event.action == AKEY_EVENT_ACTION_DOWN {
+                     gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                         keystroke,
++                        physical_key: None,
+                         is_held: false,
+                         prefer_character_input: key_event.unicode_char != 0,
+                     })
+--- a/src/android/text_input.rs
++++ b/src/android/text_input.rs
+@@ -46,11 +46,20 @@
+         if event.session != SESSION.load(Ordering::Acquire) {
+             continue;
+         }
+-        if event.kind == 4 {
++        // A terminal has no editable document before the cursor. Forward
++        // unmarked key presses instead of deleting from an empty IME buffer.
++        let key = match event.kind {
++            4 => Some("escape"),
++            1 if event.text == "\n" => Some("enter"),
++            2 | 3 if event.start == 1 && event.end == 0 && !COMPOSING.load(Ordering::Acquire) => Some("backspace"),
++            _ => None,
++        };
++        if let Some(key) = key {
+             finish_composition(slot);
+             input(PlatformInput::KeyDown(KeyDownEvent {
++                physical_key: None,
+                 keystroke: Keystroke {
+-                    key: "escape".into(),
++                    key: key.into(),
+                     key_char: None,
+                     modifiers: Modifiers::default(),
+                 },
