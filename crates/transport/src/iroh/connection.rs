@@ -2,7 +2,7 @@
 
 use super::service::Protocol;
 use super::{EndpointId, Error, RecvStream, Result, SendStream};
-use iroh::endpoint::{self, ConnectionError, Path};
+use iroh::endpoint::{self, ConnectionError};
 
 const ACCESS_DENIED: u32 = 1;
 
@@ -140,55 +140,6 @@ impl Connection {
         self.link.stable_id() == other.link.stable_id()
     }
 
-    /// Report the path currently selected for application data.
-    #[must_use]
-    pub fn selected_path(&self) -> Option<PathKind> {
-        let paths = self.link.paths();
-        Self::path_kind(&paths.iter().find(Path::is_selected)?)
-    }
-
-    fn path_kind(selected: &Path<'_>) -> Option<PathKind> {
-        if selected.is_ip() {
-            Some(PathKind::Direct)
-        } else if selected.is_relay() {
-            Some(PathKind::Relay)
-        } else {
-            None
-        }
-    }
-
-    /// Observe the initial selected path and changes in its kind.
-    /// An absent path means that the transport has no selection.
-    pub async fn watch_selected_path<F: Future<Output = bool>>(
-        &self,
-        mut report: impl FnMut(Option<PathKind>) -> F,
-    ) {
-        let mut paths = self.link.paths_stream();
-        let mut selected = self.selected_path();
-        while report(selected).await {
-            selected = if let Some(previous) = selected {
-                let Some(next) = paths
-                    .wait_none(|path| path.is_selected() && Self::path_kind(path) == Some(previous))
-                    .await
-                else {
-                    break;
-                };
-                next.iter()
-                    .find(Path::is_selected)
-                    .as_ref()
-                    .and_then(Self::path_kind)
-            } else {
-                let Some(next) = paths
-                    .wait_any(|path| path.is_selected() && Self::path_kind(path).is_some())
-                    .await
-                else {
-                    break;
-                };
-                Self::path_kind(&next)
-            };
-        }
-    }
-
     /// Wait for the transport to select a path of the requested kind.
     ///
     /// # Errors
@@ -205,68 +156,6 @@ impl Connection {
             })
             .await
             .ok_or(Error::Path)?;
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CloseReason, Connection, PathKind, Protocol};
-    use anyhow::{Context as _, Result};
-    use iroh::endpoint::presets;
-    use iroh::{Endpoint, RelayMode};
-    use std::future;
-    use std::net::Ipv4Addr;
-    use std::time::Duration;
-    use tokio::sync::oneshot;
-    use tokio::time;
-
-    #[tokio::test]
-    async fn selected_path_is_reported_and_the_observer_ends_on_close() -> Result<()> {
-        let local_endpoint = || {
-            Endpoint::builder(presets::Minimal)
-                .relay_mode(RelayMode::Disabled)
-                .clear_ip_transports()
-                .bind_addr((Ipv4Addr::LOCALHOST, 0))
-        };
-        let host = local_endpoint()?
-            .alpns(vec![Protocol::Workspace.alpn().to_vec()])
-            .bind()
-            .await?;
-        let client = local_endpoint()?.bind().await?;
-
-        let (link, incoming) = time::timeout(Duration::from_secs(5), async {
-            tokio::join!(
-                client.connect(host.addr(), Protocol::Workspace.alpn()),
-                async {
-                    Ok::<_, anyhow::Error>(host.accept().await.context("fixture stopped")?.await?)
-                }
-            )
-        })
-        .await?;
-        let link = Connection::try_from(link?)?;
-        let incoming = Connection::try_from(incoming?)?;
-        let (ready, direct) = oneshot::channel();
-        let mut ready = Some(ready);
-
-        time::timeout(Duration::from_secs(5), async {
-            let watch = link.watch_selected_path(move |path| {
-                if path == Some(PathKind::Direct)
-                    && let Some(ready) = ready.take()
-                {
-                    let _sent = ready.send(());
-                }
-                future::ready(true)
-            });
-            let close = async {
-                direct.await?;
-                incoming.close(CloseReason::Shutdown);
-                Ok::<(), oneshot::error::RecvError>(())
-            };
-            let ((), result) = tokio::join!(watch, close);
-            result
-        })
-        .await??;
         Ok(())
     }
 }

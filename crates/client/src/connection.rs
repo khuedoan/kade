@@ -15,7 +15,6 @@ use crate::{Error, Result};
 pub use access::Access;
 pub use connect::{ConnectHost, Connected, Destination};
 use kade_protocol::terminal::TERMINAL_SERVICE;
-pub use kade_transport::iroh::PathKind;
 use kade_transport::iroh::service::{Protocol, open_service, request_service};
 use kade_transport::iroh::{
     Connection, ConnectionState, Device, OPEN_TIMEOUT, RecvStream, Route, SendStream, address,
@@ -74,29 +73,6 @@ impl Client {
             slot.as_ref()
                 .is_some_and(|active| active.link.state() == ConnectionState::Denied)
         })
-    }
-
-    /// Inspect the current data path without dialing or waiting for a connection.
-    #[must_use]
-    pub fn selected_path(&self) -> Option<PathKind> {
-        let active = self.connection.try_lock().ok()?.clone()?;
-        if active.link.state() == ConnectionState::Open {
-            active.link.selected_path()
-        } else {
-            None
-        }
-    }
-
-    /// Observe selected path changes on the current transport without dialing.
-    /// Ends when the transport closes or the observer returns false.
-    pub async fn watch_selected_path<F: Future<Output = bool>>(
-        &self,
-        report: impl FnMut(Option<PathKind>) -> F,
-    ) {
-        let active = self.connection.lock().await.clone();
-        if let Some(active) = active {
-            active.link.watch_selected_path(report).await;
-        }
     }
 
     /// Open a separate transport for one host. Use [`ClientPool`] to share it.
