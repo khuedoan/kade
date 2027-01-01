@@ -2,69 +2,17 @@ use crate::feed::MAX_ARTIFACT;
 use crate::{Architecture, Digest, Target};
 use anyhow::{Context as _, Result, ensure};
 use flate2::Compression;
-use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use sha2::{Digest as _, Sha256};
-use std::fs::{self, File, Permissions};
+use std::fs::{self, File};
 use std::io::{self, Read as _, Seek as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
-use std::path::{Component, Path, PathBuf};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 
 const MAX_FILES: usize = 16_384;
 const MAX_TREE: u64 = 1024 * 1024 * 1024;
 
-pub(in crate::artifact) fn extract(file: File, root: &Path) -> Result<()> {
-    fs::DirBuilder::new().mode(0o700).create(root)?;
-    let mut archive = tar::Archive::new(GzDecoder::new(file).take(MAX_TREE + 32 * 1024 * 1024));
-    let mut bytes = 0;
-    let mut directories = vec![root.to_owned()];
-    for (index, item) in archive.entries()?.enumerate() {
-        let mut entry = item?;
-        let path = entry.path()?;
-        ensure!(
-            index < MAX_FILES
-                && !path.as_os_str().is_empty()
-                && path
-                    .components()
-                    .all(|part| matches!(part, Component::Normal(_))),
-            "Invalid desktop archive path"
-        );
-        let output = root.join(&path);
-        let mode = entry.header().mode()?;
-        let size = entry.size();
-        let kind = entry.header().entry_type();
-        bytes += size.min(MAX_TREE + 1);
-        ensure!(bytes <= MAX_TREE, "The desktop archive is too large");
-
-        if kind.is_dir() {
-            ensure!(
-                size == 0 && mode == 0o755,
-                "Invalid desktop archive directory"
-            );
-            fs::DirBuilder::new().mode(0o755).create(&output)?;
-            directories.push(output);
-        } else {
-            ensure!(
-                kind.is_file() && matches!(mode, 0o644 | 0o755),
-                "Invalid desktop archive file"
-            );
-            let mut file = File::options()
-                .create_new(true)
-                .write(true)
-                .mode(mode)
-                .open(output)?;
-            ensure!(
-                io::copy(&mut entry, &mut file)? == size,
-                "Incomplete desktop archive file"
-            );
-            file.set_permissions(Permissions::from_mode(mode))?;
-            file.sync_all()?;
-        }
-    }
-    sync_directories(directories)
-}
-
-pub(crate) fn tree_digest(root: &Path) -> Result<Digest> {
+fn tree_digest(root: &Path) -> Result<Digest> {
     let mut hash = Sha256::new();
     walk(root, |path, mode, file| {
         let name = path.as_os_str().as_encoded_bytes();
@@ -115,45 +63,7 @@ pub(crate) fn pack(target: Target, source: &Path, mut output: &File) -> Result<O
     Ok(Some(tree_digest(source)?))
 }
 
-pub(crate) fn retain_pair(target: Target, origin: &Path, output: &Path) -> Result<()> {
-    let name = match target {
-        Target::MacDesktop(_) => "Kade.app",
-        Target::LinuxDesktop(_) => "bin",
-        Target::LinuxHost(_) => anyhow::bail!("Use a paired desktop release"),
-    };
-    fs::DirBuilder::new().mode(0o700).create(output)?;
-    let source = origin.join(name);
-    let target = output.join(name);
-    fs::DirBuilder::new().mode(0o755).create(&target)?;
-    let mut directories = vec![output.to_owned(), target.clone()];
-    walk(&source, |path, mode, input| {
-        let path = target.join(path);
-        if let Some(mut input) = input {
-            let mut file = File::options()
-                .create_new(true)
-                .write(true)
-                .mode(mode)
-                .open(path)?;
-            io::copy(&mut input, &mut file)?;
-            file.set_permissions(Permissions::from_mode(mode))?;
-            file.sync_all()?;
-        } else {
-            fs::DirBuilder::new().mode(mode).create(&path)?;
-            directories.push(path);
-        }
-        Ok(())
-    })?;
-    sync_directories(directories)
-}
-
-fn sync_directories(directories: Vec<PathBuf>) -> Result<()> {
-    for directory in directories.into_iter().rev() {
-        File::open(directory)?.sync_all()?;
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_pair(target: Target, path: &Path) -> Result<()> {
+fn validate_pair(target: Target, path: &Path) -> Result<()> {
     let (cpu, members) = match target {
         Target::MacDesktop(cpu) => (
             cpu,

@@ -2,7 +2,6 @@ use anyhow::{Result, bail};
 use data_encoding::HEXLOWER;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
-use std::env::consts::{ARCH, OS};
 use std::fmt::{self, Display, Formatter};
 use std::io::{self, Read};
 use std::num::{NonZeroU64, ParseIntError};
@@ -128,20 +127,6 @@ pub enum Target {
 }
 
 impl Target {
-    /// The desktop artifact for the current build.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error on unsupported systems.
-    pub fn desktop() -> Result<Self> {
-        let cpu = ARCH.parse()?;
-        match OS {
-            "macos" => Ok(Self::MacDesktop(cpu)),
-            "linux" => Ok(Self::LinuxDesktop(cpu)),
-            _ => bail!("This system does not support signed desktop updates"),
-        }
-    }
-
     pub(super) const fn is_desktop(self) -> bool {
         !matches!(self, Self::LinuxHost(_))
     }

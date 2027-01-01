@@ -28,7 +28,7 @@ fn requires_the_pinned_signature_target_channel_and_artifact() -> Result<()> {
     let key = SigningKey::from_bytes(&[7; 32]);
     let other_key = SigningKey::from_bytes(&[8; 32]);
     let public = HEXLOWER.encode(key.verifying_key().as_bytes());
-    let feed = Feed::pinned(base.as_str(), &public, "1".parse()?)?;
+    let feed = Feed::pinned(base.as_str(), &public)?;
     let binary = b"test content";
     let target = Target::LinuxHost(Architecture::Aarch64);
     let digest = Digest::read(binary.as_slice())?;

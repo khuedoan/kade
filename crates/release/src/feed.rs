@@ -1,4 +1,4 @@
-use crate::artifact::{VerifiedArtifact, pack, retain_pair, tree_digest, validate_pair};
+use crate::artifact::{VerifiedArtifact, pack};
 use crate::identity::decode_hex;
 use crate::{Channel, Digest, Sequence, Target};
 use anyhow::{Context as _, Result, bail, ensure};
@@ -109,29 +109,6 @@ impl Offer {
             self.digest()
         )
     }
-
-    /// Save the running desktop pair for offline rollback.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the running package differs from the signed release.
-    pub fn retain_tree(&self, origin: &Path, output: &Path) -> Result<()> {
-        retain_pair(self.record.target, origin, output)?;
-        self.verify_tree(output)
-    }
-
-    /// Verify the files of an installed desktop against the signed tree hash.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a file or permission changed or cannot be read.
-    pub fn verify_tree(&self, root: &Path) -> Result<()> {
-        ensure!(
-            Some(tree_digest(root)?) == self.record.tree,
-            "The desktop and CLI files do not match the signed release"
-        );
-        validate_pair(self.record.target, root)
-    }
 }
 
 /// The feed and trust root compiled into the package.
@@ -139,7 +116,6 @@ impl Offer {
 pub struct Feed {
     base: Url,
     key: VerifyingKey,
-    sequence: Sequence,
 }
 
 impl Feed {
@@ -159,7 +135,8 @@ impl Feed {
         ) {
             (None, None, None) => Ok(None),
             (Some(base), Some(key), Some(sequence)) => {
-                Self::pinned(base, key, sequence.parse()?).map(Some)
+                sequence.parse::<Sequence>()?;
+                Self::pinned(base, key).map(Some)
             }
             _ => bail!(
                 "The package must set KADE_RELEASE_FEED, KADE_RELEASE_KEY, and KADE_RELEASE_SEQUENCE"
@@ -172,37 +149,14 @@ impl Feed {
     /// # Errors
     ///
     /// Returns an error for an invalid feed URL or public key.
-    pub fn pinned(base: &str, key: &str, sequence: Sequence) -> Result<Self> {
+    fn pinned(base: &str, key: &str) -> Result<Self> {
         let raw = decode_hex(key).context("Read the release public key")?;
         let key = VerifyingKey::from_bytes(&raw)?;
         ensure!(!key.is_weak(), "Invalid release public key");
         Ok(Self {
             base: base_url(base)?,
             key,
-            sequence,
         })
-    }
-
-    /// The release number of the running package.
-    #[must_use]
-    pub const fn sequence(&self) -> Sequence {
-        self.sequence
-    }
-
-    /// The configured feed location.
-    #[must_use]
-    pub const fn url(&self) -> &Url {
-        &self.base
-    }
-
-    /// Identify the local installation for this trust root and seed release.
-    #[must_use]
-    pub fn installation_id(&self) -> String {
-        use sha2::{Digest as _, Sha256};
-        let mut hash = Sha256::new();
-        hash.update(self.key.as_bytes());
-        hash.update(self.base.as_str().as_bytes());
-        format!("signed-{}-{}", Digest::from_hash(hash), self.sequence)
     }
 
     /// Check a channel for the given target.
@@ -222,24 +176,6 @@ impl Feed {
                 Ok(offer)
             })
             .transpose()
-    }
-
-    /// Read an immutable record for an existing release.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the record is missing or fails verification.
-    pub fn release(&self, sequence: Sequence, target: Target) -> Result<Offer> {
-        let path = format!("releases/{sequence}/{target}.json");
-        let bytes = self
-            .read(&path, Self::MAX_RECORD_BYTES)?
-            .context("The installed release record is missing")?;
-        let offer = self.verify(target, &bytes)?;
-        ensure!(
-            offer.sequence() == sequence,
-            "The installed release number does not match"
-        );
-        Ok(offer)
     }
 
     /// Verify a signed envelope without contacting the feed.
