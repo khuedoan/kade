@@ -1,4 +1,4 @@
-use super::super::{archive_policy, resolve};
+use super::super::resolve;
 use super::grants::{BoundGrant, UploadFolder, WriteGrants, entry};
 use super::{Error, STAGE_PREFIX, Upload, read_upload, unix};
 use kade_paths::transfer::merge::{
@@ -9,7 +9,7 @@ use kade_protocol::filesystem::{
     CopyAttributes, CopyKey, CopyLayout, CopyPath, MAX_RECEIPT, NamedUploadHeader, TransferError,
     UploadBatchHeader, UploadKind, WriteMode,
 };
-use kade_transport::iroh::transfer::{IDLE_TIMEOUT, PREPARE_TIMEOUT};
+use kade_transport::iroh::transfer::{IDLE_TIMEOUT, PREPARE_TIMEOUT, archive_policy};
 use kade_transport::iroh::{EndpointId, RecvStream};
 use sha2::{Digest as _, Sha256};
 use std::ffi::{OsStr, OsString};

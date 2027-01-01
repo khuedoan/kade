@@ -5,15 +5,15 @@ pub(super) mod selection;
 
 use kade_paths::transfer::merge::PublishedEntries;
 use kade_paths::transfer::{
-    self, ArchivePolicy, Contents, CopyIssue, FileMetadata, LinkPolicy, MetadataPolicy,
-    SourceLimits,
+    self, ArchivePolicy, Contents, CopyIssue, FileMetadata, MetadataPolicy,
 };
 use kade_protocol::filesystem::{
-    CopyAttributes, CopyLinks, CopyName, CopyPath, CopyPermissions, DIRECTORY_REPLY,
-    DownloadHeader, DownloadMode, FileHeader, MAX_RECEIPT, TransferError, TransferLimit,
-    UploadHeader, copy_path, host_path,
+    CopyName, CopyPath, DIRECTORY_REPLY, DownloadHeader, DownloadMode, FileHeader, MAX_RECEIPT,
+    TransferError, TransferLimit, UploadHeader, copy_path, host_path,
 };
-use kade_transport::iroh::transfer::{CopyTask, IDLE_TIMEOUT, PREPARE_TIMEOUT, send_download};
+use kade_transport::iroh::transfer::{
+    CopyTask, IDLE_TIMEOUT, PREPARE_TIMEOUT, SOURCE_LIMITS, archive_policy, send_download,
+};
 use kade_transport::iroh::{Error as StreamError, RecvStream, SendStream};
 use std::borrow::Cow;
 use std::fmt::Display;
@@ -23,11 +23,6 @@ use std::str::Utf8Error;
 use tokio::task::JoinError;
 use tokio::time;
 use tokio::time::error::Elapsed;
-
-const SOURCE_LIMITS: SourceLimits = SourceLimits {
-    file: TransferLimit::File.bytes(),
-    tree: TransferLimit::Tree.bytes(),
-};
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
@@ -108,21 +103,6 @@ fn source_error(error: io::Error) -> Error {
     } else {
         error.into()
     }
-}
-
-const fn metadata_policy(permissions: CopyPermissions) -> MetadataPolicy {
-    match permissions {
-        CopyPermissions::Private => MetadataPolicy::PrivateMode,
-        CopyPermissions::PreserveMode => MetadataPolicy::PreserveMode,
-    }
-}
-
-const fn archive_policy(attributes: CopyAttributes) -> ArchivePolicy {
-    let links = match attributes.links {
-        CopyLinks::Internal => LinkPolicy::Internal,
-        CopyLinks::AllowExternal => LinkPolicy::AllowExternal,
-    };
-    ArchivePolicy::Copy(metadata_policy(attributes.permissions), links)
 }
 
 const fn copy_policy(mode: DownloadMode) -> Result<ArchivePolicy, Error> {

@@ -17,9 +17,7 @@ use crate::connection::{Client, PeerId};
 mod error;
 pub use error::FileError;
 use error::{FileError as Error, Result};
-use kade_paths::transfer::{
-    ArchivePolicy, Contents, FileMetadata, LinkPolicy, MetadataPolicy, SourceLimits,
-};
+use kade_paths::transfer::{ArchivePolicy, Contents, FileMetadata, MetadataPolicy};
 use kade_protocol::filesystem::{
     BRACKET_SELECTION_SERVICE, CopyPath, DIRECTORY_REPLY, DOWNLOAD_CHECK_SERVICE, DOWNLOAD_SERVICE,
     DownloadHeader, DownloadMode, EXACT_SELECTION_REPLY, FILE_SELECTION_SERVICE, FileHeader,
@@ -28,32 +26,12 @@ use kade_protocol::filesystem::{
 };
 use kade_transport::iroh::service::{Refusal, open_service};
 use kade_transport::iroh::transfer::{
-    IDLE_TIMEOUT, PREPARE_TIMEOUT, abort_transfer, receive_contents,
+    IDLE_TIMEOUT, PREPARE_TIMEOUT, abort_transfer, archive_policy, receive_contents,
 };
 use kade_transport::iroh::{self, Connection, OPEN_TIMEOUT, RecvStream, SendStream};
 use std::future;
 use std::time::Duration;
 use tokio::time;
-
-const SOURCE_LIMITS: SourceLimits = SourceLimits {
-    file: TransferLimit::File.bytes(),
-    tree: TransferLimit::Tree.bytes(),
-};
-
-const fn metadata_policy(permissions: CopyPermissions) -> MetadataPolicy {
-    match permissions {
-        CopyPermissions::Private => MetadataPolicy::PrivateMode,
-        CopyPermissions::PreserveMode => MetadataPolicy::PreserveMode,
-    }
-}
-
-const fn archive_policy(attributes: CopyAttributes) -> ArchivePolicy {
-    let links = match attributes.links {
-        CopyLinks::Internal => LinkPolicy::Internal,
-        CopyLinks::AllowExternal => LinkPolicy::AllowExternal,
-    };
-    ArchivePolicy::Copy(metadata_policy(attributes.permissions), links)
-}
 
 async fn stage<T>(
     operation: &'static str,

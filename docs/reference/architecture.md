@@ -128,7 +128,7 @@ A part of Kade gets its own crate if it keeps a large dependency out of other co
 |---|---|
 | `session` | Block, window and session IDs, display names, terminal ownership, selection, Undo order and layout. No I/O. |
 | `protocol` | Messages and framing, including the private restart and terminal control requests. |
-| `transport` | Local workspace sockets on Linux and macOS. The `iroh` feature owns device keys, addresses, route discovery and remote streams. It does not decide who may connect. |
+| `transport` | Local workspace sockets on Linux and macOS. The `iroh` feature owns device keys, addresses, route discovery, remote streams and file transfer policies. It does not decide who may connect. |
 | `paths` | Per-user file locations, private files, locks and directory access. |
 | `release` | Verify the distributor's signed release record and the selected package. The desktop and SSH installer use the same verification rules. |
 | `server` | Run processes and terminals, save workspace state, publish services and check device access on each connection and stream. |

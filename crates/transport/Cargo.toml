@@ -8,7 +8,7 @@ publish = false
 workspace = true
 
 [features]
-iroh = ["dep:thiserror", "dep:data-encoding", "dep:serde", "dep:serde_json", "dep:iroh", "dep:tokio", "dep:tokio-util"]
+iroh = ["dep:kade-protocol", "dep:thiserror", "dep:data-encoding", "dep:serde", "dep:serde_json", "dep:iroh", "dep:tokio", "dep:tokio-util"]
 
 [dependencies]
 rustix = { workspace = true, features = ["fs", "net"] }
@@ -19,6 +19,7 @@ serde = { workspace = true, optional = true, features = ["derive"] }
 serde_json = { workspace = true, optional = true }
 tempfile.workspace = true
 kade-paths.workspace = true
+kade-protocol = { workspace = true, optional = true }
 iroh = { workspace = true, optional = true, features = ["tls-ring"] }
 tokio = { workspace = true, features = [
     "fs",

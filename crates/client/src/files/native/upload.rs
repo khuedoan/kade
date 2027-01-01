@@ -2,7 +2,7 @@ use super::{
     Client, CopyEvent, CopyKey, CopyLayout, Download, Error, Events, Item as Transfer, MachineFile,
     RemoteTarget, Result, WriteMode, check_batch, entry_name,
 };
-use crate::files::{CopyAttributes, FileService, SOURCE_LIMITS, archive_policy, stage};
+use crate::files::{CopyAttributes, FileService, stage};
 use kade_paths::transfer::{
     ArchivePolicy, Contents, Source as LocalSource, SourceRejection, check_copy_source,
     open_checked,
@@ -13,8 +13,8 @@ use kade_protocol::filesystem::{
     UploadFailure, UploadKind, UploadName, copy_path,
 };
 use kade_transport::iroh::transfer::{
-    CopyTask, IDLE_TIMEOUT, PREPARE_TIMEOUT, abort_transfer, relay_source, write_contents,
-    write_source,
+    CopyTask, IDLE_TIMEOUT, PREPARE_TIMEOUT, SOURCE_LIMITS, abort_transfer, archive_policy,
+    relay_source, write_contents, write_source,
 };
 use kade_transport::iroh::{Error as StreamError, RecvStream, SendStream};
 use std::collections::HashSet;

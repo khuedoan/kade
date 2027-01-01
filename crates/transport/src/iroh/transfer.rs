@@ -4,7 +4,10 @@ mod worker;
 
 use super::{Error, RecvStream, Result, SendStream};
 use kade_paths::transfer::merge::{Stage, Staged};
-use kade_paths::transfer::{ArchivePolicy, ArchiveSize, Source};
+use kade_paths::transfer::{
+    ArchivePolicy, ArchiveSize, LinkPolicy, MetadataPolicy, Source, SourceLimits,
+};
+use kade_protocol::filesystem::{CopyAttributes, CopyLinks, CopyPermissions, TransferLimit};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, ErrorKind};
 use std::sync::Arc;
@@ -14,6 +17,29 @@ use tokio::io::{self as aio, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWrit
 use tokio::{task, time};
 use tokio_util::io::SyncIoBridge;
 pub use worker::CopyTask;
+
+/// Limits for both ends of a file transfer.
+pub const SOURCE_LIMITS: SourceLimits = SourceLimits {
+    file: TransferLimit::File.bytes(),
+    tree: TransferLimit::Tree.bytes(),
+};
+
+const fn metadata_policy(permissions: CopyPermissions) -> MetadataPolicy {
+    match permissions {
+        CopyPermissions::Private => MetadataPolicy::PrivateMode,
+        CopyPermissions::PreserveMode => MetadataPolicy::PreserveMode,
+    }
+}
+
+/// Apply the requested permissions and link policy to a copied tree.
+#[must_use]
+pub const fn archive_policy(attributes: CopyAttributes) -> ArchivePolicy {
+    let links = match attributes.links {
+        CopyLinks::Internal => LinkPolicy::Internal,
+        CopyLinks::AllowExternal => LinkPolicy::AllowExternal,
+    };
+    ArchivePolicy::Copy(metadata_policy(attributes.permissions), links)
+}
 
 const CHUNK_BYTES: usize = 64 * 1024;
 pub(super) const DOWNLOAD_SOURCE_FAILED: u32 = 3;

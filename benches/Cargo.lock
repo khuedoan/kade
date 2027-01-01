@@ -3952,6 +3952,7 @@ dependencies = [
  "data-encoding",
  "iroh",
  "kade-paths",
+ "kade-protocol",
  "rustix",
  "serde",
  "serde_json",

@@ -4955,6 +4955,7 @@ dependencies = [
  "iroh",
  "iroh-relay",
  "kade-paths",
+ "kade-protocol",
  "rustix",
  "serde",
  "serde_json",
