@@ -16,7 +16,6 @@ use std::str::Utf8Error;
 use thiserror::Error;
 
 const MAX_PREVIEW_BYTES: usize = 256 * 1024;
-const MAX_FORMATTED_TEXT_BYTES: usize = 16 * 1024;
 const MAX_SVG_BYTES: usize = 256 * 1024;
 
 /// Why a file cannot be previewed at the requested size or in the detected format.
@@ -41,7 +40,7 @@ pub enum PreviewError {
 
 /// The representation selected from the file contents and the display limits.
 pub enum Content {
-    /// Plain UTF-8, including text too large for syntax highlighting.
+    /// Plain UTF-8 without formatting.
     Text(String),
     /// Styled lines, source code or table cells.
     Document(text::Document),
@@ -113,9 +112,7 @@ pub fn decode(name: &str, bytes: &[u8], font: &[u8]) -> Result<Preview, PreviewE
 
             (content, suffix)
         }
-        Ok(PreviewKind::Text(text)) if is_svg || text.len() > MAX_FORMATTED_TEXT_BYTES => {
-            (Content::Text(text.to_owned()), ".txt")
-        }
+        Ok(PreviewKind::Text(text)) if is_svg => (Content::Text(text.to_owned()), ".txt"),
         Ok(PreviewKind::Text(text)) => {
             let content = text::render(name, text)
                 .filter(|doc| !doc.lines.is_empty())
@@ -221,12 +218,41 @@ mod tests {
     }
 
     #[test]
-    fn shows_large_text_and_formats_tabular_data_within_its_cell_limit() -> Result<()> {
-        let text = "# Release notes\n\n".repeat(2_000);
-        assert!(
-            matches!(super::decode("notes.md", text.as_bytes(), &[])?.content, Content::Text(value) if value == text)
-        );
+    fn formats_text_through_the_preview_limit() -> Result<()> {
+        for (name, prefix, last) in [
+            ("notes.md", "a", "\n\n# End"),
+            ("sample.rs", "// ", "\nfn end() {}"),
+            ("data.tsv", "a", "\tend"),
+        ] {
+            let mut source = format!(
+                "{prefix}{}{last}",
+                "x".repeat(MAX_PREVIEW_BYTES - prefix.len() - last.len())
+            );
+            let Content::Document(doc) = super::decode(name, source.as_bytes(), &[])?.content
+            else {
+                anyhow::bail!("Expected formatted text for {name}");
+            };
+            let line = doc.lines.last().unwrap();
+            match name {
+                "notes.md" => assert_eq!(line.kind, text::Kind::Heading(1)),
+                "sample.rs" => assert!(
+                    line.spans
+                        .iter()
+                        .any(|span| span.style == text::Style::Keyword)
+                ),
+                _ => assert_eq!(line.spans[0].text, "end"),
+            }
+            source.push('x');
+            assert!(matches!(
+                super::decode(name, source.as_bytes(), &[])?.content,
+                Content::Unavailable(PreviewError::TooLarge)
+            ));
+        }
+        Ok(())
+    }
 
+    #[test]
+    fn formats_tabular_data_within_its_cell_limit() -> Result<()> {
         let table = b"Name\tStatus\r\nJanuary\tShipped\r\n";
         let Content::Document(table) = super::decode("release.tsv", table, &[])?.content else {
             anyhow::bail!("Expected a table");

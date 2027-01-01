@@ -21,7 +21,7 @@ Kade keeps each path once in screen order. To filter the list, select **Preview 
 
 ## Supported files
 
-Kade shows UTF-8 text up to 256 KiB. For text up to 16 KiB, Kade formats Markdown, highlights source code in supported languages, and displays TSV files as tables. Tables can have up to 512 cells. Kade shows the source text for larger tables and TSV files with different numbers of columns in each row. Links in Markdown show their labels. HTML stays plain text.
+For UTF-8 files up to 256 KiB, Kade formats Markdown, highlights source code in supported languages, and displays TSV files as tables. Tables can have up to 512 cells. Kade shows the source text for larger tables and TSV files with different numbers of columns in each row. Links in Markdown show their labels. HTML stays plain text.
 
 Kade renders static SVG files up to 256 KiB. It does not load external files. Complex SVGs with filters, masks, patterns, or linked shapes can fall back to source text.
 
