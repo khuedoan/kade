@@ -6,7 +6,8 @@ mod tests;
 use crate::hosts::{HostDeck, activate};
 use crate::window::Desktop;
 use anyhow::{Context as _, Result, bail, ensure};
-use gpui::{App, AppContext as _, AsyncApp, Context, Task};
+use async_channel::Receiver;
+use gpui::{App, AppContext as _, Application, AsyncApp, Context, Task};
 use kade_client::connection::hosts::{self, SavedHost};
 use kade_client::connection::{Access, PeerId};
 use kade_client::host::Host;
@@ -14,12 +15,45 @@ use kade_client::workspace::Workspace;
 use kade_protocol::{BootId, SessionId};
 use std::fmt;
 
+pub(crate) fn register_links(app: &Application) -> Receiver<SessionLink> {
+    let (tx, links) = async_channel::bounded(16);
+    app.on_open_urls(move |urls| {
+        if let [url] = urls.as_slice()
+            && let Some(link) = SessionLink::parse(url)
+            && tx.try_send(link).is_err()
+        {
+            tracing::warn!("Cannot queue session link");
+        }
+    });
+    links
+}
+
+pub(crate) fn serve_links(links: Receiver<SessionLink>, cx: &AsyncApp) {
+    cx.spawn(async move |cx| {
+        while let Ok(link) = links.recv().await {
+            if let Err(error) = link.show(cx).await {
+                tracing::warn!(%error, "Cannot open link");
+                cx.update(|cx| {
+                    if let Some(window) = super::front_window(cx) {
+                        drop(window.update(cx, |deck, _, cx| {
+                            deck.active(cx).update(cx, |app, cx| {
+                                app.feedback.show(format!("Cannot open link. {error}"), cx);
+                            });
+                        }));
+                    }
+                });
+            }
+        }
+    })
+    .detach();
+}
+
 impl SessionLink {
     #[expect(
         clippy::future_not_send,
         reason = "Link display updates GPUI windows on the main thread"
     )]
-    pub(super) async fn show(self, cx: &AsyncApp) -> Result<()> {
+    async fn show(self, cx: &AsyncApp) -> Result<()> {
         let saved = cx.update(|cx| self.saved_host(cx)).await?;
         cx.update(|cx| self.show_session(saved.as_ref(), cx))
     }

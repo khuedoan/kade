@@ -142,30 +142,8 @@ fn mac_app_only_uses_system_libraries_and_keeps_its_identity() -> Result<()> {
             "CFBundleURLSchemes": ["kade"]
         }])
     );
-    assert_eq!(
-        metadata["CFBundleDocumentTypes"],
-        json!([{
-            "CFBundleTypeName": "Folder",
-            "CFBundleTypeRole": "Viewer",
-            "LSHandlerRank": "Alternate",
-            "LSItemContentTypes": ["public.folder"]
-        }])
-    );
-    let services = metadata["NSServices"].as_array().expect("Finder services");
-    assert_eq!(services.len(), 2);
-    for (message, label) in [
-        ("newTabAtFolder", "New Kade Tab at Folder"),
-        ("newSessionAtFolder", "New Kade Session at Folder"),
-    ] {
-        let service = services
-            .iter()
-            .find(|service| service["NSMessage"] == message)
-            .expect("Service selector");
-        assert_eq!(service["NSMenuItem"]["default"], label);
-        assert_eq!(service["NSPortName"], "Kade");
-        assert_eq!(service["NSSendFileTypes"], json!(["public.folder"]));
-        assert_eq!(service["NSRequiredContext"], json!({}));
-    }
+    assert!(metadata.get("CFBundleDocumentTypes").is_none());
+    assert!(metadata.get("NSServices").is_none());
 
     let resources = app.join("Contents/Resources");
     assert!(fs::read(resources.join("Kade.icns"))?.starts_with(b"icns"));

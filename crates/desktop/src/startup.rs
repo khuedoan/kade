@@ -1,8 +1,6 @@
 //! Parse the command line and start the native application.
 
-#[cfg(not(target_os = "macos"))]
-use crate::hosts::HostDeck;
-use crate::hosts::{RemoteConnections, WindowSpec};
+use crate::hosts::{HostDeck, RemoteConnections, WindowSpec};
 #[cfg(target_os = "macos")]
 use crate::platform::macos;
 use crate::window::APP_ID;
@@ -148,7 +146,7 @@ fn launch(hosts: Vec<Source>, application: impl FnOnce() -> gpui::Application) -
 
     let desktop_application = application();
     #[cfg(target_os = "macos")]
-    let folders = macos::folders::register(desktop_application.on_reopen(macos::reopen));
+    let links = macos::register_links(desktop_application.on_reopen(macos::reopen));
     desktop_application
         .with_assets(components::Icons)
         .run(move |cx| {
@@ -182,12 +180,11 @@ fn launch(hosts: Vec<Source>, application: impl FnOnce() -> gpui::Application) -
             register_fonts(cx);
 
             {
-                #[cfg(target_os = "macos")]
-                let opening = folders.open_initial_windows(windows, cx);
-                #[cfg(not(target_os = "macos"))]
                 let opening = HostDeck::open_windows(cx, windows);
                 cx.spawn(async move |cx| match opening.await {
                     Ok(window) => {
+                        #[cfg(target_os = "macos")]
+                        macos::serve_links(links, cx);
                         if let Some(update) = update {
                             drop(window.update(cx, |deck, _, cx| deck.offer_update(update, cx)));
                         }

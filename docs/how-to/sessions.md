@@ -9,16 +9,6 @@ This keeps the tabs for your website out of the way when you work on your blog.
 2. Select **New session**.
 3. Enter the project name and press **Enter**. The new session opens with one tab.
 
-## Open a folder on macOS
-
-In Finder, select one folder and open its **Services** menu. Choose
-**New Kade Tab at Folder** or **New Kade Session at Folder**.
-You can also drag one folder onto the Kade icon in the Dock to open a new tab.
-
-Kade opens a terminal on this Mac in the selected folder. A new tab uses the
-current local session if one is open. If a Finder service is missing, enable
-it in **System Settings → Keyboard → Keyboard Shortcuts → Services**.
-
 ## Move existing tabs into the session
 
 For one tab, right-click its name and select **Move to session**. Choose the project name.

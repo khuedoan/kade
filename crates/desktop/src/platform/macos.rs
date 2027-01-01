@@ -1,11 +1,9 @@
 pub(crate) mod badge;
-pub(crate) mod folders;
 mod hotkeys;
 mod link;
-mod local_directory;
 
 pub(crate) use self::hotkeys::check_hotkeys;
-pub(crate) use self::link::SessionLink;
+pub(crate) use self::link::{SessionLink, register_links, serve_links};
 use crate::actions::shortcuts::Shortcuts;
 use crate::hosts::{HostDeck, RemoteConnections};
 use crate::platform::keyboard::physical_key;
