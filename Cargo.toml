@@ -4,6 +4,7 @@ members = [
     "crates/client",
     "crates/config",
     "crates/desktop",
+    "crates/mobile",
     "crates/paths",
     "crates/preview",
     "crates/protocol",
@@ -16,7 +17,9 @@ members = [
 ]
 exclude = [
     ".gpui/gpui",
+    ".gpui/gpui-mobile",
     ".gpui/gpui_platform_apple",
+    ".gpui/gpui_platform_ios",
     ".gpui/gpui_platform_linux",
     ".gpui/gpui_platform_macos",
 ]
@@ -122,8 +125,13 @@ uuid = "1"
 debug = 0
 incremental = false
 
+# Keep QR recognition responsive in development builds on phones.
+[profile.dev.package.quircs]
+opt-level = 3
+
 [patch.crates-io]
 gpui = { path = ".gpui/gpui" }
 gpui_platform_apple = { path = ".gpui/gpui_platform_apple" }
+gpui_platform_ios = { path = ".gpui/gpui_platform_ios" }
 gpui_platform_linux = { path = ".gpui/gpui_platform_linux" }
 gpui_platform_macos = { path = ".gpui/gpui_platform_macos" }

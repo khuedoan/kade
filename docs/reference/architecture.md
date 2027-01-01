@@ -125,6 +125,7 @@ A part of Kade gets its own crate if it keeps a large dependency out of other co
 | `config` | Key definitions, command IDs and colors. Enable the `lua` feature to read configuration files, bind shortcuts and run callbacks. |
 | `kade-cli` | The CLI, Lua scripts and the workspace server entry point. Linux and macOS also support the network publisher. |
 | `kade-desktop` | The GPUI application, including controls, terminal painting and bundled assets. It starts the matching CLI with `host --desktop` when this computer needs a server. |
+| `kade-mobile` | The iPhone and Android entry points for the same GPUI workspace. |
 
 | Change | Owner | Boundary |
 |---|---|---|

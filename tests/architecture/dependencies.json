@@ -83,6 +83,15 @@
     "url",
     "uuid"
   ],
+  "kade-mobile": [
+    "android-activity",
+    "gpui",
+    "gpui-mobile",
+    "gpui_platform_ios",
+    "jni",
+    "kade-desktop",
+    "rustls-platform-verifier"
+  ],
   "kade-paths": [
     "directories",
     "libc",

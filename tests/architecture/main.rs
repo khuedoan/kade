@@ -45,7 +45,7 @@ fn workspace() -> Result<Workspace, Box<dyn Error>> {
 }
 
 #[test]
-fn only_the_cli_and_desktop_are_binaries() -> Result<(), Box<dyn Error>> {
+fn only_application_crates_are_binaries() -> Result<(), Box<dyn Error>> {
     let workspace = workspace()?;
     let mut binaries: Vec<_> = workspace
         .packages
@@ -55,7 +55,7 @@ fn only_the_cli_and_desktop_are_binaries() -> Result<(), Box<dyn Error>> {
         .map(|target| target.name.as_str())
         .collect();
     binaries.sort_unstable();
-    assert_eq!(binaries, ["kade", "kade-desktop"]);
+    assert_eq!(binaries, ["kade", "kade-desktop", "kade-mobile"]);
     Ok(())
 }
 
