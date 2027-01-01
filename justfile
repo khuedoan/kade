@@ -211,3 +211,6 @@ test-e2e: check-model test test-desktop test-network test-nixos
 [macos]
 ios device="":
     bash crates/mobile/ios/run.sh {{quote(device)}}
+
+android:
+    nix develop .#android --command bash crates/mobile/android/build.sh

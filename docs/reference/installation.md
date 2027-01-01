@@ -63,6 +63,25 @@ The iPhone app uses the same compact layout as a narrow desktop window.
 On first launch, enter an invitation code in **Add a machine**. Terminals run
 on the paired machine. The iPhone app cannot start a local shell.
 
+## Build Kade for Android
+
+The Android app uses the same compact workspace as the iPhone app. It supports
+ARM64 devices with Android 9 or later.
+
+Install Android SDK Platform 36, Build Tools 36.0.0, Platform Tools, and NDK r29.
+Set `ANDROID_HOME` to the SDK directory. If the NDK is outside the SDK, set
+`ANDROID_NDK_HOME` to its directory. Nix supplies Rust, Kotlin, Java, and Zig.
+
+From the repository root, build the debug APK and install it on a connected
+device or emulator.
+
+```sh
+just android
+"$ANDROID_HOME/platform-tools/adb" install -r target/aarch64-linux-android/debug/Kade.apk
+```
+
+Open Kade and [pair the phone](#pair-the-phone).
+
 ## Install Kade on your iPhone
 
 Use an Apple silicon Mac with Nix and full Xcode. The iPhone must run iOS 17 or later.
