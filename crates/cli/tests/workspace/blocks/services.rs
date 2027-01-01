@@ -1,6 +1,6 @@
 use super::{block, rejected};
 use crate::fixture::{self, Host};
-use kade_client::api::{open_tunnel, request_id};
+use kade_client::api::request_id;
 use kade_protocol::api::block::service::{FilesystemList, FilesystemStat, TunnelEndpoint};
 use kade_protocol::api::block::{BlockDescriptor, BlockMetadata, BlockStream, ServiceSpec};
 use kade_protocol::api::request::{ApiRequest, BlockRequest, ServerRequest};
@@ -11,7 +11,6 @@ use std::fs;
 use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt as _, symlink};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 fn status(host: &Host) -> ServerStatus {
@@ -260,18 +259,14 @@ fn check_duplex(host: &Host, peer: &TcpListener) {
     let port = peer.local_addr().unwrap().port().to_string();
     let dial: BlockDescriptor =
         host.json(&["block", "new", "--kind", "dial-tunnel", "--port", &port]);
-    let mut client = UnixStream::connect(&host.socket).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    open_tunnel(
-        &mut client,
+    let mut client = fixture::send(
+        &host.socket,
         &ApiRequest::Block(BlockRequest::Stream {
             block: dial.block,
             request: BlockStream::Connect,
         }),
-    )
-    .unwrap();
+    );
+    assert_eq!(frame::read_frame(&mut client).unwrap(), (b'r', Vec::new()));
     let (mut remote, _) = peer.accept().unwrap();
     remote
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -297,18 +292,14 @@ fn accept_relays_a_half_close_and_a_response() {
     };
     let mut tcp = TcpStream::connect((Ipv4Addr::LOCALHOST, port.get())).unwrap();
     tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut client = UnixStream::connect(&host.socket).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    open_tunnel(
-        &mut client,
+    let mut client = fixture::send(
+        &host.socket,
         &ApiRequest::Block(BlockRequest::Stream {
             block: listener.block,
             request: BlockStream::Accept,
         }),
-    )
-    .unwrap();
+    );
+    assert_eq!(frame::read_frame(&mut client).unwrap(), (b'r', Vec::new()));
     tcp.write_all(b"hello").unwrap();
     tcp.shutdown(Shutdown::Write).unwrap();
     let mut message = String::new();

@@ -10,10 +10,9 @@ use crate::{Error, Result};
 pub use catalog::{Catalog, Subscription};
 pub use compatibility::open_workspace;
 pub(crate) use compatibility::write_compatible;
-use kade_protocol::api::block::BlockStream;
 use kade_protocol::api::error::WorkspaceError;
 use kade_protocol::api::framing::{MAX_RESPONSE_BYTES, read_probe, write_command, write_probe};
-use kade_protocol::api::request::{ApiRequest, BlockRequest, ServerRequest};
+use kade_protocol::api::request::{ApiRequest, ServerRequest};
 use kade_protocol::api::server::ServerInfo;
 use kade_protocol::{CloseId, ErrorCode, Rejection, RequestId, SessionId, WindowId, frame};
 pub use reply::{SessionCreation, WorkspaceReply};
@@ -33,24 +32,6 @@ pub(crate) fn fresh_id() -> NonZeroU128 {
 #[must_use]
 pub fn request_id() -> RequestId {
     RequestId(fresh_id())
-}
-
-/// Switch the connected workspace stream to raw bytes after the provider accepts it.
-///
-/// # Errors
-/// Reject a non-tunnel operation, a denied connection or an incomplete handshake.
-pub fn open_tunnel(socket: &mut (impl Read + Write), command: &ApiRequest) -> Result<()> {
-    if !matches!(
-        command,
-        ApiRequest::Block(BlockRequest::Stream {
-            request: BlockStream::Accept | BlockStream::Connect,
-            ..
-        })
-    ) {
-        return Err(Error::UnexpectedReply);
-    }
-    write_command(socket, command)?;
-    stream_ready(socket)
 }
 
 fn stream_ready(reader: &mut dyn Read) -> Result<()> {

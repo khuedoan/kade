@@ -96,8 +96,6 @@ pub const DROP_INSET: f32 = STEP - BORDER;
 
 /// Space between a palette's outline and its input.
 pub const FIELD_INSET: f32 = GUTTER;
-/// A search field and its frame share a corner center.
-pub const FIELD_RADIUS: f32 = PANE_RADIUS - BORDER - FIELD_INSET;
 
 /// Radius of a pane background or header inside the outline.
 #[must_use]
@@ -116,7 +114,6 @@ mod tests {
         }
 
         assert_eq!(pane_radius(WINDOW_RADIUS), 0.);
-        assert_eq!(BORDER + FIELD_INSET + FIELD_RADIUS, PANE_RADIUS);
         assert_eq!(DROP_INSET + pane_radius(DROP_INSET), PANE_RADIUS);
     }
 
