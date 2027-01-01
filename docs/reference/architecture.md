@@ -60,6 +60,13 @@ The host owns the terminal grid. It starts the PTY and emulator with the grid an
 
 A method belongs to the type whose state it changes. It takes any other feature as an argument, so its signature lists everything that it can read or change. For example, `Overlay::open_palette` takes the workspace and the input state because opening the palette cancels a pending tab name and an unfinished close. Keep a method on `Desktop` when it needs four or more features.
 
+### File previews
+
+The desktop uses `Block::Terminal` and `Block::File` for panes. A file split
+belongs to a terminal in the local view. The host saves and shares only the
+terminal layout. The preview dialog keeps a separate selection in the window.
+Text, images, PDFs, and animations share the same file viewer.
+
 ### Desktop commands
 
 Key bindings, menu items, and palette rows use `Command`.
