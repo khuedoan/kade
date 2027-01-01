@@ -286,6 +286,26 @@ pub fn worktrees(cwd: &Path) -> Result<Vec<String>> {
     Ok(paths)
 }
 
+/// Ignore access events. A rescan or backend error invalidates all watched files.
+#[cfg(feature = "notify")]
+#[must_use]
+pub fn watch_filter(
+    event: &notify::Result<notify::Event>,
+) -> Option<impl Fn(&BTreeSet<PathBuf>) -> bool> {
+    let paths = match event {
+        Err(_) => &[][..],
+        Ok(event) if event.need_rescan() => &[],
+        Ok(event) if event.kind.is_access() => return None,
+        Ok(event) => event.paths.as_slice(),
+    };
+    Some(move |files: &BTreeSet<PathBuf>| {
+        paths.is_empty()
+            || paths
+                .iter()
+                .any(|path| files.iter().any(|file| file.starts_with(path)))
+    })
+}
+
 /// Resolve the file, its symlink targets and the nearest existing parent for native watches.
 #[must_use]
 pub fn watch_inputs(file: &Path) -> BTreeSet<PathBuf> {
@@ -317,6 +337,25 @@ mod tests {
     use crate::Error;
     use std::fs;
     use std::io::ErrorKind;
+
+    #[cfg(feature = "notify")]
+    #[test]
+    fn changes_match_the_file_or_its_ancestors_and_rescans_match_all() {
+        use super::watch_filter;
+        use notify::event::{AccessKind, Flag};
+        use notify::{Event, EventKind};
+
+        let files = ["/project/note.md".into(), "/project".into()].into();
+        let matches = |event: Event| watch_filter(&Ok(event)).is_some_and(|filter| filter(&files));
+        let edit = |path: &str| Event::new(EventKind::Any).add_path(path.into());
+        assert!(matches(edit("/project/note.md")));
+        assert!(matches(edit("/project")));
+        assert!(!matches(edit("/project/other")));
+        assert!(!matches(edit("/project/note.md.tmp")));
+        assert!(!matches(Event::new(EventKind::Access(AccessKind::Read))));
+        assert!(matches(edit("/project/other").set_flag(Flag::Rescan)));
+        assert!(matches(Event::new(EventKind::Any)));
+    }
 
     #[test]
     fn preview_errors_keep_file_type_size_and_io_distinct() -> anyhow::Result<()> {

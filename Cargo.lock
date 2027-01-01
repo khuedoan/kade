@@ -4821,6 +4821,7 @@ dependencies = [
  "notify",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "notify",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
  "qrcode",

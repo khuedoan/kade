@@ -9,6 +9,15 @@ use std::sync::Arc;
 
 impl Document {
     pub(super) fn live(host: Host, path: Arc<str>, cx: &Context<Self>) -> Self {
+        // GPUI's deterministic scheduler cannot receive wakes from native watcher threads.
+        #[cfg(feature = "visual-tests")]
+        if cx.is_test() {
+            return Self::load(
+                path,
+                move |path, progress| targets::read(&host, path, progress),
+                cx,
+            );
+        }
         let watch = host.watch_file(Arc::clone(&path));
         Self::watch(watch.changes().clone(), Some(watch), host, path, cx)
     }

@@ -28,7 +28,7 @@ data-encoding.workspace = true
 flume = { version = "0.12", default-features = false, features = ["async", "select"] }
 kade-protocol.workspace = true
 kade-session.workspace = true
-kade-paths.workspace = true
+kade-paths = { workspace = true, features = ["notify"] }
 kade-terminal.workspace = true
 portable-pty.workspace = true
 serde = { workspace = true, features = ["derive"] }

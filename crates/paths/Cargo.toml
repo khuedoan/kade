@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 libc.workspace = true
+notify = { version = "8.2.2", optional = true }
 rustix = { workspace = true, features = ["fs", "process"] }
 xdg = "3"
 tempfile.workspace = true

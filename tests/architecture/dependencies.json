@@ -93,6 +93,7 @@
   "kade-paths": [
     "directories",
     "libc",
+    "notify",
     "linux-raw-sys",
     "objc2",
     "objc2-foundation",

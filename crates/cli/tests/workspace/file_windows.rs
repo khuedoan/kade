@@ -162,13 +162,13 @@ fn file_watches_follow_replacement_recreation_and_reconnect() {
     let client = Client::socket(&host.socket).unwrap();
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("note.md");
-    let other = directory.path().join("other");
+    // FSEvents can deliver setup writes after registration. Watch an unchanged file.
+    let other = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
     fs::write(&path, "first").unwrap();
-    fs::write(&other, "other").unwrap();
     let subscribe = || client.watch_file(path.to_str().unwrap().into());
     let first = subscribe();
     let second = subscribe();
-    let unrelated = client.watch_file(other.to_str().unwrap().into());
+    let unrelated = client.watch_file(other.into());
     changed(&first);
     changed(&second);
     changed(&unrelated);

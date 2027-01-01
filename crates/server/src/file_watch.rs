@@ -1,7 +1,7 @@
 //! Share native directory watches across private workspace streams.
 
 use crate::Server;
-use kade_paths::directories::watch_inputs;
+use kade_paths::directories::{watch_filter, watch_inputs};
 use kade_protocol::filesystem::{MAX_WATCH_PATHS, host_path};
 use kade_protocol::frame;
 use kade_transport::local::UnixStream;
@@ -44,21 +44,11 @@ struct Inbox {
 }
 
 fn changed(entries: &Entries, event: &notify::Result<Event>) {
-    if event
-        .as_ref()
-        .is_ok_and(|e| e.kind.is_access() && !e.need_rescan())
-    {
+    let Some(matches) = watch_filter(event) else {
         return;
-    }
+    };
     for (name, entry) in &*entries.lock().expect("file watches") {
-        if event.as_ref().is_ok_and(|e| {
-            !e.need_rescan()
-                && !e.paths.is_empty()
-                && !e
-                    .paths
-                    .iter()
-                    .any(|path| entry.inputs.iter().any(|file| file.starts_with(path)))
-        }) {
+        if !matches(&entry.inputs) {
             continue;
         }
         for client in &entry.clients {

@@ -96,7 +96,7 @@ impl FileView {
 }
 
 impl Document {
-    #[cfg(all(test, feature = "visual-tests"))]
+    #[cfg(feature = "visual-tests")]
     fn load(
         path: Arc<str>,
         read: impl FnOnce(&str, &Sender<u8>) -> anyhow::Result<Vec<u8>> + Send + 'static,

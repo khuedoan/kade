@@ -44,7 +44,7 @@ kade-config = { workspace = true, features = ["lua"] }
 qrcode.workspace = true
 kade-preview.workspace = true
 kade-protocol.workspace = true
-kade-paths.workspace = true
+kade-paths = { workspace = true, features = ["notify"] }
 kade-terminal.workspace = true
 anyhow.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
