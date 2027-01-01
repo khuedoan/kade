@@ -97,6 +97,7 @@ impl Desktop {
         w: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.sidebar.compact_open = false;
         if !self.focus_in_host(view, w, cx, |app, cx| {
             app.try_run(&Command::OpenTab(target), w, cx)
         }) {

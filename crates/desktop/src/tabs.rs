@@ -25,6 +25,7 @@ pub(crate) enum TabSelection {
 
 impl Desktop {
     pub(crate) fn open_selected_tab(&mut self, target: TabSelection, cx: &Context<Self>) {
+        self.sidebar.compact_open = false;
         match target {
             TabSelection::Attached(index) => self.select_tab(index, cx),
             TabSelection::Hosted(id) => {

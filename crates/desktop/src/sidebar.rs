@@ -46,6 +46,8 @@ pub(crate) struct Sidebar {
     tabs_open: bool,
     focus: Option<FocusMode>,
     swipe: Option<Swipe>,
+    compact_pan: Option<Pixels>,
+    pub(crate) compact_open: bool,
 
     /// The pointer is over the controls that hide in Focus Mode.
     pub(crate) edge_controls_visible: bool,
@@ -127,6 +129,34 @@ impl Sidebar {
 
     const fn cancel_swipe(&mut self) {
         self.swipe = None;
+    }
+
+    /// GPUI keeps sending scroll deltas during a fling. Consume each pan only once.
+    pub(crate) fn compact_swipe(&mut self, event: &ScrollEvent) -> Option<bool> {
+        if event.source != gpui::ScrollSource::Touch {
+            return None;
+        }
+        match event.touch_phase {
+            TouchPhase::Started => self.compact_pan = Some(px(0.)),
+            TouchPhase::Moved => (),
+            TouchPhase::Cancelled | TouchPhase::Ended => {
+                self.compact_pan = None;
+                return None;
+            }
+        }
+        let delta = event.delta.pixel_delta(px(1.));
+        if delta.y.abs() >= delta.x.abs() && delta.y != px(0.) {
+            self.compact_pan = None;
+            return None;
+        }
+        let distance = self.compact_pan.as_mut()?;
+        *distance += delta.x;
+        if distance.abs() < px(40.) {
+            return None;
+        }
+        let next = *distance < px(0.);
+        self.compact_pan = None;
+        Some(next)
     }
 
     pub(crate) fn should_toggle(
@@ -274,6 +304,27 @@ mod tests {
             delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
             ..ScrollEvent::default()
         }
+    }
+
+    #[test]
+    fn compact_swipes_ignore_vertical_motion_and_fling_repeats() {
+        let mut list = Sidebar::default();
+        let mut pan = |phase, x, y| {
+            list.compact_swipe(&ScrollEvent {
+                source: gpui::ScrollSource::Touch,
+                delta: ScrollDelta::Pixels(point(px(x), px(y))),
+                ..gesture(phase, x)
+            })
+        };
+        assert_eq!(pan(TouchPhase::Started, -20., 0.), None);
+        assert_eq!(pan(TouchPhase::Moved, -24., 0.), Some(true));
+        assert_eq!(pan(TouchPhase::Moved, -100., 0.), None);
+        assert_eq!(pan(TouchPhase::Started, 10., 30.), None);
+        assert_eq!(pan(TouchPhase::Moved, 50., 0.), None);
+        assert_eq!(pan(TouchPhase::Started, 25., 0.), None);
+        assert_eq!(pan(TouchPhase::Cancelled, 20., 0.), None);
+        assert_eq!(pan(TouchPhase::Moved, 50., 0.), None);
+        assert_eq!(pan(TouchPhase::Started, 50., 0.), Some(false));
     }
 
     #[test]

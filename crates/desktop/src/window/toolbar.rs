@@ -417,7 +417,12 @@ impl Desktop {
             chrome::compact_toolbar(ui)
         };
 
-        let (top, bottom) = metrics::header_padding(height);
+        let mobile = !docked && metrics::TOUCH;
+        let (top, bottom) = if mobile {
+            (0., 0.)
+        } else {
+            metrics::header_padding(height)
+        };
         bar.flex_shrink_0()
             .px(px(TOOLBAR_PADDING))
             .when(cfg!(target_os = "macos"), |bar| {
@@ -453,12 +458,29 @@ impl Desktop {
                     .flex()
                     .items_center()
                     .gap_3()
+                    .when(mobile || self.sidebar.compact_open, |el| {
+                        use chrome::Pressable as _;
+                        let (icon, label) = if self.sidebar.compact_open {
+                            ("x", "Close sidebar")
+                        } else {
+                            ("chevron-left", "Show machines and tabs")
+                        };
+                        el.gap_0().child(
+                            buttons::toolbar_button(ui, "compact-sidebar", icon, label)
+                                .size(px(metrics::TOUCH_TARGET))
+                                .flex_shrink_0()
+                                .bg(rgb(ui.surface))
+                                .on_press(
+                                    cx.listener(|app, _, w, cx| app.toggle_compact_sidebar(w, cx)),
+                                ),
+                        )
+                    })
                     .when(!docked, |el| {
                         el.child(
                             self.tab_selector(cx)
                                 .w_full()
                                 .min_w(px(titlebar::SELECTOR_MIN))
-                                .max_w(px(180.)),
+                                .when(!mobile, |selector| selector.max_w(px(180.))),
                         )
                     })
                     .when(show_window_controls, |el| {
@@ -473,6 +495,7 @@ impl Desktop {
                             self.sidebar_action(ui, tool, tools, cx)
                         } else {
                             self.tool_button(ui, tool, cx)
+                                .when(mobile, |button| button.bg(rgb(ui.surface)))
                         }
                     }))
                     .when(show_window_controls && !docked, |el| {

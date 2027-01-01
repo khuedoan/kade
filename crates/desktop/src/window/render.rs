@@ -117,6 +117,11 @@ impl Desktop {
                 Vec::new()
             };
 
+        if compact && self.sidebar.compact_open {
+            let toolbar = self.toolbar(Some(window_width), w, cx);
+            return self.tab_sidebar(window_width, toolbar, w, cx).h_full();
+        }
+
         if !docked && self.overlay.sidebar_filter_palette().is_some() {
             self.overlay
                 .dismiss_palette(&mut self.workspace, &mut self.input);
@@ -207,6 +212,59 @@ impl Desktop {
             });
 
         self.pane_drag_controls(content, cx)
+    }
+
+    pub(super) fn toggle_compact_sidebar(&mut self, w: &Window, cx: &mut Context<Self>) {
+        w.dismiss_virtual_keyboard();
+        self.overlay
+            .dismiss_palette(&mut self.workspace, &mut self.input);
+        self.machines.set_activity_sidebar(false, cx);
+        self.sidebar.compact_open = !self.sidebar.compact_open;
+        self.sidebar.request_tab_reveal();
+        cx.notify();
+    }
+
+    fn pinch_overview(&mut self, event: &gpui::PinchEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(scale) = self.overlay.finish_pinch(event.phase, event.delta) else {
+            return;
+        };
+        if self.overlay.palette.is_some()
+            || self.overlay.close_review.is_some()
+            || self.previews.file_dialog_open(&self.input)
+            || self.input.drag.pane.is_some()
+        {
+            return;
+        }
+        // A quarter change in finger spacing distinguishes a pinch from a two-finger pan.
+        if scale <= 0.75 && self.overlay.tab_overview.is_none() && !self.sidebar.compact_open {
+            w.dismiss_virtual_keyboard();
+            self.run(&Builtin::TabOverview.into(), w, cx);
+        } else if scale >= 1.25 && self.overlay.tab_overview.is_some() {
+            self.overlay.tab_overview = None;
+            cx.notify();
+        }
+    }
+
+    fn swipe_compact(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.input.drag.pane.is_some()
+            || self.overlay.palette.is_some()
+            || self.previews.file_dialog_open(&self.input)
+        {
+            return;
+        }
+        let Some(next) = self.sidebar.compact_swipe(event) else {
+            return;
+        };
+        let bounds = w.fully_visible_bounds();
+        let header = event.position.y < bounds.origin.y + px(chrome::COMPACT_TOOLBAR_HEIGHT);
+        let tabs = header || self.workspace.display_layout().ordered_panes().len() <= 1;
+        let action = match (tabs, next) {
+            (true, true) => Builtin::NextTab,
+            (true, false) => Builtin::PreviousTab,
+            (false, true) => Builtin::NextPane,
+            (false, false) => Builtin::PreviousPane,
+        };
+        self.run(&action.into(), w, cx);
     }
 
     fn swipe_sidebar(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -332,6 +390,10 @@ impl Desktop {
             .bg(rgb(ui.canvas))
             .text_color(rgb(ui.text))
             .track_focus(&self.focus)
+            .when(
+                cfg!(any(target_os = "ios", target_os = "android")),
+                |root| root.on_pinch(cx.listener(Self::pinch_overview)),
+            )
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up));
 
@@ -352,6 +414,9 @@ impl Desktop {
 
         let window_width = Self::window_width(w);
         let compact = self.sidebar.compact_layout(window_width);
+        if !compact {
+            self.sidebar.compact_open = false;
+        }
         if !self.sidebar.can_dock_sidebar(window_width) {
             self.cancel_sidebar_resize();
         }
@@ -399,6 +464,29 @@ impl Desktop {
                 self.settings.config.workspace.sidebar_swipe && !compact,
                 |root| root.on_scroll(cx.listener(Self::swipe_sidebar)),
             )
+            .when(compact && !self.sidebar.compact_open, |root| {
+                root.on_scroll(cx.listener(Self::swipe_compact))
+            })
+            .when(
+                compact
+                    && self.settings.config.workspace.sidebar_swipe
+                    && !self.previews.file_dialog_open(&self.input),
+                |root| {
+                    root.on_back_gesture(cx.listener(
+                        |app, event: &gpui::BackGestureEvent, w, cx| {
+                            if event.phase == gpui::BackGesturePhase::Committed {
+                                if app.overlay.palette.is_some() {
+                                    app.overlay
+                                        .dismiss_palette(&mut app.workspace, &mut app.input);
+                                    cx.notify();
+                                } else {
+                                    app.toggle_compact_sidebar(w, cx);
+                                }
+                            }
+                        },
+                    ))
+                },
+            )
             .children(self.command_menu(w, cx));
 
         let workspace = self.notices(workspace, window_width, size.1, cx);
@@ -432,6 +520,10 @@ impl Settings {
 
 impl Render for Desktop {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if chrome::metrics::TOUCH {
+            // GPUI's text_sm is 0.875 rem. Match labels specified in logical pixels.
+            w.set_rem_size(px(chrome::metrics::LABEL / 0.875));
+        }
         self.present_queued_feedback(cx);
         self.feedback.displayed_undo = self.undo_notice(cx);
         let root = self
@@ -444,7 +536,3 @@ impl Render for Desktop {
         root
     }
 }
-        if chrome::metrics::TOUCH {
-            // GPUI's text_sm is 0.875 rem. Match labels specified in logical pixels.
-            w.set_rem_size(px(chrome::metrics::LABEL / 0.875));
-        }

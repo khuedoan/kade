@@ -88,7 +88,10 @@ impl Dispatch<'_, '_> {
             TabOverview => self.apply(Workspace, |app, _, _| app.open_tab_overview()),
             NewTab => {
                 ensure(workspace.can_add_tab() && connected)?;
-                self.apply(Workspace, |app, _, cx| app.new_tab(None, cx))
+                self.apply(Workspace, |app, _, cx| {
+                    app.sidebar.compact_open = false;
+                    app.new_tab(None, cx);
+                })
             }
             OpenTabWindow => {
                 let id = require(workspace.active_editor().filter(|_| active))?.id;
@@ -443,13 +446,13 @@ impl Dispatch<'_, '_> {
                 self.apply(Workspace, |app, _, cx| app.toggle_sidebar(cx))
             }
             ToggleActivitySidebar => {
-                ensure(app.sidebar.can_dock_sidebar(width))?;
+                ensure(app.sidebar.can_dock_sidebar(width) || app.sidebar.compact_open)?;
                 self.apply(Workspace, |app, _, cx| {
                     app.show_sidebar(!app.machines.activity_sidebar_open(cx), cx);
                 })
             }
             FilterSidebar => {
-                ensure(app.sidebar.can_dock_sidebar(width))?;
+                ensure(app.sidebar.can_dock_sidebar(width) || app.sidebar.compact_open)?;
                 self.apply(Workspace, |app, _, cx| app.filter_sidebar(cx))
             }
             ToggleFocusMode => self.apply(Workspace, |app, _, _| {
@@ -549,7 +552,9 @@ impl Desktop {
 
     fn show_sidebar(&mut self, activity: bool, cx: &mut Context<Self>) {
         self.machines.set_activity_sidebar(activity, cx);
-        self.sidebar.open_tabs(&self.settings, &mut self.workspace);
+        if !self.sidebar.compact_open {
+            self.sidebar.open_tabs(&self.settings, &mut self.workspace);
+        }
     }
 
     fn filter_sidebar(&mut self, cx: &mut Context<Self>) {
