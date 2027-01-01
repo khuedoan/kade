@@ -1,7 +1,5 @@
-mod hotkeys;
 mod link;
 
-pub(crate) use self::hotkeys::check_hotkeys;
 pub(crate) use self::link::{SessionLink, register_links, serve_links};
 use crate::actions::shortcuts::Shortcuts;
 use crate::hosts::{HostDeck, RemoteConnections};
@@ -116,21 +114,8 @@ fn front_window(cx: &App) -> Option<WindowHandle<HostDeck>> {
         .find_map(|window| window.downcast::<HostDeck>())
 }
 
-fn is_active(cx: &App) -> bool {
-    let mtm = MainThreadMarker::new().expect("GPUI runs on the main thread");
-    NSApplication::sharedApplication(mtm).isActive() && cx.active_window().is_some()
-}
-
 pub(crate) fn reopen(cx: &mut App) {
     Activate(None).run(cx);
-}
-
-fn toggle_visibility(cx: &mut App) {
-    if front_window(cx).is_some() && is_active(cx) {
-        cx.hide();
-    } else {
-        Activate(None).run(cx);
-    }
 }
 
 impl Activate {
@@ -150,9 +135,7 @@ impl Activate {
     }
 
     fn after_reopen(window: WindowHandle<HostDeck>, action: Option<Builtin>, cx: &mut App) {
-        let Some(command @ (Builtin::NewTab | Builtin::NewSession | Builtin::QuickTerminal)) =
-            action
-        else {
+        let Some(command @ (Builtin::NewTab | Builtin::NewSession)) = action else {
             return Self::show(window, action, cx);
         };
         Self::show(window, None, cx);
@@ -183,18 +166,11 @@ impl Activate {
     }
 
     fn show(window: WindowHandle<HostDeck>, action: Option<Builtin>, cx: &mut App) {
-        let active = action == Some(Builtin::QuickTerminal) && is_active(cx);
         cx.activate(true);
         HostDeck::defer(window, cx, move |deck, w, cx| {
             w.activate_window();
             if let Some(action) = action {
                 deck.active(cx).update(cx, |app, cx| {
-                    if action == Builtin::QuickTerminal
-                        && !active
-                        && app.workspace.quick_terminal_active()
-                    {
-                        return;
-                    }
                     app.menu_command(&MenuCommand(action), w, cx);
                 });
             }
@@ -255,20 +231,13 @@ impl MenuBar {
     }
 }
 
-pub(crate) fn configure(
-    cx: &mut App,
-    settings: &Workspace,
-    shortcuts: &Shortcuts,
-) -> anyhow::Result<()> {
-    hotkeys::apply(settings, cx)?;
+pub(crate) fn configure(cx: &mut App, settings: &Workspace, shortcuts: &Shortcuts) {
     set_menus(cx, shortcuts);
     MenuBar::update(cx, settings.macos_icon);
-    Ok(())
 }
 
 pub(crate) fn install(cx: &mut App) {
     update_motion_preference(cx);
-    hotkeys::install(cx);
     cx.on_action(Activate::run);
 
     cx.on_action(|_: &Quit, cx| cx.quit());
@@ -456,7 +425,6 @@ fn set_dock_menu(cx: &App) {
     let launch = |label: &'static str, action| MenuItem::action(label, Activate(Some(action)));
     cx.set_dock_menu(vec![
         MenuItem::action("Show Kade", Activate(None)),
-        launch("Quick Terminal", Builtin::QuickTerminal),
         Separator,
         launch("New Window", Builtin::NewWindow),
         launch("New Tab", Builtin::NewTab),

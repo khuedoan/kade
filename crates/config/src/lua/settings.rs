@@ -161,8 +161,6 @@ type States = BTreeMap<String, bool>;
 
 settings!(Workspace, "workspace", {
     pub macos_icon: MacIcon => choice,
-    pub toggle_visibility_shortcut: Option<String> => global_shortcut,
-    pub quick_terminal_shortcut: Option<String> => global_shortcut,
 
     pub last_tab_action: LastTabAction => choice,
     pub tab_title: TabTitle => choice,
@@ -251,24 +249,6 @@ fn number(value: &Value, min: f64, max: f64) -> Result<Option<f32>> {
         .ok_or(Error::Number(min, max))?;
 
     Ok(Some(n as f32))
-}
-
-fn global_shortcut(value: &Value) -> Result<Option<String>> {
-    use crate::key::{Chord, Key, Modifiers, media_code};
-
-    let shortcut = lua::string(value)?;
-    let expected = Error::Constraint("Use one keyboard shortcut with cmd, ctrl or alt");
-    if let Ok(Chord {
-        modifiers,
-        key: Key::Logical(name),
-    }) = Chord::raw(&shortcut)
-        && modifiers.intersects(Modifiers::PLATFORM | Modifiers::CONTROL | Modifiers::ALT)
-        && media_code(&name).is_none()
-    {
-        Ok(Some(shortcut))
-    } else {
-        Err(expected)
-    }
 }
 
 fn directory(value: &Value) -> Result<Option<String>> {

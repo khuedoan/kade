@@ -21,8 +21,6 @@ where you run the agents. See [Install agent hooks](cli.md#set-up-coding-agents)
 
 When you connect to a machine for the first time, wait for the terminal screen before you type. Kade can hold early keystrokes for a new first local shell or a saved pane. It sends them only after it confirms the terminal. If Kade shows **Startup input discarded**, wait for the screen, check the machine and pane, press **Esc**, and retype the full command. This keeps part of a command from going to the wrong shell.
 
-Use **Toggle quick terminal** to open a scratch terminal on the active host. Run the command again to return to your work. The scratch shell keeps running. You can bind the command to a [shortcut](configuration.md#shortcuts-and-actions) inside Kade.
-
 Use **Move pane to new tab** to give a running program its own tab.
 
 Drag the edge between the sidebar and the terminal to resize the sidebar. The panes resize as you drag. Press **Escape** to cancel. Double-click the edge to restore the [configured width](configuration.md#resize-the-sidebar) or the default width.

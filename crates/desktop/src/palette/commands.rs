@@ -59,9 +59,7 @@ fn command_icon(command: &Command) -> &'static str {
         Command::Action(Builtin::TabOverview)
         | Command::OpenTab(_)
         | Command::OpenHostTab { .. } => "layout-grid",
-        Command::Action(Builtin::NewTerminal | Builtin::QuickTerminal) | Command::FocusPane(_) => {
-            "terminal"
-        }
+        Command::Action(Builtin::NewTerminal) | Command::FocusPane(_) => "terminal",
         Command::Action(
             Builtin::Activity
             | Builtin::ActivitySession

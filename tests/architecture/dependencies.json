@@ -51,7 +51,6 @@
     "anyhow",
     "async-channel",
     "block2",
-    "global-hotkey",
     "gpui",
     "gpui_platform",
     "gpui_platform_linux",
@@ -93,8 +92,8 @@
   "kade-paths": [
     "directories",
     "libc",
-    "notify",
     "linux-raw-sys",
+    "notify",
     "objc2",
     "objc2-foundation",
     "rustix",

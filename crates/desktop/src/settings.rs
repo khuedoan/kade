@@ -51,8 +51,7 @@ fn parse_source(source: &Source) -> Result<(Config, Shortcuts)> {
         Source::Lua(source) => parse_lua(source).context("Invalid config.lua")?,
     };
     shortcuts.install_defaults(Command::from)?;
-    #[cfg(target_os = "macos")]
-    platform::macos::check_hotkeys(&config.workspace)?;
+
     Ok((config, shortcuts))
 }
 
@@ -175,11 +174,9 @@ fn read_settings() -> Result<Source, String> {
 
 fn apply_settings(result: Result<Prepared, String>, cx: &mut App) {
     #[cfg(target_os = "macos")]
-    let result = result.and_then(|prepared| {
-        platform::macos::configure(cx, &prepared.workspace, &prepared.shortcuts)
-            .map(|()| prepared)
-            .map_err(|error| format!("{error:#}"))
-    });
+    if let Ok(prepared) = &result {
+        platform::macos::configure(cx, &prepared.workspace, &prepared.shortcuts);
+    }
     cx.global_mut::<Loaded>().replace(result);
 }
 

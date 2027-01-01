@@ -233,13 +233,6 @@ const fn outcome(command: Builtin) -> Contract {
 
     match command {
         OpenCommandPalette => picker("terminal focused", "command search focused"),
-        QuickTerminal => super::local(
-            "quick terminal hidden",
-            Window.shows("quick terminal visible"),
-        )
-        .moving(Motion::Animation)
-        .keeping(&[Native]),
-
         ConnectToHost => picker("local tab", "ticket field focused"),
         RemoteHosts => picker("saved hosts", "host list visible"),
         ForgetSavedHost => picker("saved hosts", "forget host picker visible"),

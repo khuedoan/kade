@@ -142,7 +142,6 @@ const fn platform(default: Keys, mac: Keys) -> Keys {
 
 commands! {
     OpenCommandPalette "palette.open" [Client] = "Open command palette" => platform(&["Alt Shift ;", "Alt P"], &["Cmd Shift ;", "Cmd Shift P"]),
-    QuickTerminal "terminal.toggle_quick" = "Toggle quick terminal",
 
     ConnectToHost "host.add" = "Add a machine" search ["connect to host", "pair device", "add host", "invite code", "ssh"],
     RemoteHosts "host.manage" = "Manage machines" search ["remote hosts", "address book", "saved hosts"],

@@ -477,7 +477,6 @@ impl Dispatch<'_, '_> {
                 self.apply(Workspace, |app, _, cx| app.show_project_agents(cx))
             }
 
-            QuickTerminal => self.apply(Workspace, |app, _, cx| app.toggle_quick_terminal(cx)),
             OpenCommandPalette => self.apply(KeepPalette, |app, _, cx| app.toggle_palette(cx)),
             IncreaseFontSize => self.apply(WindowOnly, |Desktop { settings, .. }, _, _| {
                 settings.adjust_font(1);

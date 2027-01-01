@@ -602,51 +602,6 @@ fn undo(rig: &Rig, first: &PaneShell, second: &PaneShell) -> Result<()> {
 
 #[test]
 #[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
-fn desktop_quick_terminal_keeps_its_session_until_the_host_confirms_the_tab() -> Result<()> {
-    let mut rig = Rig::with_host()?;
-    let _services = rig.enable_accessibility()?;
-    rig.write_config(
-        r#"return {shortcuts = {bindings = {["ctrl+alt+j"] = "terminal.toggle_quick"}}}"#,
-    )?;
-
-    let (_app, _) = rig.open_host()?;
-    let main = rig.shell_pid("the main terminal is ready")?;
-
-    let session = rig.create_empty_session("Notes")?;
-    rig.display.keys(&["alt+t"])?;
-    let first = rig.pane_shell("the first session tab is ready")?;
-    assert_ne!(first.pid, main);
-
-    let toggle = "ctrl+alt+j";
-    super::while_paused(rig.host.as_ref().context("Missing host")?, || {
-        rig.display.keys(&[toggle, toggle, toggle, "alt+p"])?;
-        rig.accessible(&["Find commands, tabs, panes, or hosts…"])?;
-        rig.display.keys(&["Escape"])
-    })?;
-
-    let scratch = rig.pane_shell("the quick terminal is ready")?;
-    assert_ne!(scratch.pid, first.pid);
-    rig.display.keys(&["alt+1"])?;
-    assert_eq!(rig.pane_shell("the tab shortcut stays in Notes")?, first);
-    ensure!(rig.saved_view(|view| view.preferences.session_scope == Some(session))?);
-
-    rig.display.keys(&[toggle])?;
-    assert_eq!(
-        rig.pane_shell("the quick terminal keeps its shell")?,
-        scratch
-    );
-
-    rig.display.keys(&[toggle])?;
-    assert_eq!(
-        rig.pane_shell("the shortcut returns to the session")?,
-        first
-    );
-
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
 fn desktop_closing_sibling_tabs_respects_a_pending_session() -> Result<()> {
     let mut rig = Rig::with_host()?;
     let _services = rig.enable_accessibility()?;
@@ -703,51 +658,22 @@ fn desktop_closing_sibling_tabs_respects_a_pending_session() -> Result<()> {
 
 #[test]
 #[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
-fn desktop_focus_history_and_quick_terminal_restore_the_session_filter() -> Result<()> {
+fn desktop_focus_history_restores_the_session_filter() -> Result<()> {
     let mut rig = Rig::with_host()?;
     let _services = rig.enable_accessibility()?;
-    rig.write_config(
-        r#"return {shortcuts = {bindings = {["ctrl+alt+j"] = "terminal.toggle_quick"}}}"#,
-    )?;
-
     let (_app, window) = rig.open_host()?;
     let main = rig.pane_shell("the ungrouped shell is ready")?;
-    let toggle = "ctrl+alt+j";
-    rig.display.keys(&[toggle])?;
-    let scratch = rig.pane_shell("the quick terminal is ready")?;
-    assert_ne!(scratch, main);
-
     let session = rig.create_empty_session("Release")?;
-    rig.display.keys(&[toggle])?;
-    assert_eq!(
-        rig.pane_shell("show the quick terminal from Release")?,
-        scratch
-    );
-
-    rig.display.keys(&[toggle])?;
-    fixture::until("the empty session is visible again", || {
-        rig.saved_view(|view| view.preferences.session_scope == Some(session))
-    })?;
-
     rig.display.keys(&["alt+t"])?;
     let work = rig.pane_shell("the session tab is ready")?;
     assert_ne!(work, main);
-    assert_ne!(work, scratch);
-
-    for (back, forward) in [("alt+u", "alt+i"), (toggle, toggle)] {
-        rig.display.keys(&[back])?;
-        assert_eq!(
-            rig.pane_shell("visit the ungrouped quick terminal")?,
-            scratch,
-            "{back}"
-        );
-
-        rig.display.keys(&[forward])?;
-        assert_eq!(rig.pane_shell("return to the same tab")?, work, "{forward}");
-        rig.display.keys(&["alt+1"])?;
-        assert_eq!(rig.pane_shell("Alt+1 stays in Release")?, work, "{forward}");
-        ensure!(rig.saved_view(|view| view.preferences.session_scope == Some(session))?);
-    }
+    rig.display.keys(&["alt+u"])?;
+    assert_eq!(rig.pane_shell("visit the ungrouped shell")?, main);
+    rig.display.keys(&["alt+i"])?;
+    assert_eq!(rig.pane_shell("return to the same tab")?, work);
+    rig.display.keys(&["alt+1"])?;
+    assert_eq!(rig.pane_shell("Alt+1 stays in Release")?, work);
+    ensure!(rig.saved_view(|view| view.preferences.session_scope == Some(session))?);
 
     rig.pick_session(window, "All tabs")?;
     rig.display.keys(&["alt+1"])?;

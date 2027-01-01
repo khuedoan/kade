@@ -54,28 +54,10 @@ This setting applies to typing in a terminal pane.
 
 ## Dock and menu bar
 
-Control-click Kade in the Dock to bring a window forward, toggle the quick terminal,
+Control-click Kade in the Dock to bring a window forward,
 create a tab or session, or add and manage machines. Set `workspace.macos_icon`
 to `"dock"` (default), `"menu_bar"` or `"both"`. Menu bar mode removes Kade from
 the Dock and Cmd+Tab. The terminal icon in the menu bar opens the same commands.
-
-## Global keyboard shortcuts
-
-Global shortcuts work while another app is active. They are off by default.
-
-```lua
-return {
-    workspace = {
-        macos_icon = "both",
-        toggle_visibility_shortcut = "ctrl+cmd+k",
-        quick_terminal_shortcut = "ctrl+cmd+t",
-    },
-}
-```
-
-Use one key with Cmd, Ctrl or Alt. The two shortcuts must be different.
-Save the file to apply changes. Remove a setting to release its shortcut.
-If another app owns a shortcut, Kade keeps the last working settings.
 
 ## Links
 

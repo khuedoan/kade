@@ -31,7 +31,11 @@ Remove `terminal.cursor_effect`, `terminal.cursor_effect_motion`,
 from older configurations. Use [cursor style and blink](themes.md#set-the-cursor)
 to control the standard terminal cursor.
 
-Remove bindings for `help.getting_started`, `diagnostics.open`, and
+Remove `macos_activity_badge`, `badge_states`, `toggle_visibility_shortcut`, and
+`quick_terminal_shortcut` from the `workspace` table. Use a regular tab for
+a scratch shell. Shortcuts in `shortcuts.bindings` work while Kade has focus.
+
+Remove bindings for `terminal.toggle_quick`, `help.getting_started`, `diagnostics.open`, and
 `app.check_for_updates`. These actions no longer exist. Run
 `kade-desktop config check` to validate the file. Use `kade-desktop config show`
 to check the settings and `kade keymap` to check the shortcuts.
@@ -178,7 +182,7 @@ kade keymap ./config.lua
 | `kade config check` | Validates the local file and shortcut targets. Reports host settings and whether a startup command and directory are set. Add `--json` for the path, file status, settings, and diagnostics. |
 | `kade-desktop config check` | Validates the desktop configuration and shortcut targets. Reports the source or returns a nonzero exit status on error. |
 | `kade-desktop config show` | Prints JSON with terminal and workspace settings, colors for both system appearances, and the names of Lua actions and panels. The output gives only the count of client control entries. |
-| `keymap` | Prints global shortcuts in `bindings`, shortcuts for each mode in `modes`, and the `once` and `exclusive` flags in `mode_options`. The `show_hints` field controls key hints. |
+| `keymap` | Prints app shortcuts in `bindings`, shortcuts for each mode in `modes`, and the `once` and `exclusive` flags in `mode_options`. The `show_hints` field controls key hints. |
 
 Custom shortcuts replace conflicting defaults. A global binding of `null` passes the key to the terminal. A binding of `null` in an active mode consumes the key.
 

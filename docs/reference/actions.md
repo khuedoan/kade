@@ -128,7 +128,6 @@ Some actions take an argument.
 | `terminal.scroll AMOUNT UNIT` | Scroll by lines or pages | Yes |
 | `terminal.select_all` | Select all scrollback | No |
 | `terminal.take_control` | Take pane control | No |
-| `terminal.toggle_quick` | Toggle quick terminal | No |
 | `terminal.top` | Scroll to top | Yes |
 | `window.close` | Close tab | No |
 | `window.close_left` | Close tabs to the left | No |

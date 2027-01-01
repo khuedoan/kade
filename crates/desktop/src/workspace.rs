@@ -12,7 +12,6 @@ mod host_binding;
 mod hosted_tabs;
 pub(crate) mod movement;
 mod preferences;
-mod quick_terminal;
 mod sessions;
 mod shell;
 pub(crate) mod split_resize;
@@ -24,7 +23,6 @@ mod terminal_input;
 mod undo;
 
 use self::file_panes::{FilePane, Target};
-use self::quick_terminal::QuickTerminal;
 pub(crate) use self::tab_edits::TabEdit;
 use self::tab_edits::TabEdits;
 pub(crate) use self::undo::UndoNotice;
@@ -150,7 +148,6 @@ pub(crate) struct WorkspaceView {
     focus_on_input: Option<PaneId>,
     events: async_channel::Sender<Event>,
     view: View,
-    quick_terminal: Option<QuickTerminal>,
 }
 
 impl WorkspaceView {
@@ -185,7 +182,6 @@ impl WorkspaceView {
             focus_on_input: None,
             events,
             view,
-            quick_terminal: None,
         }
     }
 
