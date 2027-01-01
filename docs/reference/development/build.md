@@ -9,6 +9,15 @@ After a workspace request changes, run `just api-reference`. This updates the re
 
 Run `nix fmt` to format Nix files. Use `just fmt` to format the Rust workspaces and Nix files together.
 
+The `kade-app` package in `crates/app` contains the shared GPUI interface and the platform entry points.
+
+| Command | Result |
+| --- | --- |
+| `nix run .` | Build and start `kade-desktop` with the matching CLI |
+| `just ios` | Build and install Kade on a connected iPhone with Xcode signing |
+| `just ios sim` | Build and start Kade in the iOS Simulator |
+| `just android` | Build and sign a debug APK for ARM64 with the Android SDK and NDK |
+
 On Linux, use Nix to build the release binaries.
 
 ```sh
@@ -52,7 +61,7 @@ translation. The desktop converts these positions to the evdev codes used in
 | Wayland | Evdev code on the original press and each repeat |
 
 Before you remove these patches, verify that GPUI provides equivalent data on
-each backend. Run `cargo test --locked -p kade-desktop --features visual-tests --lib -- scene::bounds::shortcuts record_a_position`
+each backend. Run `cargo test --locked -p kade-app --features visual-tests --lib -- scene::bounds::shortcuts record_a_position`
 in the test shell. On macOS, `just check-display` also sends synthetic AppKit
 events to an offscreen window. Run `just test-desktop` on Linux.
 

@@ -24,7 +24,7 @@ def command(*args):
 
 def build():
     subprocess.run([
-        "cargo", "build", "--locked", "--release", "-p", "kade-desktop",
+        "cargo", "build", "--locked", "--release", "-p", "kade-app",
         "--features", "frame-trace,scene", "--example", "metal",
     ], cwd=ROOT, check=True)
     info = json.loads(command("cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"))

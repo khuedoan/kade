@@ -11,7 +11,7 @@ on:
       - 'crates/protocol/src/**'
       - 'crates/client/src/**'
       - 'crates/terminal/src/**'
-      - 'crates/desktop/src/**'
+      - 'crates/app/src/**'
       - '.github/workflows/simulation.yml'
 
 permissions:

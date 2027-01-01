@@ -64,6 +64,6 @@ Kade is licensed under the [GNU AGPL v3](https://github.com/khuedoan/kade/blob/m
 
 - [GPUI](https://github.com/zed-industries/gpui) ([Apache-2.0](https://github.com/khuedoan/kade/blob/master/nix/gpui/LICENSE-APACHE))
 - [libghostty](https://github.com/ghostty-org/ghostty) (MIT)
-- [Lucide](https://lucide.dev) icons ([ISC and MIT](https://github.com/khuedoan/kade/blob/master/crates/desktop/assets/Lucide-LICENSE))
-- [Fira Mono](https://github.com/mozilla/Fira) ([OFL-1.1](https://github.com/khuedoan/kade/blob/master/crates/desktop/assets/FiraMono-LICENSE))
-- [Fira Code](https://github.com/tonsky/FiraCode) with [Nerd Fonts](https://www.nerdfonts.com) icons ([OFL-1.1](https://github.com/khuedoan/kade/blob/master/crates/desktop/assets/FiraCodeNerdFont-LICENSE))
+- [Lucide](https://lucide.dev) icons ([ISC and MIT](https://github.com/khuedoan/kade/blob/master/crates/app/assets/Lucide-LICENSE))
+- [Fira Mono](https://github.com/mozilla/Fira) ([OFL-1.1](https://github.com/khuedoan/kade/blob/master/crates/app/assets/FiraMono-LICENSE))
+- [Fira Code](https://github.com/tonsky/FiraCode) with [Nerd Fonts](https://www.nerdfonts.com) icons ([OFL-1.1](https://github.com/khuedoan/kade/blob/master/crates/app/assets/FiraCodeNerdFont-LICENSE))

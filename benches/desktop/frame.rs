@@ -5,7 +5,7 @@ use gpui::{
     App, BenchAppContext, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point,
 };
 use kade_client::PaneId;
-use kade_desktop::scene::{Builtin, Driver, Workspace};
+use kade_app::scene::{Builtin, Driver, Workspace};
 use std::fmt;
 use std::sync::Arc;
 

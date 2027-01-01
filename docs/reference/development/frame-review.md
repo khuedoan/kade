@@ -16,14 +16,14 @@ From the repository root, capture to an empty folder with the native renderer.
 
 ```sh
 frames=$(mktemp -d)
-SEED=0 KADE_FRAME_DIR="$frames" cargo test --locked -p kade-desktop --features visual-tests --test visual
+SEED=0 KADE_FRAME_DIR="$frames" cargo test --locked -p kade-app --features visual-tests --test visual
 ```
 
 Replay a saved folder on either platform. Set the platform to the **source**
 of the PNGs. This path returns before opening a window or creating a renderer.
 
 ```sh
-KADE_FRAME_REPLAY="$frames" KADE_FRAME_PLATFORM=macos cargo test --locked -p kade-desktop --features visual-tests --test visual
+KADE_FRAME_REPLAY="$frames" KADE_FRAME_PLATFORM=macos cargo test --locked -p kade-app --features visual-tests --test visual
 ```
 
 Use `linux` for Linux captures. Set `KADE_FRAME_CASE=light-125` to inspect one

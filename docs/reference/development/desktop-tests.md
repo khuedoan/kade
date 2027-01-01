@@ -3,8 +3,8 @@
 Start at the command, pointer action or key press. Identify the state owner and the visible result. Reproduce the issue on the smallest test surface that can observe it.
 
 - Use the Rust tests beside a state owner for deterministic logic.
-- Use `crates/desktop/src/scene/` to drive the real view with a simulated host. Inspect the layout and the bytes sent to each pane. Include the frame before a delayed reply.
-- Use `crates/desktop/tests/desktop-e2e/` for Wayland input, clipboard, process and connection tests.
+- Use `crates/app/src/scene/` to drive the real view with a simulated host. Inspect the layout and the bytes sent to each pane. Include the frame before a delayed reply.
+- Use `crates/app/tests/desktop-e2e/` for Wayland input, clipboard, process and connection tests.
 - Use `just test-frames` for native paint and replay. Follow the [frame review procedure](frame-review.md) before changing a reference image.
 
 ## Reproduce a scheduling failure
@@ -12,7 +12,7 @@ Start at the command, pointer action or key press. Identify the state owner and 
 Record the test name and the failing seed. Use the test shell from the repository root.
 
 ```sh
-SEED=12 ITERATIONS=1 nix develop .#test --command cargo test --locked -p kade-desktop --features visual-tests --lib find_follows_the_width_threshold_in_both_directions
+SEED=12 ITERATIONS=1 nix develop .#test --command cargo test --locked -p kade-app --features visual-tests --lib find_follows_the_width_threshold_in_both_directions
 ```
 
 Replace the seed and filter with the failing case. Check the number of tests that ran. Reproduce with one iteration before increasing the count. Keep the seed fixed while you trace which task owns the next update.

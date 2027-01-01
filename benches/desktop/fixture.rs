@@ -5,7 +5,7 @@ use gpui::{
     Window, WindowBounds, WindowHandle, WindowOptions, px, size,
 };
 use kade_client::PaneId;
-use kade_desktop::scene::{self, Builtin, Driver, HostEvent, State, TerminalEvent, Workspace};
+use kade_app::scene::{self, Builtin, Driver, HostEvent, State, TerminalEvent, Workspace};
 use kade_protocol::api::session::Direction;
 use kade_protocol::api::window::SplitDirection;
 use std::thread;
@@ -14,7 +14,7 @@ const WIDTH: f32 = 1320.;
 const HEIGHT: f32 = 840.;
 
 pub(super) fn prepare(cx: &mut BenchAppContext) {
-    cx.set_asset_source(kade_desktop::Icons);
+    cx.set_asset_source(kade_app::Icons);
     cx.update(|cx| {
         scene::prepare(cx);
         scene::configure(

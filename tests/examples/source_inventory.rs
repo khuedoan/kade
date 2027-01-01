@@ -229,13 +229,13 @@ mod tests {
     fn support_paths_keep_a_row_but_have_no_production_lines() {
         for (package, suffix, production) in [
             ("server", "src/tests.rs", 0),
-            ("desktop", "src/scene/button.rs", 0),
-            ("desktop", "src/window/frame_recorder.rs", 0),
-            ("desktop", "src/ui_trace.rs", 0),
-            ("desktop", "src/ui_trace/metal.rs", 0),
+            ("app", "src/scene/button.rs", 0),
+            ("app", "src/window/frame_recorder.rs", 0),
+            ("app", "src/ui_trace.rs", 0),
+            ("app", "src/ui_trace/metal.rs", 0),
             ("terminal", "src/fixtures/scroll.rs", 0),
             ("server", "build.rs", 3),
-            ("desktop", "src/scene_graph.rs", 3),
+            ("app", "src/scene_graph.rs", 3),
         ] {
             let path = format!("crates/{package}/{suffix}");
             assert_eq!(

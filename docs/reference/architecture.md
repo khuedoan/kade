@@ -137,8 +137,7 @@ A part of Kade gets its own crate if it keeps a large dependency out of other co
 | `preview` | File content decoding, syntax highlighting and image conversion. |
 | `config` | Key definitions, command IDs and colors. Enable the `lua` feature to read configuration files, bind shortcuts and run callbacks. |
 | `kade-cli` | The CLI, Lua scripts and the workspace server entry point. Linux and macOS also support the network publisher. |
-| `kade-desktop` | The GPUI application, including controls, terminal painting and bundled assets. It starts the matching CLI with `host --desktop` when this computer needs a server. |
-| `kade-mobile` | The iPhone and Android entry points for the same GPUI workspace. |
+| `kade-app` | The shared desktop, iOS and Android GPUI application, including controls, terminal painting and bundled assets. It starts the matching CLI with `host --desktop` when this computer needs a server. |
 
 | Change | Owner | Boundary |
 |---|---|---|
@@ -183,7 +182,7 @@ A part of Kade gets its own crate if it keeps a large dependency out of other co
 
 The host ends a synchronized output hold after one second, even without a viewer. It sends an empty output frame so the timeout advances the replay cursor without inserting bytes into a partial escape sequence. A new viewer receives the released screen. The desktop keeps its own timeout in case the connection stalls.
 
-Desktop paths in this table start at `crates/desktop/src/`. Other paths start at
+Desktop paths in this table start at `crates/app/src/`. Other paths start at
 `crates/`. See [Code style and review](development/code-style.md) before changing the
 boundary. Check [the dependency rules](development/verification.md#source-boundaries)
 afterward.

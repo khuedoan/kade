@@ -62,7 +62,7 @@ and calls together. Leave no blank line just inside a block.
 - Separate functions and types by one blank line. Keep documentation and attributes
   with their definition.
 
-In [upload_batch](https://github.com/khuedoan/kade/blob/master/crates/desktop/src/blocks/preview/upload.rs),
+In [upload_batch](https://github.com/khuedoan/kade/blob/master/crates/app/src/blocks/preview/upload.rs),
 validate the full selection, prepare progress reporting, upload each file, then
 return the paths. A gap marks each change of purpose. In
 [signature](https://github.com/khuedoan/kade/blob/master/crates/server/src/programs/resume.rs),
@@ -74,10 +74,10 @@ at normal size and with the squint test.
 
 | Decision | Where to read it |
 |---|---|
-| A gesture has one active state | [PaneDrag](https://github.com/khuedoan/kade/blob/master/crates/desktop/src/workspace/drag.rs) |
+| A gesture has one active state | [PaneDrag](https://github.com/khuedoan/kade/blob/master/crates/app/src/workspace/drag.rs) |
 | Rows and columns have explicit names | [GridSize and the wire order](https://github.com/khuedoan/kade/blob/master/crates/protocol/src/terminal/grid_size.rs) |
-| Hosts wrap and history stops at the end | [Cycle and its trace test](https://github.com/khuedoan/kade/blob/master/crates/desktop/src/cycle.rs) |
-| Search ignores saved collapse settings | [Sidebar section selection and tests](https://github.com/khuedoan/kade/blob/master/crates/desktop/src/sidebar/tabs/sections.rs) |
+| Hosts wrap and history stops at the end | [Cycle and its trace test](https://github.com/khuedoan/kade/blob/master/crates/app/src/cycle.rs) |
+| Search ignores saved collapse settings | [Sidebar section selection and tests](https://github.com/khuedoan/kade/blob/master/crates/app/src/sidebar/tabs/sections.rs) |
 | Verify the account before reading its UID | [NixOS account checks](https://github.com/khuedoan/kade/blob/master/nix/accounts.nix) |
 
 ## Independent review

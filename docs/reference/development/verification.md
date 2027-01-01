@@ -86,7 +86,7 @@ This run covers the Linux builds. Use a native macOS build to check Metal, keybo
 
 Run `nix develop .#tools --command just test-window` from a full checkout. On a Mac, use a graphical login and Xcode with the Metal toolchain. The test opens a visible Kade window. On Linux, it uses a private Wayland display.
 
-The [window test](https://github.com/khuedoan/kade/blob/master/crates/desktop/tests/desktop-e2e/desktop/window.rs) gives Kade a temporary home. A command starts in a directory with a space in its name. The test waits for a frame, checks the grid size against `stty size`, and checks the cursor position after a wide character and a combining mark. It requires a second frame and a clean exit. On macOS, the test checks that the app stays open after the last window closes. It then sends Quit to the test app. A frame submission does not establish when a physical display showed the text.
+The [window test](https://github.com/khuedoan/kade/blob/master/crates/app/tests/desktop-e2e/desktop/window.rs) gives Kade a temporary home. A command starts in a directory with a space in its name. The test waits for a frame, checks the grid size against `stty size`, and checks the cursor position after a wide character and a combining mark. It requires a second frame and a clean exit. On macOS, the test checks that the app stays open after the last window closes. It then sends Quit to the test app. A frame submission does not establish when a physical display showed the text.
 
 The regular Linux desktop suite runs the same command and checks the output color in the captured window. Run `test-window` separately to check the frame trace.
 
@@ -210,7 +210,7 @@ Use the release build with `frame-trace` to measure input, drawing, and frame su
 
 ```sh
 trace=$(mktemp -t kade-trace)
-KADE_UI_TRACE="$trace" nix develop .#test --command cargo run --locked --release -p kade-desktop --features frame-trace --bin kade-desktop -- --local
+KADE_UI_TRACE="$trace" nix develop .#test --command cargo run --locked --release -p kade-app --features frame-trace --bin kade-desktop -- --local
 ```
 
 Scroll through output, resize a split, then quit Kade. The file at `$trace` contains one JSON record per line. Times use the same monotonic clock and are in nanoseconds.

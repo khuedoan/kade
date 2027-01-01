@@ -6,12 +6,12 @@ desktop:
 [macos]
 mac:
     nix develop .#desktop --command cargo build --locked --release \
-        --package kade-desktop --bin kade-desktop --package kade-cli --bin kade --target-dir "${CARGO_TARGET_DIR:-target}"
-    bash crates/desktop/bundle-mac.sh "${CARGO_TARGET_DIR:-target}/release"
+        --package kade-app --bin kade-desktop --package kade-cli --bin kade --target-dir "${CARGO_TARGET_DIR:-target}"
+    bash crates/app/bundle-mac.sh "${CARGO_TARGET_DIR:-target}/release"
 
 [macos]
 mac-dmg: mac
-    bash crates/desktop/dmg-mac.sh "${CARGO_TARGET_DIR:-target}/release"
+    bash crates/app/dmg-mac.sh "${CARGO_TARGET_DIR:-target}/release"
 
 cli:
     nix develop .#cli --command cargo build --locked --package kade-cli
@@ -50,8 +50,8 @@ check-display:
     nix develop .#test --command cargo exact \
         linux::wayland::window::presentation_state_tests::failure_tracks_whether_the_surface_has_presented \
         linux::wayland::window::presentation_state_tests::only_retry_states_require_presentation \
-        --lib -p kade-desktop -p gpui_platform_linux \
-        --features kade-desktop/visual-tests,kade-desktop/frame-trace -- --test-threads=1
+        --lib -p kade-app -p gpui_platform_linux \
+        --features kade-app/visual-tests,kade-app/frame-trace -- --test-threads=1
 
 [macos]
 check-display: cli
@@ -64,10 +64,10 @@ check-display: cli
         window::display_recovery::tests::wake_without_a_screen_waits_for_reconnection \
         window::tests::display_backing_scale_tracks_the_window_without_a_screen \
         window::tests::display_id_for_screen_handles_missing_metadata \
-        --lib -p kade-desktop -p gpui_platform_macos \
-        --features kade-desktop/visual-tests,kade-desktop/frame-trace -- --test-threads=1
-    nix develop .#test --command cargo test --locked -p kade-desktop --features frame-trace --test macos
-    nix develop .#test --command cargo test --locked -p kade-desktop --features visual-tests --test physical_shortcuts
+        --lib -p kade-app -p gpui_platform_macos \
+        --features kade-app/visual-tests,kade-app/frame-trace -- --test-threads=1
+    nix develop .#test --command cargo test --locked -p kade-app --features frame-trace --test macos
+    nix develop .#test --command cargo test --locked -p kade-app --features visual-tests --test physical_shortcuts
 
 [macos]
 check-metal:
@@ -75,20 +75,20 @@ check-metal:
         drawable_request::tests::drawable_lifecycle \
         drawable_request::tests::rebind_waits_for_old_metal_call_without_claiming_its_result \
         drawable_request::tests::request_only_when_the_scene_needs_a_drawable \
-        --lib -p kade-desktop -p gpui_platform_macos \
-        --features kade-desktop/visual-tests,kade-desktop/frame-trace -- --test-threads=1
+        --lib -p kade-app -p gpui_platform_macos \
+        --features kade-app/visual-tests,kade-app/frame-trace -- --test-threads=1
 
 check-interactions: check-display
-    nix develop .#test --command cargo test --locked -p kade-desktop --lib --bins --test interactions --features visual-tests
+    nix develop .#test --command cargo test --locked -p kade-app --lib --bins --test interactions --features visual-tests
     nix develop .#test --command cargo fmt --manifest-path benches/Cargo.toml --all --check
-    nix develop .#test --command python3 -B crates/desktop/tests/desktop-e2e/desktop/test_soak.py
-    nix develop .#test --command cargo test --locked -p kade-desktop --test rendered_frames
+    nix develop .#test --command python3 -B crates/app/tests/desktop-e2e/desktop/test_soak.py
+    nix develop .#test --command cargo test --locked -p kade-app --test rendered_frames
     nix develop .#test --command python3 -B -m unittest discover -s benches
     nix develop .#test --command python3 -B benches/macos/test_report.py
     nix develop .#test --command cargo run --locked -q -p kade-tests --example bench_features -- benches
 
 test-frames:
-    nix develop .#test --command cargo exact rendered_frames -p kade-desktop --test rendered_frames -- --ignored --nocapture
+    nix develop .#test --command cargo exact rendered_frames -p kade-app --test rendered_frames -- --ignored --nocapture
 
 [unix]
 bench-pty:
@@ -122,11 +122,11 @@ test-desktop: cli
 
 [linux]
 test-window: cli
-    nix develop .#test --command cargo exact desktop::window::desktop_window_runs_a_local_command -p kade-desktop --features frame-trace --test desktop-e2e -- --ignored --nocapture
+    nix develop .#test --command cargo exact desktop::window::desktop_window_runs_a_local_command -p kade-app --features frame-trace --test desktop-e2e -- --ignored --nocapture
 
 [macos]
 test-window: cli check-metal
-    nix develop .#test --command cargo exact window::desktop_window_runs_a_local_command window::deferred_final_frame_reaches_the_screen_without_input window::prefetched_final_frame_reaches_the_screen_without_input -p kade-desktop --features frame-trace --test macos -- --ignored --test-threads=1 --nocapture
+    nix develop .#test --command cargo exact window::desktop_window_runs_a_local_command window::deferred_final_frame_reaches_the_screen_without_input window::prefetched_final_frame_reaches_the_screen_without_input -p kade-app --features frame-trace --test macos -- --ignored --test-threads=1 --nocapture
 
 [macos]
 [positional-arguments]
@@ -135,11 +135,11 @@ measure-metal output *options:
 
 measure-frame-latency samples="6":
     KADE_FRAME_SAMPLES={{quote(samples)}} nix develop .#test --command sh -eu -c '\
-        features=$(cargo tree --locked -p kade-desktop --features frame-trace -e normal,build,dev,features); \
+        features=$(cargo tree --locked -p kade-app --features frame-trace -e normal,build,dev,features); \
         if printf "%s\n" "$features" | grep -F "feature \"test-support\""; then exit 1; fi; \
         cargo build --locked --release -p kade-cli --bin kade; \
         cargo exact frame_latency --config "target.\"cfg(unix)\".runner = [\"timeout\", \"5m\"]" \
-            --release -p kade-desktop --features frame-trace --test desktop-e2e -- --ignored --nocapture'
+            --release -p kade-app --features frame-trace --test desktop-e2e -- --ignored --nocapture'
 
 test-agents claude="claude" pi="pi":
     nix develop .#test --command env KADE_TEST_CLAUDE={{quote(claude)}} KADE_TEST_PI={{quote(pi)}} cargo exact agents::real::offline_conversations --config 'target."cfg(target_os = \"linux\")".runner = ["unshare", "--user", "--map-current-user", "--keep-caps", "--net"]' -p kade-cli --test workspace -- --ignored --nocapture
@@ -178,7 +178,7 @@ check-model: verify-verus prove-models
     nix develop .#test --command bash verification/models.sh replay
 
 test-processes:
-    nix develop .#test --command cargo test --locked -p kade-cli -p kade-desktop --test commands --test skill --test workspace --test reattach --test config --test pairing --test compatibility -- --test-threads=3
+    nix develop .#test --command cargo test --locked -p kade-cli -p kade-app --test commands --test skill --test workspace --test reattach --test config --test pairing --test compatibility -- --test-threads=3
 
 fuzz-protocol seconds="60":
     nix develop .#fuzz --command cargo fuzz run --fuzz-dir verification/fuzz protocol -- -max_len=65575 -max_total_time={{quote(seconds)}}
@@ -207,7 +207,7 @@ test-e2e: check-model test test-desktop test-network test-nixos
 
 [macos]
 ios device="":
-    bash crates/mobile/ios/run.sh {{quote(device)}}
+    bash crates/app/ios/run.sh {{quote(device)}}
 
 android:
-    nix develop .#android --command bash crates/mobile/android/build.sh
+    nix develop .#android --command bash crates/app/android/build.sh

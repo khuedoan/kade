@@ -31,7 +31,7 @@ pub(super) const EXCEPTIONS: &[Exception] = &[
         reason: "CLI integration tests decode the screen with the terminal engine.",
     },
     Exception {
-        package: "kade-desktop",
+        package: "kade-app",
         dependency: "kade-transport",
         target: Some("cfg(target_os = \"linux\")"),
         reason: "Desktop network tests start isolated endpoints.",

@@ -2,7 +2,7 @@
 
 use super::fixture::{self, Fixture};
 use gpui::{App, BenchAppContext, Task, Window};
-use kade_desktop::scene::{GridSize, HostEvent, HostStream, Input, TerminalEvent};
+use kade_app::scene::{GridSize, HostEvent, HostStream, Input, TerminalEvent};
 use kade_protocol::terminal::{CURSOR, Decoder, INITIAL_SIZE, Position};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -27,8 +27,8 @@ open target/release/Kade.app
 Run `nix develop .#tools --command just mac-dmg` to make a disk image for
 local installation. The image contains the signed app and an Applications
 link. If you already have `kade` and `kade-desktop` from the same build, put
-them in one directory. Pass that directory to `crates/desktop/bundle-mac.sh`
-and then to `crates/desktop/dmg-mac.sh`. Command Line Tools can package the
+them in one directory. Pass that directory to `crates/app/bundle-mac.sh`
+and then to `crates/app/dmg-mac.sh`. Command Line Tools can package the
 local app and disk image.
 
 To sign with your own certificate, set `KADE_MAC_SIGN_IDENTITY` before you run the Mac build command.
@@ -37,7 +37,7 @@ For a development run, build both binaries in the same directory. The desktop st
 
 ```sh
 nix develop .#desktop
-cargo build --locked -p kade-cli -p kade-desktop
+cargo build --locked -p kade-cli -p kade-app
 target/debug/kade-desktop
 ```
 

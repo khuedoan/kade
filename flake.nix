@@ -39,7 +39,7 @@
           runDesktop = pkgs.writeShellScript "kade-desktop" ''
             set -e
             target="''${CARGO_TARGET_DIR:-target}"
-            cargo build --release --locked -p kade-cli -p kade-desktop --target-dir "$target"
+            cargo build --release --locked -p kade-cli -p kade-app --target-dir "$target"
             exec "$target/release/kade-desktop" "$@"
           '';
           desktopApp = {

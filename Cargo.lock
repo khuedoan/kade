@@ -4689,6 +4689,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "kade-app"
+version = "0.1.0"
+dependencies = [
+ "android-activity",
+ "anyhow",
+ "async-channel",
+ "data-encoding",
+ "ed25519-dalek",
+ "gpui",
+ "gpui-mobile",
+ "gpui_platform",
+ "gpui_platform_ios",
+ "gpui_platform_linux",
+ "gpui_platform_macos",
+ "image",
+ "jni 0.22.4",
+ "kade-client",
+ "kade-config",
+ "kade-paths",
+ "kade-preview",
+ "kade-protocol",
+ "kade-terminal",
+ "kade-transport",
+ "nix 0.32.0",
+ "notify",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "qrcode",
+ "quircs",
+ "raw-window-handle",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-segmentation",
+ "url",
+ "uuid",
+ "wayland-client",
+ "wayland-protocols-misc",
+ "wayland-protocols-wlr",
+]
+
+[[package]]
 name = "kade-cli"
 version = "0.1.0"
 dependencies = [
@@ -4755,61 +4802,6 @@ dependencies = [
  "mlua",
  "serde",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "kade-desktop"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-channel",
- "data-encoding",
- "ed25519-dalek",
- "gpui",
- "gpui_platform",
- "gpui_platform_linux",
- "gpui_platform_macos",
- "image",
- "kade-client",
- "kade-config",
- "kade-paths",
- "kade-preview",
- "kade-protocol",
- "kade-terminal",
- "kade-transport",
- "nix 0.32.0",
- "notify",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-quartz-core 0.3.2",
- "qrcode",
- "quircs",
- "raw-window-handle",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "unicode-segmentation",
- "url",
- "uuid",
- "wayland-client",
- "wayland-protocols-misc",
- "wayland-protocols-wlr",
-]
-
-[[package]]
-name = "kade-mobile"
-version = "0.1.0"
-dependencies = [
- "android-activity",
- "gpui",
- "gpui-mobile",
- "gpui_platform_ios",
- "jni 0.22.4",
- "kade-desktop",
- "rustls-platform-verifier",
 ]
 
 [[package]]

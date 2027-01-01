@@ -15,7 +15,7 @@ nix develop .#tools --command just replay-session target/session-failure.json
 
 The workspace suite runs 256 cases with seed `1262568517` by default. On failure, Proptest reduces the sequence and the test writes the seed and actions to `target/session-failure.json`. CI saves this file as an artifact. Replay uses the recorded actions directly. The [larger run](https://github.com/khuedoan/kade/blob/master/.github/workflows/simulation.yml) uses the GitHub run ID as its seed. It runs on changes to the session code on `master`. The nightly schedule takes effect when the workflow is on the default branch.
 
-The simulation does not schedule OS threads or run Iroh. The [desktop test](https://github.com/khuedoan/kade/blob/master/crates/desktop/tests/desktop-e2e/desktop/connection.rs) interrupts a real local socket during a snapshot. It checks that the original screen returns and keyboard input reaches the same shell process. Use the network and VM tests for direct connections, relay fallback, and device revocation.
+The simulation does not schedule OS threads or run Iroh. The [desktop test](https://github.com/khuedoan/kade/blob/master/crates/app/tests/desktop-e2e/desktop/connection.rs) interrupts a real local socket during a snapshot. It checks that the original screen returns and keyboard input reaches the same shell process. Use the network and VM tests for direct connections, relay fallback, and device revocation.
 
 ## Pane control
 
@@ -33,7 +33,7 @@ The [Lean model](https://github.com/khuedoan/kade/blob/master/verification/TabId
 
 The [reservation test](https://github.com/khuedoan/kade/blob/master/crates/cli/tests/workspace/reservations.rs) replays ten more traces. It compares the running terminals with the visible catalog to identify each shell held for Undo. It checks that a failed request leaves the tab list and revision unchanged, and that expiry releases the ID for reuse.
 
-The [detach and floating group proofs](https://github.com/khuedoan/kade/blob/master/verification/TabIdentity.lean) check pane membership, rejection of a move to an occupied destination, and the order of panes that remain in a group. They exclude storage and network timing. The [restart scenario](https://github.com/khuedoan/kade/blob/master/crates/cli/tests/workspace/restore.rs) checks the resulting membership over a host socket. The [desktop scenarios](https://github.com/khuedoan/kade/blob/master/crates/desktop/tests/desktop-e2e/desktop/navigation.rs) check shell identity, terminal size, and control after closing the first window. These scenarios are separate from the 84 tab visibility traces.
+The [detach and floating group proofs](https://github.com/khuedoan/kade/blob/master/verification/TabIdentity.lean) check pane membership, rejection of a move to an occupied destination, and the order of panes that remain in a group. They exclude storage and network timing. The [restart scenario](https://github.com/khuedoan/kade/blob/master/crates/cli/tests/workspace/restore.rs) checks the resulting membership over a host socket. The [desktop scenarios](https://github.com/khuedoan/kade/blob/master/crates/app/tests/desktop-e2e/desktop/navigation.rs) check shell identity, terminal size, and control after closing the first window. These scenarios are separate from the 84 tab visibility traces.
 
 Verus checks the reservation predicate used by the host. Lean tests sequences of tab operations. The client represents a live connection with a nonzero generation and checks it again before sending queued input.
 

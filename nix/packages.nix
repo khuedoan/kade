@@ -26,7 +26,7 @@ let
     cargoVendorDir = craneLib.vendorCargoDeps { inherit src; };
     pname = "kade-native";
     version = "0.1.0";
-    cargoExtraArgs = "-p kade-desktop -p kade-cli --locked";
+    cargoExtraArgs = "-p kade-app -p kade-cli --locked";
     nativeBuildInputs = toolchain.terminalTools;
     buildInputs = toolchain.desktopLibs;
     strictDeps = true;
@@ -58,10 +58,10 @@ let
     wrapProgram "$out/bin/kade-desktop" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath native.buildInputs}" \
       --prefix PATH : "${desktopPath}"
-    install -Dm644 "${../crates/desktop/assets/Lucide-LICENSE}" "$out/share/licenses/kade/Lucide.txt"
+    install -Dm644 "${../crates/app/assets/Lucide-LICENSE}" "$out/share/licenses/kade/Lucide.txt"
     install -Dm644 "${toolchain.gpui}/gpui_platform_linux/LICENSE-APACHE" "$out/share/licenses/kade/GPUI.txt"
-    install -Dm644 "${../crates/desktop/assets/FiraMono-LICENSE}" "$out/share/licenses/kade/FiraMono.txt"
-    install -Dm644 "${../crates/desktop/assets/FiraCodeNerdFont-LICENSE}" "$out/share/licenses/kade/FiraCodeNerdFont.txt"
+    install -Dm644 "${../crates/app/assets/FiraMono-LICENSE}" "$out/share/licenses/kade/FiraMono.txt"
+    install -Dm644 "${../crates/app/assets/FiraCodeNerdFont-LICENSE}" "$out/share/licenses/kade/FiraCodeNerdFont.txt"
   '';
 
   updateRevision = ''

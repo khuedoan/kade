@@ -13,7 +13,7 @@ Open a terminal and run these commands.
 git clone --branch dev https://github.com/khuedoan/kade.git
 cd kade
 nix develop .#desktop
-cargo build --locked -p kade-cli -p kade-desktop
+cargo build --locked -p kade-cli -p kade-app
 ```
 
 The build puts `kade` and `kade-desktop` together in `target/debug`.

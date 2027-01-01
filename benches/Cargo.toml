@@ -17,11 +17,13 @@ harness = false
 gpui = { version = "=0.3.0", default-features = false, features = ["bench-support"] }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["bench-support"] }
 kade-client = { path = "../crates/client" }
-kade-desktop = { path = "../crates/desktop", features = ["scene"] }
+kade-app = { path = "../crates/app", features = ["scene"] }
 kade-protocol = { path = "../crates/protocol" }
 
 [patch.crates-io]
 gpui = { path = "../.gpui/gpui" }
+gpui-mobile = { path = "../.gpui/gpui-mobile" }
+gpui_platform_ios = { path = "../.gpui/gpui_platform_ios" }
 gpui_platform_apple = { path = "../.gpui/gpui_platform_apple" }
 gpui_platform_linux = { path = "../.gpui/gpui_platform_linux" }
 gpui_platform_macos = { path = "../.gpui/gpui_platform_macos" }

@@ -6,7 +6,7 @@ use self::drag::Drag;
 use super::fixture::{self, Fixture};
 use gpui::{App, BenchAppContext, Window};
 use kade_client::PaneId;
-use kade_desktop::scene::{Builtin, Driver, State};
+use kade_app::scene::{Builtin, Driver, State};
 use kade_protocol::api::window::SplitDirection;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

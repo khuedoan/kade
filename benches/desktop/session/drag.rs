@@ -4,7 +4,7 @@ use gpui::{
     App, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
     Window, point, px,
 };
-use kade_desktop::scene::{Driver, Input, State};
+use kade_app::scene::{Driver, Input, State};
 
 #[derive(Clone, Copy)]
 pub(super) enum Step {

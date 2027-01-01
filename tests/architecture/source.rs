@@ -10,11 +10,11 @@ use syn::visit::{self, Visit};
 use syn::{Ident, ImplItem, Item, ReturnType, Type, UseTree, Visibility};
 
 const DECISIONS: &[&str] = &[
-    "crates/desktop/src/sidebar/tabs/sections",
-    "crates/desktop/src/cycle",
-    "crates/desktop/src/layout",
-    "crates/desktop/src/sidebar/filter",
-    "crates/desktop/src/components/navigation",
+    "crates/app/src/sidebar/tabs/sections",
+    "crates/app/src/cycle",
+    "crates/app/src/layout",
+    "crates/app/src/sidebar/filter",
+    "crates/app/src/components/navigation",
 ];
 
 pub(super) fn check(workspace: &Workspace, errors: &mut Vec<String>) -> Result<(), Box<dyn Error>> {
@@ -80,8 +80,7 @@ fn inspect(path: &Path, file: &syn::File, aliases: &[String], errors: &mut Vec<S
     let mut boundary = Boundary {
         path,
         decisions,
-        desktop: module.starts_with("crates/desktop/src")
-            && !module.iter().any(|part| part == "tests"),
+        desktop: module.starts_with("crates/app/src") && !module.iter().any(|part| part == "tests"),
         aliases,
         errors,
     };
@@ -254,7 +253,7 @@ mod tests {
     use std::path::Path;
 
     fn findings(source: &str) -> Vec<String> {
-        inspect("crates/desktop/src/layout/action.rs", source)
+        inspect("crates/app/src/layout/action.rs", source)
     }
 
     fn inspect(path: &str, source: &str) -> Vec<String> {
@@ -308,14 +307,14 @@ mod tests {
             "fn send() { host.workspace_request_in_epoch(&command, epoch); }",
             "fn call() { host.workspace_request(&request); }",
         ] {
-            let errors = inspect("crates/desktop/src/session/attachment.rs", source);
+            let errors = inspect("crates/app/src/session/attachment.rs", source);
             assert_eq!(errors.len(), 1, "{source}: {errors:?}");
             assert!(errors[0].contains("kade-client"));
             for path in [
                 "crates/client/src/host/connection.rs",
-                "crates/desktop/src/session/tests.rs",
-                "crates/desktop/src/session/tests/attachment.rs",
-                "crates/desktop/tests/desktop.rs",
+                "crates/app/src/session/tests.rs",
+                "crates/app/src/session/tests/attachment.rs",
+                "crates/app/tests/desktop.rs",
             ] {
                 assert!(inspect(path, source).is_empty(), "{path}");
             }
