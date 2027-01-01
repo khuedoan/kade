@@ -160,7 +160,12 @@ in
       pkgs.git
       pkgs.lean4
       pkgs.just
-    ];
+    ]
+    # The cvc5 Lake build uses tar to extract a ZIP archive on macOS.
+    ++ lib.optionals isDarwin [
+      (pkgs.writeShellScriptBin "tar" ''exec /usr/bin/tar "$@"'')
+    ]
+    ++ lib.optionals isLinux [ pkgs.unzip ];
   };
 }
 // lib.optionalAttrs (system == "x86_64-linux") {

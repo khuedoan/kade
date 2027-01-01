@@ -142,7 +142,7 @@ Run `just fmt` in the Nix tools shell to apply the formatting rules in the [Rust
 - Do not catch panics or access a poisoned lock. The [Clippy configuration](https://github.com/khuedoan/kade/blob/master/clippy.toml) lists the prohibited methods.
 - Use safe Rust. If an operating system interface requires unsafe code, limit the exception to the operation. Explain why the exception is necessary in `#[expect(unsafe_code, reason = "...")]`. Add a separate `SAFETY:` comment that explains why the operation is sound.
 
-The [workspace rules](https://github.com/khuedoan/kade/blob/master/Cargo.toml) require documentation for public APIs and deny Clippy's default, Cargo, nursery and pedantic groups. Run `just clippy-strict` in the tools shell or [`cargo clippy-strict`](https://github.com/khuedoan/kade/blob/master/.cargo/config.toml) in the Rust shell. Both use the same rules as `cargo lint`.
+The [workspace rules](https://github.com/khuedoan/kade/blob/master/Cargo.toml) require documentation for public APIs and deny Clippy's default, Cargo, nursery and pedantic groups. Run `just clippy-strict` in the tools shell or [`cargo lint`](https://github.com/khuedoan/kade/blob/master/.cargo/config.toml) in the Rust shell.
 
 Keep the smallest scope that callers need. Rust's `unreachable_pub` rejects a public item in a private module. Clippy's `redundant_pub_crate` can reject both `pub(crate)` and `pub(super)` in the same module. The workspace keeps the Rust check and excludes this one nursery rule.
 
