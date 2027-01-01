@@ -4,18 +4,15 @@ pub(crate) use self::link::{SessionLink, register_links, serve_links};
 use crate::actions::shortcuts::Shortcuts;
 use crate::hosts::{HostDeck, RemoteConnections};
 use crate::platform::keyboard::physical_key;
-use gpui::{ActivationPolicy, App, Global, KeyBinding, Menu, MenuItem, Window, WindowHandle};
+use gpui::{App, KeyBinding, Menu, MenuItem, Window, WindowHandle};
 use kade_config::commands::Builtin;
-use kade_config::{MacIcon, Workspace, shortcuts};
+use kade_config::shortcuts;
 use kade_protocol::api::window::SplitDirection;
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDelegate as _, NSHapticFeedbackManager, NSHapticFeedbackPattern,
-    NSHapticFeedbackPerformanceTime, NSImage, NSMenuItem, NSSquareStatusItemLength, NSStatusBar,
-    NSStatusItem, NSView, NSWorkspace,
+    NSHapticFeedbackManager, NSHapticFeedbackPattern, NSHapticFeedbackPerformanceTime, NSView,
+    NSWorkspace,
 };
-use objc2_foundation::{NSCopying as _, ns_string};
 use objc2_quartz_core::CAMetalLayer;
 use raw_window_handle::RawWindowHandle;
 #[cfg(feature = "frame-trace")]
@@ -37,7 +34,7 @@ pub(crate) fn alignment_feedback() {
     );
 }
 
-pub(crate) fn native_view(window: &Window) -> Option<Retained<NSView>> {
+fn native_view(window: &Window) -> Option<Retained<NSView>> {
     use raw_window_handle::HasWindowHandle;
 
     let handle = HasWindowHandle::window_handle(window).ok()?;
@@ -176,64 +173,6 @@ impl Activate {
             }
         });
     }
-}
-
-struct MenuBar(Retained<NSStatusItem>);
-
-impl Global for MenuBar {}
-
-impl MenuBar {
-    fn update(cx: &mut App, icon: MacIcon) {
-        if icon == MacIcon::Dock {
-            if cx.has_global::<Self>() {
-                NSStatusBar::systemStatusBar().removeStatusItem(&cx.remove_global::<Self>().0);
-            }
-        } else {
-            let mtm = MainThreadMarker::new().expect("GPUI runs on the main thread");
-            let app = NSApplication::sharedApplication(mtm);
-            let Some(menu) = app
-                .delegate()
-                .and_then(|delegate| delegate.applicationDockMenu(&app))
-            else {
-                tracing::warn!("Kade menu unavailable");
-                return;
-            };
-            if !cx.has_global::<Self>() {
-                let item =
-                    NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
-                if let Some(button) = item.button(mtm) {
-                    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                        ns_string!("terminal"),
-                        Some(ns_string!("Kade")),
-                    );
-                    button.setImage(image.as_deref());
-                }
-                cx.set_global(Self(item));
-            }
-            let menu = menu.copy();
-            menu.addItem(&NSMenuItem::separatorItem(mtm));
-            #[expect(unsafe_code, reason = "AppKit requires a validated action selector")]
-            // SAFETY: NSApplication implements terminate: with the menu action signature.
-            unsafe {
-                menu.addItemWithTitle_action_keyEquivalent(
-                    ns_string!("Quit Kade"),
-                    Some(sel!(terminate:)),
-                    ns_string!("q"),
-                );
-            }
-            cx.global::<Self>().0.setMenu(Some(&menu));
-        }
-        cx.set_activation_policy(if icon == MacIcon::MenuBar {
-            ActivationPolicy::Accessory
-        } else {
-            ActivationPolicy::Regular
-        });
-    }
-}
-
-pub(crate) fn configure(cx: &mut App, settings: &Workspace, shortcuts: &Shortcuts) {
-    set_menus(cx, shortcuts);
-    MenuBar::update(cx, settings.macos_icon);
 }
 
 pub(crate) fn install(cx: &mut App) {

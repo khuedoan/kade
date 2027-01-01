@@ -173,7 +173,7 @@ fn read_settings() -> Result<Source, String> {
 fn apply_settings(result: Result<Prepared, String>, cx: &mut App) {
     #[cfg(target_os = "macos")]
     if let Ok(prepared) = &result {
-        platform::macos::configure(cx, &prepared.workspace, &prepared.shortcuts);
+        platform::macos::set_menus(cx, &prepared.shortcuts);
     }
     cx.global_mut::<Loaded>().replace(result);
 }

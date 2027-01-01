@@ -52,12 +52,10 @@ apply the change. In Lua, set `terminal.option_key` to `"automatic"`, `"alt"`,
 `"text"`, `"left_alt"`, or `"right_alt"`. The default is `"automatic"`.
 This setting applies to typing in a terminal pane.
 
-## Dock and menu bar
+## Dock
 
 Control-click Kade in the Dock to bring a window forward,
-create a tab or session, or add and manage machines. Set `workspace.macos_icon`
-to `"dock"` (default), `"menu_bar"` or `"both"`. Menu bar mode removes Kade from
-the Dock and Cmd+Tab. The terminal icon in the menu bar opens the same commands.
+create a tab or session, or add and manage machines.
 
 ## Links
 

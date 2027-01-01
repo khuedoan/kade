@@ -131,19 +131,6 @@ pub enum ActivityGroup {
     Session,
 }
 
-/// Location of the application icon on macOS.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MacIcon {
-    /// Keep Kade in the Dock and app switcher.
-    #[default]
-    Dock,
-    /// Keep Kade in the menu bar.
-    MenuBar,
-    /// Show both icons.
-    Both,
-}
-
 /// When the desktop asks before closing hosted terminals or sessions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,8 +147,6 @@ pub enum CloseConfirmation {
 type States = BTreeMap<String, bool>;
 
 settings!(Workspace, "workspace", {
-    pub macos_icon: MacIcon => choice,
-
     pub last_tab_action: LastTabAction => choice,
     pub tab_title: TabTitle => choice,
     pub report_interactions: bool => lua::boolean,
