@@ -107,6 +107,48 @@ theorem closeCancels (s : State) (token : Nat) (actions : List Action)
   · simp [closed, accepts]
   · simp [accepts, Nat.ne_of_lt (Nat.lt_of_le_of_lt issued newer)]
 
+/-- One document owns one reader and a one-place queue. The host sends the
+    same invalidation on registration, reconnect, and subsequent saves. -/
+inductive Refresh where
+  | idle | queued | reading | superseded | closed
+  deriving DecidableEq
+
+namespace Refresh
+
+def invalidate : Refresh → Refresh
+  | .closed => .closed
+  | .idle | .queued => .queued
+  | .reading | .superseded => .superseded
+
+def start : Refresh → Refresh
+  | .queued => .reading
+  | state => state
+
+def finish : Refresh → Refresh × Bool
+  | .reading => (.idle, true)
+  | .superseded => (.queued, false)
+  | state => (state, false)
+
+theorem coalesce (s : Refresh) : s.invalidate.invalidate = s.invalidate := by
+  cases s <;> rfl
+
+theorem staleReadRetries (s : Refresh) (busy : s = .reading ∨ s = .superseded) :
+    s.invalidate.finish = (.queued, false) ∧ s.invalidate.finish.1.start = .reading := by
+  rcases busy with rfl | rfl <;> decide
+
+theorem reconnectSchedulesRead (s : Refresh) (active : s ≠ .closed) :
+    s.invalidate.start = .reading ∨ s.invalidate.finish.1.start = .reading := by
+  cases s <;> first | contradiction | decide
+
+theorem acceptOnlyCurrent (s : Refresh) :
+    s.finish.2 = true ↔ s = .reading := by
+  cases s <;> decide
+
+theorem closeStopsRefresh :
+    closed.invalidate.start.finish = (.closed, false) := by rfl
+
+end Refresh
+
 def actionName : Action → String
   | .openAt count index => s!"open {count} {index}"
   | .move delta => s!"step {delta}"

@@ -52,6 +52,11 @@ impl Pdf {
         self.count
     }
 
+    pub(super) fn restore_page(&mut self, previous: u32) -> bool {
+        self.page = previous.min(self.count);
+        self.page != 1
+    }
+
     pub(super) fn destination(&self, change: PageChange) -> Option<u32> {
         let page = match change {
             PageChange::First => 1,

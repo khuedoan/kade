@@ -173,3 +173,70 @@ fn animation_belongs_to_the_document_that_started_it(cx: &mut TestAppContext) {
     );
     check_text(&other, cx, "text");
 }
+
+#[gpui::test]
+fn live_document_follows_edits_atomic_saves_and_recreation(cx: &TestAppContext) {
+    use crate::connection::Host;
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("test.txt");
+    fs::write(&file, "one").unwrap();
+    let host = Host::directory(dir.path()).unwrap();
+    let (tx, changes) = async_channel::bounded(1);
+    tx.try_send(()).unwrap();
+    let document = cx.update(|cx| {
+        cx.new(|cx| Document::watch(changes, None, host, file.to_str().unwrap().into(), cx))
+    });
+    cx.run_until_parked();
+    let wait = |expected: Option<&str>| {
+        tx.try_send(()).unwrap();
+        cx.run_until_parked();
+        if let Some(text) = expected {
+            check_text(&document, cx, text);
+        } else {
+            cx.update(|cx| {
+                let view = document.read(cx);
+                assert!(matches!(view.content, FilePreview::Unavailable(_)));
+                assert!(view.bytes().is_none());
+            });
+        }
+    };
+    check_text(&document, cx, "one");
+    cx.update(|cx| document.update(cx, |doc, _| doc.viewer = super::Viewer::Ready(file.clone())));
+    cx.run_until_parked();
+    cx.update(|cx| assert!(matches!(document.read(cx).viewer, super::Viewer::Ready(_))));
+    fs::write(&file, "two").unwrap();
+    wait(Some("two"));
+    cx.update(|cx| assert!(matches!(document.read(cx).viewer, super::Viewer::New)));
+    let tmp = dir.path().join("new");
+    fs::write(&tmp, "new").unwrap();
+    fs::rename(tmp, &file).unwrap();
+    wait(Some("new"));
+    fs::remove_file(&file).unwrap();
+    wait(None);
+    fs::write(file, "back").unwrap();
+    wait(Some("back"));
+}
+
+#[gpui::test]
+fn change_during_download_suppresses_the_stale_result(cx: &TestAppContext) {
+    let (tx, changes) = async_channel::bounded(1);
+    let pending = changes.clone();
+    let doc = cx.update(|cx| {
+        cx.new(|cx| {
+            Document::new(Document::read_file(
+                "note.md".into(),
+                move |_, _| {
+                    tx.try_send(()).unwrap();
+                    assert!(tx.try_send(()).unwrap_err().is_full());
+                    Ok(b"stale".to_vec())
+                },
+                Some(pending),
+                cx,
+            ))
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|cx| assert!(doc.read(cx).bytes().is_none()));
+    assert_eq!(changes.len(), 1);
+}

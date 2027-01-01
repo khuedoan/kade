@@ -5,7 +5,7 @@ mod tests;
 
 use super::content::{self, PreviewFile};
 use super::pdf::{PageChange, Pdf};
-use super::targets;
+mod refresh;
 use crate::components::preview;
 use crate::components::preview::FilePreview;
 use crate::connection::Host;
@@ -26,7 +26,8 @@ pub(crate) struct FileView {
 }
 
 pub(super) struct Document {
-    task: Task<()>,
+    _reads: Task<()>,
+    page: Option<Task<()>>,
     content: FilePreview,
     scroll: ScrollHandle,
     file: Option<PreviewFile>,
@@ -42,13 +43,7 @@ enum Viewer {
 
 impl FileView {
     pub(crate) fn load(host: Host, path: Arc<str>, cx: &mut Context<Desktop>) -> Self {
-        let document = cx.new(|cx| {
-            Document::load(
-                path,
-                move |path, progress| targets::read(&host, path, progress),
-                cx,
-            )
-        });
+        let document = cx.new(|cx| Document::live(host, path, cx));
         Self::observe(document, cx)
     }
 
@@ -101,22 +96,43 @@ impl FileView {
 }
 
 impl Document {
+    #[cfg(all(test, feature = "visual-tests"))]
     fn load(
         path: Arc<str>,
         read: impl FnOnce(&str, &Sender<u8>) -> anyhow::Result<Vec<u8>> + Send + 'static,
         cx: &Context<Self>,
     ) -> Self {
-        let task = window::with_progress(
+        Self::new(Self::read_file(path, read, None, cx))
+    }
+
+    fn read_file(
+        path: Arc<str>,
+        read: impl FnOnce(&str, &Sender<u8>) -> anyhow::Result<Vec<u8>> + Send + 'static,
+        pending: Option<async_channel::Receiver<()>>,
+        cx: &Context<Self>,
+    ) -> Task<()> {
+        window::with_progress(
             cx,
             move |progress| {
                 PreviewFile::load(&path, || progress.is_closed(), |path| read(path, progress))
             },
-            |view, percent| view.content = FilePreview::Downloading(percent),
-            Self::loaded,
-        );
+            |view, percent| {
+                if view.file.is_none() {
+                    view.content = FilePreview::Downloading(percent);
+                }
+            },
+            move |view, result, cx| {
+                if pending.is_none_or(|queue| queue.is_empty()) {
+                    view.loaded(result, cx);
+                }
+            },
+        )
+    }
 
+    fn new(reads: Task<()>) -> Self {
         Self {
-            task,
+            _reads: reads,
+            page: None,
             content: FilePreview::Loading,
             scroll: ScrollHandle::new(),
             file: None,
@@ -131,6 +147,10 @@ impl Document {
     ) {
         let Some(result) = result else { return };
 
+        self.page = None;
+        self.viewer = Viewer::New;
+        let previous = self.pdf().map(Pdf::page);
+        self.file = None;
         self.content = match result {
             Ok((file, content)) => {
                 self.file = Some(file);
@@ -138,6 +158,12 @@ impl Document {
             }
             Err(error) => FilePreview::Unavailable(error.to_string().into()),
         };
+        if let Some(previous) = previous
+            && let Some(pdf) = self.file.as_mut().and_then(|file| file.pdf.as_mut())
+            && pdf.restore_page(previous)
+        {
+            self.render_pdf(cx);
+        }
         cx.notify();
     }
 
@@ -220,7 +246,7 @@ impl Document {
         let page = pdf.page();
         self.content = FilePreview::Loading;
         let render = cx.background_spawn(async move { pdf.render() });
-        self.task = cx.spawn(async move |view, cx| {
+        self.page = Some(cx.spawn(async move |view, cx| {
             let result = render.await;
             window::update_if_alive(&view, cx, |view, cx| {
                 if view.pdf().is_some_and(|pdf| pdf.page() != page) {
@@ -233,7 +259,7 @@ impl Document {
                 };
                 cx.notify();
             });
-        });
+        }));
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {

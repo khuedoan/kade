@@ -1,9 +1,7 @@
 use super::{Source, apply_settings, read_settings, validate};
+use crate::file_watch::observe;
 use async_channel::Sender;
 use gpui::{App, AppContext as _, Task};
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher as _};
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 enum Request {
@@ -70,57 +68,6 @@ impl Watch {
     pub(super) fn reload(&self) {
         drop(self.reload.force_send(Request::Manual));
     }
-}
-
-fn inputs(file: &Path) -> BTreeSet<PathBuf> {
-    let mut pending = vec![file.to_owned()];
-    if let Some(parent) = file.parent() {
-        pending.push(parent.to_owned());
-    }
-    let mut inputs = BTreeSet::new();
-    while let Some(path) = pending.pop() {
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-            continue;
-        };
-        let Some(dir) = parent.canonicalize().ok().filter(|p| p.is_dir()) else {
-            pending.push(parent.to_owned());
-            continue;
-        };
-        let path = dir.join(name);
-        if inputs.insert(path.clone())
-            && let Ok(target) = path.read_link()
-        {
-            pending.push(dir.join(target));
-        }
-    }
-    inputs
-}
-
-fn observe(file: &Path, wake: impl Fn() + Send + 'static) -> notify::Result<RecommendedWatcher> {
-    let files = inputs(file);
-    let dirs = files
-        .iter()
-        .filter_map(|file| file.parent().map(Path::to_owned))
-        .collect::<BTreeSet<_>>();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
-        if event.map_or(true, |event| {
-            event.need_rescan()
-                || (!event.kind.is_access()
-                    && (event.paths.is_empty()
-                        || event
-                            .paths
-                            .iter()
-                            .any(|path| files.iter().any(|file| file.starts_with(path)))))
-        }) {
-            wake();
-        }
-    })?;
-    let mut paths = watcher.paths_mut();
-    for dir in dirs {
-        paths.add(&dir, RecursiveMode::NonRecursive)?;
-    }
-    paths.commit()?;
-    Ok(watcher)
 }
 
 #[cfg(test)]

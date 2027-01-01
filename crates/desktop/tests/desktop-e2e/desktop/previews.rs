@@ -413,9 +413,8 @@ fn pdf_pages(rig: &Rig, window: u64, pdf: &Path, opened: &Path) -> Result<()> {
     );
     rig.screenshot(Some(window), "pdf-preview.png")?;
 
-    fs::write(pdf, "changed since preview")?;
     rig.display.keys(&["PageDown"])?;
-    fixture::until("preview renders page two from the original PDF", || {
+    fixture::until("preview renders page two", || {
         rig.has_color(window, [0, 0, 255], 100)
     })?;
 
@@ -432,6 +431,10 @@ fn pdf_pages(rig: &Rig, window: u64, pdf: &Path, opened: &Path) -> Result<()> {
     rig.display.keys(&["ctrl+o"])?;
     let next = fixture::nonempty(opened, "reopened viewer path")?;
     ensure!(Path::new(&next) == copy);
+    fs::write(pdf, b"Replaced document")?;
+    fixture::until("the preview drops the replaced PDF", || Ok(!first_page()?))?;
+    fs::write(pdf, PDF)?;
+    fixture::until("the preview reloads the restored PDF", first_page)?;
     rig.display.keys(&["End", "Escape"])?;
 
     Ok(())

@@ -6,6 +6,7 @@ mod blocks;
 #[cfg(any(test, target_os = "ios", target_os = "android"))]
 pub mod camera;
 mod components;
+mod file_watch;
 mod hosts;
 mod notifications;
 mod palette;

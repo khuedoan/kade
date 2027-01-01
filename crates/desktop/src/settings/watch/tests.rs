@@ -1,4 +1,4 @@
-use super::{inputs, observe};
+use crate::file_watch::{inputs, observe};
 use anyhow::Result;
 use std::path::Path;
 use std::sync::mpsc;

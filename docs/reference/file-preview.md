@@ -6,6 +6,8 @@ Use **Preview file** or **Preview visible file** to open a file in a split besid
 
 You can preview files in a local terminal or on a workspace host over a Unix socket or [Iroh](host-setup.md#connect-over-iroh). Update the host and desktop together. The host checks paths in the current directory of the pane. For example, after `cd project`, Kade can open `notes.md`, `./src/main.rs:12:4`, and `"release notes.pdf"`. For local relative paths on macOS, the shell must report its current directory with OSC 7.
 
+Quick previews and file panes refresh when you save or replace the file. The host watches the files and sends changes over one private stream. Kade reads each open file again after a reconnect. If the file disappears, the preview shows an error until the file returns. If the filesystem does not send change events, reopen the preview to refresh it. The system viewer opens a separate copy. Open it again to see the updated version.
+
 Kade also recognizes absolute paths, paths below `~/`, and OSC 8 links that start with `file:///` or `file://localhost/`. Kade checks unquoted paths with spaces, such as `/tmp/release notes.pdf` and `release notes.pdf`. If several paths match the pointer, Kade prefers an OSC 8 link or the longest match. Use quotes to mark the full path when it contains adjacent spaces or shell punctuation, such as `"release #1.png"`.
 
 Kade keeps each path once in screen order. To filter the list, select **Preview visible file** in the [command palette](default-keymaps.md). If there is only one match, it opens immediately. To enter an absolute path yourself, select **Preview file**. If the file is in view, **Left** and **Right** move through the same list. Otherwise, Kade opens only that file.
