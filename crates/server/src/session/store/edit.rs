@@ -295,6 +295,11 @@ impl Edit {
         }
         let state = self.stage(Change::Durable);
         let group = attempt.hold(state)?;
+        if !matches!(group.change, UndoClose::Panes(_)) {
+            state
+                .file_windows
+                .retain(|files| !group.change.windows().iter().any(|tab| tab.id == files.id));
+        }
         let session = group.change.session();
         Arc::make_mut(&mut state.close_replay)
             .invalidate(&group.blocks, session.map(|view| view.id));

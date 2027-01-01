@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub(super) const LAYOUT_VERSION: u32 = 7;
+pub(super) const FILE_LAYOUT_VERSION: u32 = 9;
 const INLINE_TUNNELS_VERSION: u32 = 8;
 const TUNNELS_VERSION: u32 = 1;
 
@@ -59,6 +60,11 @@ impl SavedWorkspace {
 
     pub(super) fn decode(record: WorkspaceRecord) -> Result<Self> {
         let mut saved: Self = serde_json::from_str(&record.layout).map_err(Error::Decode)?;
+        if saved.version == FILE_LAYOUT_VERSION {
+            saved.version = LAYOUT_VERSION;
+        } else if !saved.file_windows.is_empty() {
+            return Err(Error::Version(saved.version));
+        }
         match (saved.version, &saved.tunnels, record.tunnels) {
             (LAYOUT_VERSION, None, None) => {}
             (LAYOUT_VERSION, None, Some(text)) => {

@@ -136,7 +136,10 @@ impl WorkspaceReply<'_> {
     /// # Errors
     /// Reject a mismatched session or a reply in the wrong format.
     pub fn session_creation(mut self) -> Result<SessionCreation> {
-        if self.host.protocol == WorkspaceProtocol::Current {
+        if matches!(
+            self.host.protocol,
+            WorkspaceProtocol::Current | WorkspaceProtocol::V27
+        ) {
             return self.created_session().map(SessionCreation::Committed);
         }
         let ApiRequest::Session(SessionRequest::Create {

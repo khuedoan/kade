@@ -19,6 +19,9 @@ failed	client.resolve_undo	0
 27	block.rename	1
 27	server.info	1
 27	client.resolve_undo	1
-28	block.rename	0
-28	server.info	0
-28	client.resolve_undo	0
+28	block.rename	1
+28	server.info	1
+28	client.resolve_undo	1
+29	block.rename	0
+29	server.info	0
+29	client.resolve_undo	0

@@ -25,9 +25,15 @@ Use `kade peer shared REQUEST_JSON` with the public key of your home host. The `
 
 Use `edit_hosts` with an `edits` array to change one or more entries. Use `{"edit":"save","id":"…","name":"Build box"}` to save an entry. For a private route, add the encoded address in `route`. If you omit `route`, the client uses public key discovery. The host rejects unknown entry fields and addresses for a different key. Use `{"edit":"forget","id":"…"}` to remove an entry. The host applies the edits together if the final list has at most 128 entries. A directory entry gives no access to a host.
 
+## File layouts
+
+Use `window.files` to save file panes in an existing window. Set `id` to the window ID. In `at`, use the host epoch and the window’s last file revision from `file_windows`. Use revision zero for the first edit. If another client changed the layout, read the catalog again before you retry.
+
+The `content` object contains the window `id`, its `session`, a `layout` with block IDs, a `files` map from file block IDs to absolute host paths, and an optional `focused` file ID. The host assigns the revision. The total size of all file paths in the workspace cannot exceed 256 KiB. Omit `content` to remove all files from the window. The host keeps terminal processes in the ordinary window list. A window with only files stays in `file_windows` until its last file closes.
+
 ## Host compatibility
 
-Protocol 27 is the current workspace protocol. The CLI can use the operations below on a running protocol 23 or 26 host. The same rules apply through a local socket and through an authorized Iroh publisher.
+Protocol 28 is the current workspace protocol. The CLI can use all protocol 27 commands on a protocol 27 host. The CLI can use the operations below on a running protocol 23 or 26 host. The same rules apply through a local socket and through an authorized Iroh publisher.
 
 | Resource | Operations on protocols 23 and 26 |
 | --- | --- |
@@ -38,13 +44,13 @@ Protocol 27 is the current workspace protocol. The CLI can use the operations be
 | Block | `block.list`, `block.inspect`, `block.event`, `block.rename`, `block.focus`, and `block.zoom` |
 | Terminal | `terminal.list`, `terminal.resolve`, `terminal.capture`, and `terminal.run` |
 
-The remaining workspace API commands require protocol 27. Examples include guarded close, Undo, `block.move`, `block.swap`, relative focus, and session creation with initial windows. Desktop workspace connections and the interactive `kade tty` command require protocol 27. Host updates, configuration reloads, and saved layout formats have separate version checks.
+Most other workspace commands require protocol 27 or later. Examples include guarded close, Undo, `block.move`, `block.swap`, relative focus, and session creation with initial windows. Shared file panes, desktop workspace connections and the interactive `kade tty` command require protocol 28. Host updates, configuration reloads, and saved layout formats have separate version checks.
 
 The host reports its own protocol in `server.info` and catalog snapshots. An older host returns its original records. For example, `session.create` on an older host returns the session ID and name.
 
 To check the host on the connection that will carry a command, send a `?` frame with an unsigned two-byte protocol number in big-endian order. The host replies with a `?` frame. Its JSON object contains `protocol`, `epoch`, `host_name`, and `host_build`. Read `protocol` first. A host closes the stream if the probe uses a different protocol.
 
-The CLI first probes for protocol 27. When the host reports protocol 23 or 26 and the command supports it, the CLI opens a new stream to the same endpoint. The new stream must confirm that protocol and the original `epoch` before the CLI sends one command. The publisher checks the device's access on each stream.
+The CLI first probes for protocol 28. When the host reports protocol 23, 26, or 27 and the command supports it, the CLI opens a new stream to the same endpoint. The new stream must confirm that protocol and the original `epoch` before the CLI sends one command. The publisher checks the device's access on each stream.
 
 Stop if discovery fails. A lost reply can mean that the host applied a command. Check the catalog before you send another command.
 
@@ -74,7 +80,7 @@ Use these commands on the host. They use `KADE_SOCKET` or the default local sock
 | Command | Result |
 | --- | --- |
 | `kade server status` | Connection state, host name, process epoch, host and client versions, protocol numbers, and build source when available. The epoch is a nonzero 32-digit lowercase hexadecimal boot ID. It changes on restart. |
-| `kade server check` | The same report. Exit status is zero for `connected` on protocol 27 or `compatible` on protocol 23 or 26. A failure gives advice and a nonzero exit status. |
+| `kade server check` | The same report. Exit status is zero for `connected` on protocol 28 or `compatible` on protocol 23, 26, or 27. A failure gives advice and a nonzero exit status. |
 | `kade server logs` | Up to 64 completed workspace commands in this host process. Each record has `unix_seconds`, `operation`, and `success`. The host keeps these records in memory. |
 | `kade server diagnose > kade-report.json` | A report for sharing, even if the host is offline. It contains the connection state, versions, protocol numbers, advice, and available command logs. It omits the host name, epoch, build source, socket path, request arguments, environment, terminal contents, invitations, and credentials. |
 
@@ -301,6 +307,7 @@ Each request must have an `op` field. The table lists the other fields.
 | `block.swap` | `at`, `first`, `request_id`, `second` | None | Exchange two placed blocks in one or two windows in the same session. Returns the saved `epoch` and `revision` in a `t` record, followed by an empty `x` frame. |
 | `window.arrange` | `id`, `pane`, `placement`, `target` | None | Set `placement` to `left`, `right`, `above`, `below` or `swap`. Move a pane next to the target in the same tab. The host saves the split and floating group changes together. A swap requires both panes to be in the main layout or in the same floating group. The host sends a `t` record with `epoch` and `revision`, then an empty `x` frame. |
 | `block.rename` | `terminal` | `label` | Set `label` to `null` to clear the name. A `t` record with the saved `epoch` and `revision`, then an empty `x` frame. |
+| `window.files` | `at`, `id` | `content` | Save a [file layout](#file-layouts) or remove the last file. Returns a `t` record with the committed catalog version, then an empty `x` frame. |
 | `window.rename` | `id` | `name` | Omit `name` to resume automatic titles. An empty `x` frame. The tab keeps its ID, panes, and layout. |
 | `session.close` | `at`, `close`, `id` | `client`, `guard` | Supply the session ID, a new close ID, and the catalog version you used to select it. The host hides the session and its terminals for the Undo period. |
 | `window.move` | `selection` | `before` | Move the selected windows in catalog order. At least one selected window must share a session with `before`. Ungrouped windows form one group. |

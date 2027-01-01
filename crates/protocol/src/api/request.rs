@@ -18,8 +18,8 @@ use crate::api::session::{
 #[cfg(feature = "schema")]
 use crate::api::window::MAX_HOSTED_WINDOWS;
 use crate::api::window::{
-    FloatingEdit, MoveDestination, MoveFocus, MoveSource, PanePlacement, SplitAxis, SplitResize,
-    WindowCloseGuard, WindowLayout,
+    FileWindow, FloatingEdit, MoveDestination, MoveFocus, MoveSource, PanePlacement, SplitAxis,
+    SplitResize, WindowCloseGuard, WindowLayout,
 };
 use crate::{CloseId, ProcessRef, RequestId, SessionId, WindowId};
 use kade_session::BlockId;
@@ -359,6 +359,15 @@ requests! {
             target: ProcessRef,
             /// Edge of the target, or a swap within the same layer.
             placement: PanePlacement,
+        },
+        /// Update the file blocks of a window. Omit content to close its last file.
+        "window.files" => Files {
+            /// Target window.
+            id: WindowId,
+            /// Host epoch and previous file revision. Use zero for a new file layout.
+            at: CatalogVersion,
+            /// Complete mixed layout, without file bytes.
+            content: Option<Box<FileWindow>>,
         },
         /// Replace the automatic or user-provided tab label.
         "window.rename" => Rename {

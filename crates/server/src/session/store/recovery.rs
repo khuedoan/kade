@@ -15,7 +15,9 @@ use crate::{Error, Result, StartMode, shell};
 use kade_protocol::api::block::MAX_SERVICES;
 use kade_protocol::api::session::SessionView;
 use kade_protocol::api::validation::{validate_focus, validate_windows};
-use kade_protocol::api::window::{MAX_HOSTED_TERMINALS, WindowView};
+use kade_protocol::api::window::{
+    FileWindow, MAX_HOSTED_TERMINALS, WindowView, validate_file_windows,
+};
 use kade_protocol::names::valid_pane_label;
 use kade_protocol::terminal::valid_name;
 use kade_session::{BlockId, SessionId, WindowId};
@@ -38,6 +40,8 @@ pub(super) enum SaveReason {
 struct SavedWorkspace {
     version: u32,
     shells: Vec<SavedShell>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    file_windows: Vec<FileWindow>,
     #[serde(default, deserialize_with = "read_tunnels", skip_serializing)]
     tunnels: Option<Vec<SavedTunnel>>,
     windows: Vec<WindowView>,
@@ -139,6 +143,13 @@ impl SavedWorkspace {
             }
         }
 
+        if !state.file_windows.is_empty() {
+            saved.version = record::FILE_LAYOUT_VERSION;
+        }
+        saved.file_windows.clone_from(&state.file_windows);
+        for files in &mut saved.file_windows {
+            files.retain_terminals(|id| visible.contains(id));
+        }
         state.directory.reconcile_visible(&mut saved.windows);
         saved
     }
@@ -202,6 +213,16 @@ impl SavedWorkspace {
         }
         validate_windows(&self.sessions, &self.windows, |id| blocks.contains(id))?;
         validate_focus(&self.windows)?;
+        validate_file_windows(&self.file_windows, &self.windows, |id| {
+            blocks.contains(id) || self.tunnels.iter().flatten().any(|t| t.block_id == *id)
+        })?;
+        if self
+            .file_windows
+            .iter()
+            .any(|files| !self.accepts_tunnel_owner(files.session))
+        {
+            return Err(Error::Saved("Invalid file window owner"));
+        }
         let placed = placed_blocks(self.windows.iter());
         for shell in &self.shells {
             if let Some(owner) = shell.detached_session
@@ -346,6 +367,10 @@ impl Sessions {
             }
         }
 
+        recovered.file_windows = saved.file_windows;
+        for files in &mut recovered.file_windows {
+            files.revision = 1;
+        }
         recovered.directory = SessionDirectory::from_saved(saved.sessions, saved.windows);
         self.transact(|edit, _| {
             edit.draft = Arc::new(recovered);

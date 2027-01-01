@@ -4,6 +4,8 @@ use super::Host;
 use crate::Result;
 use crate::block::label::Rename;
 use crate::session::structure::{Focus, StructureRequest};
+use kade_protocol::WindowId;
+use kade_protocol::api::window::FileWindow;
 
 use kade_protocol::api::catalog::CatalogVersion;
 use kade_protocol::api::request::{ApiRequest, BlockRequest, WindowRequest};
@@ -71,6 +73,27 @@ impl Host {
             label: request.label().map(str::to_owned),
         });
         self.workspace_request_in_epoch(&command, Some(request.epoch()))?
+            .version()
+    }
+}
+
+impl Host {
+    /// Publish a mixed layout using the last observed file revision.
+    ///
+    /// # Errors
+    /// Reject a stale edit, invalid layout or host change.
+    pub fn edit_files(
+        &self,
+        id: WindowId,
+        at: CatalogVersion,
+        content: Option<FileWindow>,
+    ) -> Result<CatalogVersion> {
+        let command = ApiRequest::Window(WindowRequest::Files {
+            id,
+            at,
+            content: content.map(Box::new),
+        });
+        self.workspace_request_in_epoch(&command, Some(at.epoch))?
             .version()
     }
 }

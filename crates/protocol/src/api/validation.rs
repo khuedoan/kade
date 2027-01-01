@@ -82,6 +82,16 @@ impl WorkspaceSnapshot {
                 return Err(CatalogError::Missing("service owner"));
             }
         }
+        super::window::validate_file_windows(&self.catalog.file_windows, &self.windows, |id| {
+            owners.contains_key(id) || services.contains(id)
+        })?;
+        if self.catalog.file_windows.iter().any(|window| {
+            window.revision == 0
+                || window.revision > self.catalog.version.revision
+                || window.session.is_some_and(|id| !sessions.contains(&id))
+        }) {
+            return Err(CatalogError::Invalid("file window version or session"));
+        }
         validate_focus(&self.windows)?;
         validate_ownership(&sessions, &self.windows, |tab, block| {
             let owner = owners.get(block).ok_or(CatalogError::MissingBlock)?;

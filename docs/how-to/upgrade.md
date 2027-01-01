@@ -1,6 +1,6 @@
 # Update a workspace host
 
-You can update the CLI while a protocol 23 or 26 host continues to run.
+You can update the CLI while a protocol 23, 26, or 27 host continues to run.
 Check the host with `kade server check`. The state `compatible` identifies an
 older host that supports a limited command set. See [Host compatibility](../reference/api.md#host-compatibility).
 

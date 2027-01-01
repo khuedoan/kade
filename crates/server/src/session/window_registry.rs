@@ -94,7 +94,8 @@ impl Workspace {
 
     fn tab_id_use(&self, id: WindowId) -> WindowIdUse {
         WindowIdUse::resolve(
-            self.directory.window(id).is_some(),
+            self.directory.window(id).is_some()
+                || self.file_windows.iter().any(|window| window.id == id),
             self.has_closed_tab(id),
             self.partial_windows().any(|entry| entry.id == id),
         )

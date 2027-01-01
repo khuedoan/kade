@@ -15,6 +15,7 @@ mod close_replay;
 mod config;
 mod control;
 mod events;
+mod file_windows;
 mod fixture;
 mod flow;
 mod focus;

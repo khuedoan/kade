@@ -4,7 +4,7 @@ set_option autoImplicit false
 
 namespace Kade.Compatibility
 
-def currentClient : Nat := 27
+def currentClient : Nat := 28
 
 def permits (client : Nat) (protocol : Option Nat) : Bool :=
   protocol == some client
@@ -14,7 +14,7 @@ def dispatch {W : Type} (client : Nat) (host : Option Nat) (perform : W → W) (
 
 def cliPermits (host confirmed : Option Nat) (sameRun legacyCommand : Bool) : Bool :=
   permits currentClient host ||
-    (legacyCommand && (host == some 23 || host == some 26) && confirmed == host && sameRun)
+    ((host == some 27 || (legacyCommand && (host == some 23 || host == some 26))) && confirmed == host && sameRun)
 
 theorem legacyRequiresSameRun (host confirmed : Option Nat) (legacyCommand : Bool)
     (different : host ≠ some currentClient) :

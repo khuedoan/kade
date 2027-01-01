@@ -7,7 +7,9 @@ use crate::api::error::{Result, WorkspaceError};
 use crate::api::framing::{CATALOG_SUBSCRIBE, WORKSPACE_CATALOG};
 use crate::api::session::{MAX_HOSTED_SESSIONS, SessionView};
 use crate::api::validation::CatalogError;
-use crate::api::window::{MAX_HOSTED_TERMINALS, MAX_HOSTED_WINDOWS, SplitPolicy, WindowView};
+use crate::api::window::{
+    FileWindow, MAX_HOSTED_TERMINALS, MAX_HOSTED_WINDOWS, SplitPolicy, WindowView,
+};
 use crate::{Rejection, frame};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -69,6 +71,8 @@ struct Delta<Term, Service, Session, Window> {
     services: Option<Vec<Row<Service>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     windows: Option<Vec<Row<Window>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_windows: Option<Vec<FileWindow>>,
 }
 
 impl WorkspaceSnapshot {
@@ -98,6 +102,7 @@ impl WorkspaceSnapshot {
             terminals: changes(&old.terminals, &new.terminals),
             services: changes(&old.services, &new.services),
             sessions: changes(&old.sessions, &new.sessions),
+            file_windows: (old.file_windows != new.file_windows).then(|| new.file_windows.clone()),
             windows: changes(&previous.windows, &self.windows),
         };
         Ok(frame::write_message(
@@ -116,6 +121,9 @@ impl WorkspaceSnapshot {
         let mut next = self.clone();
         next.catalog.version.revision = delta.revision;
         next.catalog.focus = delta.focus;
+        if let Some(files) = delta.file_windows {
+            next.catalog.file_windows = files;
+        }
         if let Some(policy) = delta.split_policy {
             next.catalog.split_policy = policy;
         }

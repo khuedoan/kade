@@ -1,6 +1,7 @@
 //! Serialize writes while readers keep the last published workspace.
 
 mod edit;
+mod files;
 mod recovery;
 mod starts;
 mod waiters;
@@ -353,6 +354,7 @@ impl Sessions {
             }
             Change::Internal => false,
             Change::Live | Change::Checkpoint | Change::Durable => {
+                edit.state_mut().reconcile_files()?;
                 edit.validate()?;
                 let draft = edit.state_mut();
                 draft.directory.record_changes(draft.version.revision);

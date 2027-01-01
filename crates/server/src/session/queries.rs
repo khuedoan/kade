@@ -238,6 +238,7 @@ impl Server {
             focus: focus
                 .filter(|request| panes.iter().any(|pane| pane.block_id == request.block_id)),
             terminals: panes,
+            file_windows: state.file_windows.clone(),
             services,
 
             host_build: info.host_build,

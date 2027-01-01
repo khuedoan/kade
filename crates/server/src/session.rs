@@ -35,7 +35,7 @@ pub(crate) use focus::{Focus, FocusStep};
 use kade_config::{Config, HostTabLimit, SessionLimit, SessionTabLimit, TerminalLimit};
 use kade_protocol::api::block::{Program, TerminalBinding};
 use kade_protocol::api::catalog::{CatalogVersion, FocusRequest};
-use kade_protocol::api::window::{SplitPolicy, WindowView};
+use kade_protocol::api::window::{FileWindow, SplitPolicy, WindowView};
 use kade_session::{BlockId, BlockRegistry, BootId, RegisteredTerminal};
 pub(crate) use service::CreateService;
 use std::collections::VecDeque;
@@ -98,6 +98,7 @@ pub(crate) struct Workspace {
     pub(crate) version: CatalogVersion,
     pub(crate) focus: Option<FocusRequest>,
     pub(crate) directory: directory::SessionDirectory,
+    pub(crate) file_windows: Vec<FileWindow>,
 
     pub(crate) undo: Vec<undo::UndoEntry>,
     close_replay: Arc<close_replay::CloseReplay>,
@@ -115,6 +116,7 @@ impl Workspace {
             },
             focus: None,
             directory: directory::SessionDirectory::default(),
+            file_windows: Vec::new(),
             undo: Vec::new(),
             close_replay: Arc::default(),
         }

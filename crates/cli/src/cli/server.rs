@@ -307,7 +307,9 @@ pub(super) fn run(action: Server, server: Option<super::Selector>) -> Result<()>
 
             let state = match protocol {
                 WorkspaceProtocol::Current => State::Connected,
-                WorkspaceProtocol::V23 | WorkspaceProtocol::V26 => State::Compatible,
+                WorkspaceProtocol::V23 | WorkspaceProtocol::V26 | WorkspaceProtocol::V27 => {
+                    State::Compatible
+                }
             };
             let mut report = Report::new(state);
             report.protocol = Some(info.protocol);

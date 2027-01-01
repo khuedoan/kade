@@ -206,7 +206,7 @@ fn advertised(protocol: u16) -> (u8, Vec<u8>) {
 #[test]
 fn compatibility_matches_lean() {
     let traces = include_str!("fixtures/compatibility.tsv");
-    assert_eq!(traces.lines().count(), 24);
+    assert_eq!(traces.lines().count(), 27);
 
     for line in traces.lines() {
         let [discovery, operation, writes]: [&str; 3] =
@@ -227,7 +227,7 @@ fn compatibility_matches_lean() {
         let permitted = writes == "1";
         let args = ["api", "request", command];
         let output = match (discovery, permitted) {
-            ("23" | "26", true) => observe_client(&args, |listener| {
+            ("23" | "26" | "27", true) => observe_client(&args, |listener| {
                 let mut first = support::accept_probe(listener);
                 frame::write_frame(&mut first, reply.0, &reply.1).unwrap();
                 support::expect_eof(&mut first);
@@ -306,7 +306,7 @@ fn block_swap_requires_protocol_27_before_writing_the_command() {
         );
     }
     assert!(
-        scripted_host(&args, &advertised(27), Some("block.swap"))
+        scripted_host(&args, &advertised(WORKSPACE_PROTOCOL), Some("block.swap"))
             .status
             .success()
     );
@@ -860,4 +860,22 @@ fn send_binds_the_target_before_reading_standard_input() {
         .unwrap();
     support::expect_eof(&mut stream);
     assert!(!child.wait("stale terminal rejection").success());
+}
+
+#[test]
+fn file_edits_stop_before_writing_to_an_older_host() {
+    let command = json!({
+        "op": "window.files",
+        "id": "01".repeat(16),
+        "at": {"epoch": "02".repeat(16), "revision": 1},
+    })
+    .to_string();
+    for protocol in [23, 26, 27] {
+        let output = scripted_host(&["api", "request", &command], &advertised(protocol), None);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("window.files requires workspace protocol 28")
+        );
+    }
 }

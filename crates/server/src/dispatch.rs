@@ -324,6 +324,11 @@ impl Server {
             WindowRequest::Focus { window } => {
                 reply_edit(stream, self.sessions.focus(window, Focus::Window))
             }
+            WindowRequest::Files { id, at, content } => reply_edit(
+                stream,
+                self.sessions
+                    .edit_files(id, at, content.map(|window| *window)),
+            ),
             WindowRequest::Rename { id, name } => self.sessions.rename_tab(id, name),
             WindowRequest::CloseBlocks {
                 client,

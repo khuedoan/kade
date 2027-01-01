@@ -2,7 +2,8 @@
 
 use super::catalog::CatalogVersion;
 use super::session::{InitialWindowReceipt, SessionScope};
-use crate::{BlockId, ProcessRef, SessionId, WindowId};
+use crate::filesystem::host_path;
+use crate::{BlockId, ProcessRef, SessionId, WindowId, frame};
 
 use kade_session::layout;
 pub use kade_session::window::{WindowLayout, WindowView};
@@ -250,4 +251,108 @@ impl MoveDestination {
                 .is_some_and(|plan| plan.matches(&layout.tree, &layout.floating)),
         }
     }
+}
+
+/// The full layout of a tab that contains files. The terminal projection remains
+/// available to process commands. File IDs never identify a process.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileWindow {
+    /// Stable tab identity, even after the last shell exits.
+    pub id: WindowId,
+    /// Session of the tab.
+    pub session: Option<SessionId>,
+    /// Host revision of the last file edit.
+    #[serde(default)]
+    pub revision: u64,
+    /// File block IDs and absolute paths on this host.
+    pub files: BTreeMap<BlockId, String>,
+    /// Split tree, floating groups and all visible block IDs.
+    pub layout: WindowLayout,
+    /// Selected file, or none for terminal focus.
+    pub focused: Option<BlockId>,
+}
+
+impl FileWindow {
+    /// Check file references, paths and split membership.
+    ///
+    /// # Errors
+    /// Reject missing, duplicated or invalid blocks.
+    pub fn validate(&self) -> Result<(), super::validation::CatalogError> {
+        use super::validation::CatalogError;
+        self.layout.validate()?;
+        if self.files.is_empty()
+            || self
+                .files
+                .iter()
+                .any(|(id, path)| !self.layout.blocks.contains(id) || host_path(path).is_err())
+            || self.focused.is_some_and(|id| !self.files.contains_key(&id))
+        {
+            return Err(CatalogError::Invalid("file block"));
+        }
+        Ok(())
+    }
+}
+
+impl FileWindow {
+    /// Discard dead terminal references without changing file ownership.
+    pub fn retain_terminals(&mut self, keep: impl Fn(&BlockId) -> bool) {
+        if self
+            .layout
+            .blocks
+            .iter()
+            .any(|id| !self.files.contains_key(id) && !keep(id))
+            && let Some(layout) = self
+                .layout
+                .visible(|id| self.files.contains_key(id) || keep(id))
+        {
+            self.layout = layout;
+        }
+    }
+}
+
+/// Check all mixed tabs against the terminal projection and the remaining block registry.
+///
+/// # Errors
+/// Reject unknown references, duplicate ownership and excessive resource counts.
+pub fn validate_file_windows(
+    files: &[FileWindow],
+    windows: &[WindowView],
+    occupied: impl Fn(&BlockId) -> bool,
+) -> Result<(), super::validation::CatalogError> {
+    use super::validation::CatalogError;
+    use std::collections::HashSet;
+    let mut ids = HashSet::new();
+    let mut tabs = HashSet::new();
+    let mut count = windows.len();
+    let mut path_bytes = 0;
+    for view in files {
+        view.validate()?;
+        let tab = windows.iter().find(|tab| tab.id == view.id);
+        count += usize::from(tab.is_none());
+        path_bytes += view.files.values().map(String::len).sum::<usize>();
+        if path_bytes > frame::MAX_MESSAGE_BYTES / 8
+            || count > MAX_HOSTED_WINDOWS
+            || ids.len() + view.files.len() > MAX_HOSTED_TERMINALS
+        {
+            return Err(CatalogError::Limit);
+        }
+        if !tabs.insert(view.id) || view.files.keys().any(|id| occupied(id) || !ids.insert(*id)) {
+            return Err(CatalogError::Duplicate("file window or block"));
+        }
+        if tab.is_some_and(|tab| {
+            tab.session != view.session
+                || tab
+                    .layout
+                    .blocks
+                    .iter()
+                    .any(|id| !view.layout.blocks.contains(id))
+        }) || view.layout.blocks.iter().any(|id| {
+            !view.files.contains_key(id) && !tab.is_some_and(|tab| tab.layout.blocks.contains(id))
+        }) {
+            return Err(CatalogError::WrongOwner);
+        }
+    }
+    Ok(())
 }

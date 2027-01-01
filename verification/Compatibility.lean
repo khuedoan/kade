@@ -83,7 +83,7 @@ def main (args : List String) : IO Unit := do
         let writes := dispatch currentClient host (· + 1) 0
         IO.println s!"{describe host}\t{op}\t{writes}"
   else
-    for host in none :: [0, 23, 24, 25, 26, 27, 28].map some do
+    for host in none :: [0, 23, 24, 25, 26, 27, 28, 29].map some do
       for (op, legacy) in [("block.rename", true), ("server.info", true),
           ("client.resolve_undo", false)] do
         let writes := if cliPermits host host true legacy then 1 else 0

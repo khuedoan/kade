@@ -530,3 +530,37 @@ impl SplitTree<u8> {
         }) && seen.iter().all(|&found| found)
     }
 }
+
+impl<P: Copy + Eq> SplitTree<P> {
+    /// Restore each extra subtree next to a surviving pane after the shared tree changes.
+    /// Return the first surviving pane in the old subtree.
+    pub fn merge_splits(&mut self, old: &Self, hosted: &[P]) -> Option<P> {
+        let Self::Split {
+            first,
+            second,
+            axis,
+            ratio,
+            ..
+        } = old
+        else {
+            let id = old.first_pane();
+            return hosted.contains(&id).then_some(id);
+        };
+        let (peer, local, side) = match (
+            self.merge_splits(first, hosted),
+            self.merge_splits(second, hosted),
+        ) {
+            (Some(id), None) => (id, second, SplitPlacement::After(*axis)),
+            (None, Some(id)) => (id, first, SplitPlacement::Before(*axis)),
+            (left, right) => return left.or(right),
+        };
+        self.insert_subtree(
+            SplitAnchor::Pane(peer),
+            local,
+            side,
+            Some(*ratio),
+            SplitPolicy::AnchorOnly,
+        );
+        Some(peer)
+    }
+}

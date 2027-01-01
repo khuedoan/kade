@@ -40,13 +40,19 @@ pub fn open_workspace<R: Read, W: Write>(
         return Ok((link, version, info));
     }
 
+    let needs_current = matches!(command, Some(ApiRequest::Window(WindowRequest::Files { .. })));
     if let Some(command) = command
         && !legacy_command(command)
+        && (version != WorkspaceProtocol::V27 || needs_current)
     {
         return Err(Error::CommandProtocol {
             method: command.method(),
             host: version.number(),
-            required: WORKSPACE_PROTOCOL,
+            required: if needs_current {
+                WORKSPACE_PROTOCOL
+            } else {
+                27
+            },
         });
     }
 
@@ -63,7 +69,7 @@ pub(crate) fn write_compatible(
     command: &ApiRequest,
     version: WorkspaceProtocol,
 ) -> Result<()> {
-    if version != WorkspaceProtocol::Current
+    if matches!(version, WorkspaceProtocol::V23 | WorkspaceProtocol::V26)
         && let ApiRequest::Window(WindowRequest::Launch {
             request_id,
             target: PaneTarget::Split(split),

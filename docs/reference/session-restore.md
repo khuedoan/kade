@@ -16,7 +16,7 @@ The host checks the working directory of each saved pane once a second. It saves
 
 The host saves each tab’s split sizes and floating pane positions. Open the tab with **Switch tab** on any connected device. The host removes exited panes. If the save after a pane exits fails, the host keeps the last saved layout and records the error category in the host log. Devices that show the same session follow its active tab, focused pane and zoom. Terminal input control stays with the device that holds it.
 
-Kade saves shell records in workspace format version 7. A command pane uses the same shell record as an interactive pane. Tab layouts and program restart records use block IDs. A detached interactive shell keeps its session without a tab. A restored shell keeps its block ID and starts a new process.
+Kade uses workspace format version 9 while file panes are open. The host saves their block IDs, paths and positions. Each client reads the current files from the host. Close all file panes before you switch to an older host. Workspaces without file panes use version 7. A command pane uses the same shell record as an interactive pane. Tab layouts and program restart records use block IDs. A detached interactive shell keeps its session without a tab. A restored shell keeps its block ID and starts a new process.
 
 The host saves local TCP listener and dial blocks in a separate table in the same transaction. A previous host that reads version 7 can open the layout and change it. It leaves the tunnels inactive. When you return to the current host, it restores the tunnels for sessions that still exist. A new session with the same name cannot take over a deleted session's tunnels.
 

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 /// Current version of the workspace command and catalog formats.
-pub const WORKSPACE_PROTOCOL: u16 = 27;
+pub const WORKSPACE_PROTOCOL: u16 = 28;
 
 /// Workspace versions whose formats this client understands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,6 +15,8 @@ pub enum WorkspaceProtocol {
     V23,
     /// The limited CLI command and catalog contract for protocol 26.
     V26,
+    /// Protocol 27 has no shared file panes.
+    V27,
     /// The current command and catalog contract.
     Current,
 }
@@ -26,6 +28,7 @@ impl WorkspaceProtocol {
         match self {
             Self::V23 => 23,
             Self::V26 => 26,
+            Self::V27 => 27,
             Self::Current => WORKSPACE_PROTOCOL,
         }
     }
@@ -60,6 +63,7 @@ pub(crate) fn decode_with<T: DeserializeOwned>(
         (WORKSPACE_PROTOCOL, _) => WorkspaceProtocol::Current,
         (23, ProtocolPolicy::Compatible) => WorkspaceProtocol::V23,
         (26, ProtocolPolicy::Compatible) => WorkspaceProtocol::V26,
+        (27, ProtocolPolicy::Compatible) => WorkspaceProtocol::V27,
         _ => return Err(WorkspaceError::Incompatible(protocol)),
     };
     Ok((version, serde_json::from_slice(bytes)?))

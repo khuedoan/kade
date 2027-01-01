@@ -20,6 +20,9 @@ pub struct Catalog {
     #[serde(flatten)]
     pub version: CatalogVersion,
 
+    /// Complete layouts for tabs with file blocks, including file-only tabs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_windows: Vec<super::window::FileWindow>,
     /// Visible terminals in host order.
     pub terminals: Vec<TerminalResource>,
     /// Resources that run independently of window placement.
