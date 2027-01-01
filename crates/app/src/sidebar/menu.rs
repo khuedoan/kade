@@ -11,7 +11,6 @@ use crate::theme::Ui;
 use crate::window::Desktop;
 use gpui::prelude::*;
 use gpui::{Div, Role, Stateful, UniformList, Window, div, point, px, rgb};
-use kade_config::ActivityGroup;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -36,19 +35,7 @@ fn entries(app: &Desktop, cx: &Context<Desktop>) -> Vec<SidebarEntry> {
     });
 
     if app.machines.activity_sidebar_open(cx) {
-        actions.extend([
-            option(Choice::Idle, "Show idle processes", "clock"),
-            option(
-                Choice::Group(ActivityGroup::Session),
-                "Group by session",
-                "folder",
-            ),
-            option(
-                Choice::Group(ActivityGroup::Priority),
-                "Group by priority",
-                "star",
-            ),
-        ]);
+        actions.push(option(Choice::Idle, "Show idle processes", "clock"));
     }
 
     actions
@@ -139,7 +126,7 @@ fn divider(ui: Ui) -> Div {
 const fn starts_section(entries: &[SidebarEntry], index: usize) -> bool {
     match entries[index].choice {
         Choice::Only(_) => index > 0 && matches!(entries[index - 1].choice, Choice::Online),
-        Choice::Idle | Choice::Group(ActivityGroup::Session) => true,
+        Choice::Idle => true,
         _ => false,
     }
 }

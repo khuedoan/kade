@@ -267,7 +267,7 @@ fn a_picker_command_can_only_open_the_process_that_was_listed(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn idle_and_group_controls_refresh_the_list_without_another_report(cx: &mut TestAppContext) {
+fn idle_controls_refresh_the_list_without_another_report(cx: &mut TestAppContext) {
     use super::Builtin;
     let mut desk = Workspace::open(cx);
     desk.group_main();
@@ -303,23 +303,6 @@ fn idle_and_group_controls_refresh_the_list_without_another_report(cx: &mut Test
             .is_none()
     );
 
-    options(&mut desk);
-    desk.cx.simulate_keystrokes("down down down down enter");
-    desk.refresh(REFRESH);
-    assert!(desk.cx.debug_bounds("activity-section-Idle").is_none());
-    assert_eq!(
-        desk.bounds("activity-section-Development").top(),
-        initial.top()
-    );
-    assert_eq!(desk.state().focus, Some(pane));
-
-    click_option(&mut desk, "Group by priority");
-    assert!(
-        desk.cx
-            .debug_bounds("activity-section-Development")
-            .is_none()
-    );
-    assert_eq!(desk.bounds("activity-section-Idle"), initial);
     assert_eq!(desk.bounds("host-filter"), control);
     assert_eq!(desk.state().focus, Some(pane));
 }

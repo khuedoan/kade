@@ -15,8 +15,8 @@ pub use error::Error;
 pub(crate) use error::Result;
 pub use parameter::{Argument, Prompt};
 pub use settings::{
-    ActivityGroup, CloseConfirmation, HostTabLimit, LastTabAction, SessionLimit, SessionTabLimit,
-    SidebarPosition, TabTitle, Terminal, TerminalLimit, Workspace,
+    CloseConfirmation, HostTabLimit, LastTabAction, SessionLimit, SessionTabLimit, SidebarPosition,
+    TabTitle, Terminal, TerminalLimit, Workspace,
 };
 pub use source::{MAX_SOURCE_BYTES, read_source};
 

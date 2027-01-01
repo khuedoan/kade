@@ -147,8 +147,8 @@ mod limits;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SidebarPosition;
     use crate::lua::Result;
-    use crate::{ActivityGroup, SidebarPosition};
 
     #[test]
     fn removed_panel_settings_are_rejected() {
@@ -223,14 +223,12 @@ mod tests {
     }
 
     #[test]
-    fn activity_preferences_check_group_and_event_names() -> Result<()> {
-        let config = Config::parse(
-            r#"return {workspace={activity_group="session", notification_states={done=false,blocked=true}}}"#,
-        )?;
-        assert_eq!(config.workspace.activity_group, ActivityGroup::Session);
+    fn activity_preferences_check_event_names() -> Result<()> {
+        let config =
+            Config::parse(r"return {workspace={notification_states={done=false,blocked=true}}}")?;
         assert!(!config.workspace.notification_states["done"]);
 
-        assert!(Config::parse(r#"return {workspace={activity_group="other"}}"#).is_err());
+        assert!(Config::parse(r#"return {workspace={activity_group="session"}}"#).is_err());
         assert!(Config::parse(r"return {workspace={notification_states={typo=true}}}").is_err());
         Ok(())
     }

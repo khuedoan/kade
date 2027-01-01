@@ -1,6 +1,5 @@
-//! Show the selected hosts in a single list, grouped by priority or session.
+//! Show the selected hosts in a single list, grouped by priority.
 
-use crate::hosts::HostViewId;
 mod age;
 mod card;
 mod reports;
@@ -14,14 +13,12 @@ use crate::components::chrome::{ActivityIndicator, metrics};
 use crate::theme::Ui;
 use gpui::prelude::*;
 use gpui::{Div, FontWeight, Role, ScrollHandle, SharedString, Stateful, Window, div, px, rgb};
-use kade_config::ActivityGroup;
 use kade_protocol::terminal::Activity;
 use std::time::Instant;
 
 struct Report {
     hint: ActivityTooltip,
     title: String,
-    pane_label: String,
     location: String,
     context: SharedString,
 
@@ -34,47 +31,30 @@ struct Report {
     selected: bool,
 }
 
-#[derive(PartialEq, Eq)]
-enum Section {
-    Priority(Activity),
-    Session {
-        host: HostViewId,
-        name: SharedString,
-    },
-}
-
-impl Section {
-    fn heading(&self, ui: Ui, indicator: Option<ActivityIndicator>) -> Stateful<Div> {
-        let (label, dot) = match self {
-            Self::Priority(state) => {
-                let name = match state {
-                    Activity::Blocked => "Blocked",
-                    Activity::Error => "Failed",
-                    Activity::Working => "Working",
-                    Activity::Done => "Done",
-                    Activity::Idle => "Idle",
-                };
-                (SharedString::from(name), indicator)
-            }
-            Self::Session { name, .. } => (name.clone(), None),
-        };
-
-        div()
-            .id((gpui::ElementId::from("activity-section"), label.clone()))
-            .debug_selector(|| format!("activity-section-{label}"))
-            .role(Role::Heading)
-            .aria_label(label.clone())
-            .flex()
-            .items_center()
-            .gap(px(metrics::STEP))
-            .px(px(metrics::TEXT_INSET))
-            .h(px(metrics::HEADER_HEIGHT))
-            .text_size(px(metrics::CAPTION))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(ui.muted))
-            .child(div().min_w_0().truncate().child(label))
-            .when_some(dot, |row, indicator| row.child(indicator.dot()))
-    }
+fn heading(state: Activity, ui: Ui, dot: Option<ActivityIndicator>) -> Stateful<Div> {
+    let name = match state {
+        Activity::Blocked => "Blocked",
+        Activity::Error => "Failed",
+        Activity::Working => "Working",
+        Activity::Done => "Done",
+        Activity::Idle => "Idle",
+    };
+    let label = SharedString::from(name);
+    div()
+        .id((gpui::ElementId::from("activity-section"), label.clone()))
+        .debug_selector(|| format!("activity-section-{label}"))
+        .role(Role::Heading)
+        .aria_label(label.clone())
+        .flex()
+        .items_center()
+        .gap(px(metrics::STEP))
+        .px(px(metrics::TEXT_INSET))
+        .h(px(metrics::HEADER_HEIGHT))
+        .text_size(px(metrics::CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(ui.muted))
+        .child(div().min_w_0().truncate().child(label))
+        .when_some(dot, |row, indicator| row.child(indicator.dot()))
 }
 
 fn message(ui: Ui, label: &'static str) -> Stateful<Div> {
@@ -132,24 +112,17 @@ impl Desktop {
         let mut previous = None;
 
         for row in rows {
-            let section = match filters.group() {
-                ActivityGroup::Priority => Section::Priority(row.state),
-                ActivityGroup::Session => Section::Session {
-                    host: HostViewId::weak(&row.hint.host),
-                    name: row.context.clone(),
-                },
-            };
-            if previous.as_ref() != Some(&section) {
-                list = list.child(section.heading(ui, row.indicator));
+            if previous != Some(row.state) {
+                list = list.child(heading(row.state, ui, row.indicator));
             }
+            previous = Some(row.state);
 
             let age = row.changed.map(|time| Age::at(time, now));
             if let Some(age) = &age {
                 next = Some(next.map_or(age.next, |deadline: Instant| deadline.min(age.next)));
             }
 
-            list = list.child(row.render(ui, &section, age, cx));
-            previous = Some(section);
+            list = list.child(row.render(ui, age, cx));
         }
 
         if let Some(deadline) = next {

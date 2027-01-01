@@ -3,12 +3,10 @@ mod watch;
 pub(crate) use self::inspect::inspect;
 
 use crate::actions::PendingAction;
-use crate::activity::ActivityPanel;
 use crate::blocks::terminal;
 #[cfg(target_os = "macos")]
 use crate::platform;
 use crate::resume::PanePreferences;
-use crate::sidebar::filter::Choice;
 use crate::theme::Ui;
 use crate::workspace::WorkspaceView;
 use crate::{components, layout};
@@ -219,12 +217,6 @@ pub(crate) fn load(cx: &mut Context<Desktop>) -> (Config, Shortcuts) {
         };
 
         app.reload_sidebar(&config.workspace, cx);
-        if app.settings.config.workspace.activity_group != config.workspace.activity_group {
-            let group = Choice::Group(config.workspace.activity_group);
-            app.machines
-                .choose_sidebar_option(&mut app.sidebar, group, cx);
-        }
-
         if app.settings.config.workspace.sidebar_open != config.workspace.sidebar_open {
             app.sidebar.set_tabs_open(
                 config
@@ -257,8 +249,7 @@ pub(crate) fn load(cx: &mut Context<Desktop>) -> (Config, Shortcuts) {
         app.configure_client_control(cx);
         app.input.shortcuts = shortcuts;
         app.workspace.update_colors(&app.settings);
-        app.settings
-            .apply_config_preferences(&app.workspace, &mut app.activity);
+        app.settings.apply_config_preferences(&app.workspace);
 
         if had_error {
             had_error = false;
@@ -399,14 +390,9 @@ impl Settings {
         }
     }
 
-    pub(crate) fn apply_config_preferences(
-        &mut self,
-        workspace: &WorkspaceView,
-        activity: &mut ActivityPanel,
-    ) {
+    pub(crate) fn apply_config_preferences(&mut self, workspace: &WorkspaceView) {
         let configured = &self.config.workspace;
         self.pane_style = workspace.preferences().panes.configured(configured);
-        activity.group_by(configured.activity_group);
     }
 
     pub(crate) const fn ui(&self) -> Ui {

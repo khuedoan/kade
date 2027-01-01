@@ -19,7 +19,7 @@ The bell and each tab show the highest-priority visible state. In a narrow Mac s
 
 ## Find a report
 
-Press **Cmd+.** on macOS or **Alt+A** on Linux. Type a name, message, or state to filter the results. Search includes reports that you hid from the sidebar. Move the pointer over a result to see the program, host, session and status. In the session list, you can also point to a short label to read the full name. Select **Activity by session** or **Activity by priority** to change the order.
+Press **Cmd+.** on macOS or **Alt+A** on Linux. Type a name, message, or state to filter the results. Search includes reports that you hid from the sidebar. Move the pointer over a result to see the program, host, session and status. In the session list, you can also point to a short label to read the full name. Results appear in priority order, with blocked programs first.
 
 If Kade cannot open a pane, the search field keeps keyboard focus. If the destination window is full, close a tab in that window and try again.
 

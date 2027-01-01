@@ -169,8 +169,6 @@ commands! {
     MarkTabUnread "window.mark_unread" = "Mark tab unread",
     MarkTabRead "window.mark_read" = "Mark tab read",
 
-    ActivitySession "activity.group_by_session" = "Activity by session",
-    ActivityPriority "activity.group_by_priority" = "Activity by priority",
     GoToDirectory "directory.open" = "Go to directory" search ["browse folders", "open folder", "cwd", "cd"] =>
         platform(&[], &["Cmd Shift G"]),
 

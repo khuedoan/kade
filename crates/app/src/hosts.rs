@@ -157,15 +157,7 @@ impl HostDeck {
                         .sidebar_width,
                 ),
 
-                filters: Filters::new(
-                    views[0]
-                        .desktop
-                        .read(cx)
-                        .settings
-                        .config
-                        .workspace
-                        .activity_group,
-                ),
+                filters: Filters::new(),
                 views,
                 order,
 

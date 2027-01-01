@@ -125,13 +125,7 @@ fn compact_controls_and_sidebar_choices_keep_their_input_paths() {
         ] {
             check(Direct(host), route, Region::Sidebar);
         }
-        for group in [
-            Gesture::ActivityIdle,
-            Gesture::ActivitySession,
-            Gesture::ActivityPriority,
-        ] {
-            check(Direct(group), route, Region::Activity);
-        }
+        check(Direct(Gesture::ActivityIdle), route, Region::Activity);
     }
 }
 

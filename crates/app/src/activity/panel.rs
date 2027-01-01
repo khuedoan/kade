@@ -4,18 +4,16 @@ use super::{ActivityFeed, HostActivity};
 use crate::actions;
 use crate::actions::{Command, PaletteItems, PaneTarget};
 use crate::hosts::HostViewId;
-use anyhow::Result;
-use kade_client::workspace::distinguish_titles;
-use kade_config::{ActivityGroup, activity};
-use kade_protocol::api::activity::PaneActivity;
+use kade_client::host::Observation;
+use kade_config::activity;
 use kade_protocol::terminal::Activity;
-use kade_protocol::{ProcessRef, SessionId, terminal};
+use kade_protocol::{ProcessRef, SessionId};
 use std::cmp::Reverse;
 use std::sync::{Arc, Weak};
+use std::time::Instant;
 
 #[derive(Default)]
 pub(crate) struct ActivityPanel {
-    grouping: ActivityGroup,
     sources: Vec<Source>,
     pub(super) project: Option<SessionId>,
 }
@@ -37,9 +35,9 @@ struct Row {
     address: ProcessRef,
     session: Option<String>,
     activity: Activity,
+    changed: Option<Instant>,
     title: String,
     detail: String,
-    caption: Option<String>,
 }
 
 pub(crate) struct Report<'activity> {
@@ -54,6 +52,7 @@ impl ActivityPanel {
     }
 
     pub(super) fn follow(&mut self, host: HostViewId, activity: &Arc<HostActivity>) {
+        let multiple = self.sources.len() > 1;
         let Some(source) = self.sources.iter_mut().find(|source| source.host == host) else {
             return;
         };
@@ -61,46 +60,23 @@ impl ActivityPanel {
             return;
         }
         source.last = Arc::downgrade(activity);
-        let result = match activity.feed() {
-            ActivityFeed::Waiting => {
-                source.state = State::Pending;
-                return;
+        source.state = match activity.feed() {
+            ActivityFeed::Waiting => State::Pending,
+            ActivityFeed::Unavailable => State::Unavailable,
+            ActivityFeed::Live => {
+                let label = multiple.then_some(source.label.as_str());
+                State::Ready(
+                    activity
+                        .reports()
+                        .filter(|entry| {
+                            self.project
+                                .is_none_or(|id| entry.row.session_id == Some(id))
+                        })
+                        .map(|entry| Row::new(entry, label))
+                        .collect(),
+                )
             }
-            ActivityFeed::Unavailable => {
-                source.state = State::Unavailable;
-                return;
-            }
-            ActivityFeed::Live => Ok(activity.reports().map(|entry| entry.row.clone()).collect()),
         };
-        self.update(host, result);
-    }
-
-    fn update(&mut self, host: HostViewId, result: Result<Vec<PaneActivity>>) {
-        let hosts = self.sources.len();
-        let Some(source) = self.sources.iter_mut().find(|source| source.host == host) else {
-            return;
-        };
-
-        source.state = result.map_or(State::Unavailable, |mut rows| {
-            if let Some(project) = &self.project {
-                rows.retain(|row| row.session_id.as_ref() == Some(project));
-            }
-            State::Ready(prepare_rows(rows))
-        });
-        source.refresh_labels(self.grouping, hosts);
-    }
-
-    pub(crate) fn group_by(&mut self, grouping: ActivityGroup) {
-        if self.grouping == grouping {
-            return;
-        }
-
-        self.grouping = grouping;
-        let hosts = self.sources.len();
-
-        for source in &mut self.sources {
-            source.refresh_labels(grouping, hosts);
-        }
     }
 
     pub(crate) fn report(&self, host: HostViewId, address: ProcessRef) -> Option<Report<'_>> {
@@ -108,10 +84,7 @@ impl ActivityPanel {
         let row = source.rows().iter().find(|row| row.address == address)?;
 
         let host = (self.sources.len() == 1).then_some(source.label.as_str());
-        let session = match self.grouping {
-            ActivityGroup::Priority => row.session.as_deref(),
-            ActivityGroup::Session => None,
-        };
+        let session = row.session.as_deref();
         let location = match (host, session) {
             (Some(host), Some(session)) => format!("{host} · {session}"),
             (Some(label), None) | (None, Some(label)) => label.to_owned(),
@@ -120,7 +93,7 @@ impl ActivityPanel {
 
         Some(Report {
             title: &row.title,
-            summary: row.summary(),
+            summary: row.detail.as_str(),
             location,
         })
     }
@@ -132,18 +105,11 @@ impl ActivityPanel {
             .flat_map(|source| source.rows().iter().map(move |row| (source.host, row)))
             .filter(|(_, row)| {
                 let state = activity::state_name(row.activity);
-                actions::matches_query(query, [&row.title, row.summary(), state])
+                actions::matches_query(query, [&row.title, row.detail.as_str(), state])
             })
             .collect::<Vec<_>>();
 
-        match self.grouping {
-            ActivityGroup::Session => rows.sort_by(|(a, left), (b, right)| {
-                a.cmp(b)
-                    .then_with(|| left.session.cmp(&right.session))
-                    .then_with(|| right.activity.cmp(&left.activity))
-            }),
-            ActivityGroup::Priority => rows.sort_by_key(|(_, row)| Reverse(row.activity)),
-        }
+        rows.sort_by_key(|(_, row)| Reverse((row.activity, row.changed)));
 
         rows.into_iter()
             .map(|(host, row)| {
@@ -153,7 +119,7 @@ impl ActivityPanel {
                         address: row.address,
                     }),
                     row.title.as_str(),
-                    row.summary(),
+                    row.detail.as_str(),
                 )
             })
             .collect()
@@ -202,59 +168,20 @@ impl Source {
             State::Pending | State::Unavailable => &[],
         }
     }
-
-    fn refresh_labels(&mut self, grouping: ActivityGroup, hosts: usize) {
-        let State::Ready(rows) = &mut self.state else {
-            return;
-        };
-
-        let host = (hosts > 1).then_some(self.label.as_str());
-
-        for row in rows {
-            let detail = &row.detail;
-            let session = row.session.as_deref().unwrap_or("No session");
-            row.caption = match (host, grouping) {
-                (None, ActivityGroup::Priority) => None,
-                (None, ActivityGroup::Session) => Some(format!("{session} · {detail}")),
-                (Some(host), ActivityGroup::Priority) => Some(format!("{host} · {detail}")),
-                (Some(host), ActivityGroup::Session) => {
-                    Some(format!("{host} · {session} · {detail}"))
-                }
-            };
-        }
-    }
-}
-
-fn prepare_rows(mut reports: Vec<PaneActivity>) -> Vec<Row> {
-    for report in &mut reports {
-        report.program = report.program.as_deref().and_then(terminal::display_title);
-    }
-
-    let headings = distinguish_titles(reports.iter().map(|report| {
-        let pane = report.title.as_str();
-        (report.program.as_deref().unwrap_or(pane), Some(pane))
-    }))
-    .into_iter()
-    .map(std::borrow::Cow::into_owned)
-    .collect::<Vec<_>>();
-
-    reports
-        .into_iter()
-        .zip(headings)
-        .map(|(report, heading)| Row::new(report, heading))
-        .collect()
 }
 
 impl Row {
-    fn new(report: PaneActivity, mut heading: String) -> Self {
-        let mut detail = report.summary;
+    fn new(entry: &Observation, host: Option<&str>) -> Self {
+        let report = &entry.row;
+        let mut heading = entry.heading.clone();
+        let mut detail = report.summary.clone();
 
         if report.program.as_ref() == Some(&heading) && report.title != heading {
             detail = format!("{} · {detail}", report.title);
         }
 
-        if let Some(tab) = report.tab.filter(|tab| {
-            !tab.eq_ignore_ascii_case(&report.title) && report.program.as_ref() != Some(tab)
+        if let Some(tab) = report.tab.as_ref().filter(|tab| {
+            !tab.eq_ignore_ascii_case(&report.title) && report.program.as_ref() != Some(*tab)
         }) {
             if report.program.is_none() {
                 heading = format!("{tab} · {heading}");
@@ -263,25 +190,58 @@ impl Row {
             }
         }
 
+        if let Some(host) = host {
+            detail = format!("{host} · {detail}");
+        }
         Self {
             address: report.address,
-            session: report.session,
+            session: report.session.clone(),
+            changed: entry.changed,
             activity: report.activity,
             title: heading,
             detail,
-            caption: None,
         }
-    }
-
-    fn summary(&self) -> &str {
-        self.caption.as_deref().unwrap_or(&self.detail)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::test_session;
+    use crate::session::{TEST_BOOT, catalog, test_session};
+    use kade_protocol::api::activity::PaneActivity;
+    use serde_json::json;
+
+    impl ActivityPanel {
+        fn update(&mut self, host: HostViewId, result: anyhow::Result<Vec<PaneActivity>>) {
+            let Ok(rows) = result else {
+                self.sources
+                    .iter_mut()
+                    .find(|s| s.host == host)
+                    .unwrap()
+                    .state = State::Unavailable;
+                return;
+            };
+            let panes = rows
+                .iter()
+                .map(|r| json!({"name":r.pane}))
+                .collect::<Vec<_>>();
+            let mut data = catalog(TEST_BOOT, 1, &json!(panes));
+            for (pane, row) in data["terminals"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(&rows)
+            {
+                pane["block_id"] = json!(row.address.block);
+                pane["process_id"] = json!(row.address.process);
+            }
+            let snapshot = serde_json::from_value(data).unwrap();
+            self.follow(
+                host,
+                &HostActivity::default().report(&snapshot, rows, Instant::now()),
+            );
+        }
+    }
 
     use crate::session::scene_process as process;
 
@@ -443,7 +403,7 @@ mod tests {
     }
 
     #[test]
-    fn grouping_changes_refresh_labels_search_and_tooltips_without_a_host_reply() {
+    fn single_host_tooltip_includes_host_and_session() {
         let host = HostViewId::fixture(1);
         let mut panel = ActivityPanel::default();
         panel.replace_sources(vec![Source::pending(host, "Atlas".into())]);
@@ -458,28 +418,11 @@ mod tests {
         assert_eq!(report.location, "Atlas · West");
         assert_eq!(panel.items("")[0].2, report.summary);
 
-        for (group, summary, location) in [
-            (ActivityGroup::Session, "West · working", "Atlas"),
-            (ActivityGroup::Priority, "working", "Atlas · West"),
-        ] {
-            panel.group_by(group);
-            panel.group_by(group);
-
-            let report = panel
-                .report(host, process("Build"))
-                .expect("grouped report");
-            assert_eq!(report.location, location);
-            assert_eq!(report.summary, summary);
-            assert_eq!(panel.items("")[0].2, summary);
-            assert_eq!(
-                !panel.items("west").is_empty(),
-                group == ActivityGroup::Session
-            );
-        }
+        assert_eq!(report.summary, "working");
     }
 
     #[test]
-    fn grouping_orders_hosts_then_sessions_and_does_not_duplicate_context() {
+    fn priority_orders_all_hosts_without_duplicating_context() {
         let local = HostViewId::fixture(1);
         let remote = HostViewId::fixture(2);
         let mut panel = ActivityPanel::default();
@@ -487,7 +430,6 @@ mod tests {
             Source::pending(remote, "Atlas".into()),
             Source::pending(local, "Local".into()),
         ]);
-        panel.group_by(ActivityGroup::Session);
 
         panel.update(
             remote,
@@ -502,16 +444,6 @@ mod tests {
             ]),
         );
 
-        assert_eq!(titles(&panel), ["Plan", "Review", "Build", "Run"]);
-
-        let report = panel
-            .report(local, process("Plan"))
-            .expect("unassigned task");
-        assert_eq!(report.location, "");
-        assert_eq!(report.summary, "Local · No session · done");
-        assert_eq!(panel.items("no session").len(), 1);
-
-        panel.group_by(ActivityGroup::Priority);
         assert_eq!(titles(&panel), ["Run", "Build", "Review", "Plan"]);
 
         let report = panel.report(remote, process("Run")).expect("priority task");
@@ -519,8 +451,7 @@ mod tests {
         assert_eq!(report.summary, "Atlas · blocked");
 
         panel.update(remote, Err(anyhow::anyhow!("Offline")));
-        panel.group_by(ActivityGroup::Session);
-        assert_eq!(titles(&panel), ["Plan", "Review", "Build"]);
+        assert_eq!(titles(&panel), ["Build", "Review", "Plan"]);
         assert!(panel.report(remote, process("Run")).is_none());
         assert_eq!(
             panel.unavailable_notice().as_deref(),

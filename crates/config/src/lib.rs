@@ -11,7 +11,7 @@ pub mod shortcuts;
 
 #[cfg(feature = "lua")]
 pub use lua::{
-    ActionContext, ActivityGroup, Argument, CloseConfirmation, Config, Effect, Error, HostTabLimit,
-    LastTabAction, MAX_SOURCE_BYTES, Prompt, SessionLimit, SessionTabLimit, SidebarPosition,
-    TabTitle, Terminal, TerminalLimit, Workspace, activity, read_source,
+    ActionContext, Argument, CloseConfirmation, Config, Effect, Error, HostTabLimit, LastTabAction,
+    MAX_SOURCE_BYTES, Prompt, SessionLimit, SessionTabLimit, SidebarPosition, TabTitle, Terminal,
+    TerminalLimit, Workspace, activity, read_source,
 };

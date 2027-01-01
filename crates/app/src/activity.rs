@@ -34,9 +34,6 @@ impl Desktop {
             sources.push(Source::pending(host, label));
         });
 
-        if let Some(options) = self.machines.sidebar_options(cx) {
-            self.activity.group_by(options.group());
-        }
         self.activity.project = project;
         self.activity.replace_sources(sources);
         self.overlay.open_palette(

@@ -11,7 +11,6 @@ use crate::cycle::Cycle;
 use crate::hosts::saved::{self, SavedPage};
 use crate::layout::Navigation;
 use crate::settings;
-use crate::sidebar::filter::Choice;
 use crate::sidebar::{Change, Sidebar};
 use crate::window::Desktop;
 use crate::window::overlay::Overlay;
@@ -19,7 +18,6 @@ use crate::workspace::WorkspaceView;
 use crate::workspace::split_resize::Adjustment;
 use gpui::Context;
 use kade_client::PaneId;
-use kade_config::ActivityGroup;
 use kade_config::commands::Builtin;
 use kade_protocol::api::window::{PanePlacement, SplitAxis};
 use kade_protocol::terminal::Claim;
@@ -459,18 +457,6 @@ impl Dispatch<'_, '_> {
                 app.sidebar.toggle_focus_mode();
                 app.sidebar.edge_controls_visible = false;
             }),
-            ActivitySession | ActivityPriority => {
-                let group = if builtin == ActivitySession {
-                    ActivityGroup::Session
-                } else {
-                    ActivityGroup::Priority
-                };
-                self.apply(Workspace, |app, _, cx| {
-                    app.machines
-                        .choose_sidebar_option(&mut app.sidebar, Choice::Group(group), cx);
-                    app.show_activity(cx);
-                })
-            }
             Activity => self.apply(Workspace, |app, _, cx| app.show_activity(cx)),
             ProjectAgents => {
                 ensure(workspace.current_session().is_some())?;

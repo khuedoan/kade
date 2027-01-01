@@ -701,9 +701,6 @@ fn check_accessible_filters(rig: &Rig) -> Result<()> {
     rig.accessible(&["LocalCheck", "selected"])?;
     rig.accessible(&["Deploy"])?;
 
-    choose("Group by session")?;
-    rig.accessible(&["Build machine · Release", "without", "Blocked"])?;
-    choose("Group by priority")?;
     rig.accessible(&["Blocked"])?;
 
     rig.cmd(r"printf '\033]7501;state=idle:app=LocalCheck\007'")?;

@@ -1,7 +1,6 @@
 //! A window filters its tab and activity lists together. A filter never changes
 //! the host order, the active terminal or the set of notification sources.
 
-use kade_config::ActivityGroup;
 use kade_protocol::terminal::Activity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,7 +10,6 @@ pub(crate) enum Choice<H> {
     Only(H),
     Toggle(H),
     Idle,
-    Group(ActivityGroup),
 }
 
 enum Membership<H> {
@@ -23,16 +21,14 @@ pub(crate) struct Filters<H> {
     members: Membership<H>,
     online_only: bool,
     show_idle: bool,
-    group: ActivityGroup,
 }
 
 impl<H: Copy + Eq> Filters<H> {
-    pub(crate) const fn new(group: ActivityGroup) -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             members: Membership::All,
             online_only: false,
             show_idle: true,
-            group,
         }
     }
 
@@ -55,10 +51,6 @@ impl<H: Copy + Eq> Filters<H> {
         self.filters_hosts() || !self.show_idle
     }
 
-    pub(crate) const fn group(&self) -> ActivityGroup {
-        self.group
-    }
-
     pub(super) const fn shows(&self, activity: Activity) -> bool {
         match activity {
             Activity::Idle => self.show_idle,
@@ -72,7 +64,6 @@ impl<H: Copy + Eq> Filters<H> {
             Choice::Online => self.online_only,
             Choice::Only(id) | Choice::Toggle(id) => self.selected(id),
             Choice::Idle => self.show_idle,
-            Choice::Group(group) => self.group == group,
         }
     }
 
@@ -95,7 +86,6 @@ impl<H: Copy + Eq> Filters<H> {
             }
             Choice::Toggle(id) => self.toggle(id, hosts),
             Choice::Idle => self.show_idle = !self.show_idle,
-            Choice::Group(group) => self.group = group,
         }
     }
 
@@ -135,11 +125,11 @@ impl<H: Copy + Eq> Filters<H> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, ActivityGroup, Choice, Filters};
+    use super::{Activity, Choice, Filters};
 
     #[test]
     fn online_tracks_the_connection_and_manual_selection_follows_host_order() {
-        let mut filters = Filters::new(ActivityGroup::Priority);
+        let mut filters = Filters::new();
         let hosts = &[7, 3, 9];
         assert!(filters.checked(Choice::All));
         assert!(filters.includes(9, false));
@@ -165,7 +155,7 @@ mod tests {
 
     #[test]
     fn toggling_membership_never_reveals_unrelated_offline_hosts() {
-        let mut filters = Filters::new(ActivityGroup::Priority);
+        let mut filters = Filters::new();
         let hosts = &[7, 3, 9];
         filters.apply(Choice::Online, hosts);
         assert!(!filters.checked(Choice::All));
@@ -187,7 +177,7 @@ mod tests {
 
     #[test]
     fn online_preserves_membership_until_all_hosts_clears_both_filters() {
-        let mut filters = Filters::new(ActivityGroup::Session);
+        let mut filters = Filters::new();
         let hosts = &[7, 3, 9];
         filters.apply(Choice::Idle, hosts);
         filters.apply(Choice::Only(3), hosts);
@@ -207,12 +197,11 @@ mod tests {
         assert!(!filters.checked(Choice::Online));
         assert!(hosts.iter().all(|&host| filters.includes(host, false)));
         assert!(!filters.shows(Activity::Idle));
-        assert_eq!(filters.group(), ActivityGroup::Session);
     }
 
     #[test]
     fn a_stale_menu_and_closing_the_last_selected_host_cannot_hide_every_row() {
-        let mut filters = Filters::new(ActivityGroup::Session);
+        let mut filters = Filters::new();
         let hosts = &[1, 2];
 
         filters.apply(Choice::Only(1), hosts);
@@ -228,8 +217,8 @@ mod tests {
     }
 
     #[test]
-    fn hiding_idle_programs_preserves_the_group_and_active_reports() {
-        let mut filters = Filters::new(ActivityGroup::Session);
+    fn hiding_idle_programs_preserves_active_reports() {
+        let mut filters = Filters::new();
         let hosts = &[1];
 
         assert!(filters.shows(Activity::Idle));
@@ -240,10 +229,7 @@ mod tests {
         assert!(!filters.filters_hosts());
         assert!(!filters.shows(Activity::Idle));
         assert!(filters.shows(Activity::Working));
-        assert_eq!(filters.group(), ActivityGroup::Session);
 
-        filters.apply(Choice::Group(ActivityGroup::Priority), hosts);
         assert!(!filters.checked(Choice::Idle));
-        assert_eq!(filters.group(), ActivityGroup::Priority);
     }
 }

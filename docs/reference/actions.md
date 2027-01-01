@@ -23,8 +23,6 @@ Some actions take an argument.
 
 | Invocation | Label | Client |
 | --- | --- | --- |
-| `activity.group_by_priority` | Activity by priority | No |
-| `activity.group_by_session` | Activity by session | No |
 | `activity.show` | Activity | No |
 | `app.fullscreen` | Fullscreen | No |
 | `app.new_window` | New window | No |

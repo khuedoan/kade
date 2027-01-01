@@ -289,8 +289,6 @@ const fn outcome(command: Builtin) -> Contract {
         MarkTabUnread => step("read tab", "unread indicator appears"),
         MarkTabRead => step("unread tab", "unread indicator clears"),
 
-        ActivitySession => picker("two sessions reporting activity", "grouped activity list"),
-        ActivityPriority => picker("two priorities in one session", "highest priority first"),
         Activity => picker("reporting shell", "activity picker visible"),
         GoToDirectory | InsertHostPath | CopyHostDirectory => super::request(
             "live shell",

@@ -250,7 +250,6 @@ If the window is too narrow, Kade reduces the sidebar width to leave at least 48
 | `workspace.restore_scrollback` | [Save recent terminal text on clean shutdown](session-restore.md#keep-terminal-text-after-a-clean-shutdown). Disabled by default. |
 | `workspace.program_notifications` | Enable desktop system notifications for changes to host program status. |
 | `workspace.notification_states` | Choose which states can send notifications when enabled. The defaults are `{ working = false, blocked = true, error = true, done = true, notification = true }`. |
-| `workspace.activity_group` | Set the initial order of [Activity search results](activity.md) to `"priority"` (default) or `"session"`. The sidebar groups reports by state. |
 | `workspace.client_control` | [Allow selected hosts to send desktop requests](desktop-control.md). Disabled by default. |
 
 Choose **Filter sidebar** to search by host or tab. Press **Enter** or click the terminal to keep the filter and type in the terminal. While editing, press **Esc** to clear it. Drag a host header onto another host to reorder them. The desktop saves the order and remembers which host and session groups you collapse.

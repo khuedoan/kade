@@ -99,8 +99,6 @@ gestures! {
     HostsAll = "Clear host filters" => [Pointer, Keyboard, Accessibility],
     HostsOnline = "Show online hosts" => [Pointer, Keyboard, Accessibility],
     ActivityIdle = "Toggle idle processes" => [Pointer, Keyboard, Accessibility],
-    ActivitySession = "Group activity by session" => [Pointer, Keyboard, Accessibility],
-    ActivityPriority = "Group activity by priority" => [Pointer, Keyboard, Accessibility],
     Tooltip = "Inspect the current tab title" => [Pointer],
     ActivitySelect = "Open the reporting pane" => [Pointer, Keyboard],
 
@@ -503,16 +501,6 @@ impl Gesture {
                 "one idle program and one blocked program",
                 Activity,
                 "idle row hidden and blocked row retained",
-            ),
-            Self::ActivitySession => filter_sidebar(
-                "activity grouped by priority",
-                Activity,
-                "reports under session headings",
-            ),
-            Self::ActivityPriority => filter_sidebar(
-                "activity grouped by session",
-                Activity,
-                "reports under priority headings",
             ),
             Self::Tooltip => super::local(
                 "hover delay elapsed",

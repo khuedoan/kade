@@ -9,7 +9,6 @@ use crate::theme::Ui;
 use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
 use gpui::{Context, SharedString, WeakEntity};
-use kade_config::ActivityGroup;
 use kade_protocol::api::activity::PaneActivity;
 use kade_protocol::terminal::Activity;
 use std::cmp::Reverse;
@@ -73,22 +72,11 @@ impl Desktop {
                     }
                 }
 
-                if filters.group() == ActivityGroup::Session {
-                    reports.sort_by(|left, right| {
-                        left.location
-                            .cmp(&right.location)
-                            .then_with(|| right.state.cmp(&left.state))
-                            .then_with(|| right.changed.cmp(&left.changed))
-                    });
-                }
-
                 rows.extend(reports);
             }
         });
 
-        if filters.group() == ActivityGroup::Priority {
-            rows.sort_by_key(|row| Reverse((row.state, row.changed)));
-        }
+        rows.sort_by_key(|row| Reverse((row.state, row.changed)));
 
         (rows, notice)
     }
@@ -141,7 +129,6 @@ impl WorkspaceView {
                     address: row.address,
                 },
                 title: entry.heading.clone(),
-                pane_label: row.title.clone(),
                 location,
                 context,
                 detail: row.summary.clone(),

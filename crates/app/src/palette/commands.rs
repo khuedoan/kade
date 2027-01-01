@@ -60,12 +60,7 @@ fn command_icon(command: &Command) -> &'static str {
         | Command::OpenTab(_)
         | Command::OpenHostTab { .. } => "layout-grid",
         Command::Action(Builtin::NewTerminal) | Command::FocusPane(_) => "terminal",
-        Command::Action(
-            Builtin::Activity
-            | Builtin::ActivitySession
-            | Builtin::ActivityPriority
-            | Builtin::ToggleActivitySidebar,
-        ) => "bell",
+        Command::Action(Builtin::Activity | Builtin::ToggleActivitySidebar) => "bell",
         Command::Action(Builtin::QuickPreview | Builtin::PreviewVisibleFile) => "eye",
         Command::Action(Builtin::ConnectToHost | Builtin::RemoteHosts)
         | Command::OpenSavedHost(_) => "globe",

@@ -1,8 +1,8 @@
 //! The title, session and message share the same leading edge. A changing
 //! timestamp can shorten the session line without moving the other labels.
 
+use super::Report;
 use super::age::Age;
-use super::{Report, Section};
 use crate::actions::{Command, PaneTarget};
 use crate::components::chrome::metrics;
 use crate::components::{buttons, chrome};
@@ -34,11 +34,6 @@ fn caption(activity: Activity, label: &str) -> &str {
     } else {
         label
     }
-}
-
-fn pane_subtitle<'a>(heading: &str, pane: &'a str) -> Option<&'a str> {
-    let repeated = heading == pane || heading.split(" · ").any(|part| part == pane);
-    (!pane.is_empty() && !repeated).then_some(pane)
 }
 
 fn line(ui: Ui, label: Div, age: Option<Age>) -> Div {
@@ -104,29 +99,14 @@ impl Report {
             })
     }
 
-    fn subtitle(&self, section: &Section) -> Option<&str> {
-        match section {
-            Section::Priority(_) => Some(&self.context),
-            Section::Session { .. } => pane_subtitle(&self.title, &self.pane_label),
-        }
-    }
-
-    pub(super) fn render(
-        self,
-        ui: Ui,
-        section: &Section,
-        mut age: Option<Age>,
-        cx: &Context<Desktop>,
-    ) -> Stateful<Div> {
+    pub(super) fn render(self, ui: Ui, age: Option<Age>, cx: &Context<Desktop>) -> Stateful<Div> {
         use crate::components::chrome::Pressable as _;
 
         let view = HostViewId::weak(&self.hint.host);
         let selected = self.selected && view == HostViewId::current(cx);
         let background = if selected { ui.selection } else { ui.chrome };
         let status = self.status(ui, background);
-        let location = self
-            .subtitle(section)
-            .map(|text| line(ui, div().child(text.to_owned()), age.take()));
+        let location = line(ui, div().child(self.context), age);
 
         let host = ElementId::from(("activity-pane", view.key()));
         let target = PaneTarget::Activity {
@@ -182,9 +162,9 @@ impl Report {
                             .text_color(rgb(ui.title))
                             .font_weight(FontWeight::MEDIUM)
                             .child(self.title),
-                        age,
+                        None,
                     ))
-                    .children(location)
+                    .child(location)
                     .child(status.mt(px(metrics::STEP))),
             )
             .on_press(cx.listener(move |app, _, w, cx| {
@@ -196,13 +176,6 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use kade_protocol::terminal::Activity;
-
-    #[test]
-    fn session_cards_only_add_a_line_for_a_distinct_pane_name() {
-        assert_eq!(super::pane_subtitle("Review", "Review"), None);
-        assert_eq!(super::pane_subtitle("2 · Main · Review", "Main"), None);
-        assert_eq!(super::pane_subtitle("Main build", "Main"), Some("Main"));
-    }
 
     #[test]
     fn a_message_wraps_as_one_block_but_progress_stays_on_one_line() {

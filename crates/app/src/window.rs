@@ -317,8 +317,7 @@ impl Desktop {
                 .unwrap_or_else(|| self.workspace.preferences().sidebar_open),
         );
 
-        self.settings
-            .apply_config_preferences(&self.workspace, &mut self.activity);
+        self.settings.apply_config_preferences(&self.workspace);
     }
 
     pub(crate) fn on_ready<T: 'static>(

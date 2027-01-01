@@ -120,17 +120,6 @@ pub enum SidebarPosition {
     Right,
 }
 
-/// How to group activity in the sidebar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActivityGroup {
-    /// Group by the attention each task needs.
-    #[default]
-    Priority,
-    /// Keep tasks from the same session together.
-    Session,
-}
-
 /// When the desktop asks before closing hosted terminals or sessions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -176,7 +165,6 @@ settings!(Workspace, "workspace", {
     pub focus_follows_mouse: bool => lua::boolean,
     pub copy_on_select: bool => lua::boolean,
 
-    pub activity_group: ActivityGroup => choice,
     pub(super) activity_indicators: States => |v| states(v, activity::indicator_states),
     pub(super) activity_animations: States => |v| states(v, activity::indicator_states),
 
