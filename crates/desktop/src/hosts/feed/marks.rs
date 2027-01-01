@@ -1,5 +1,5 @@
 use super::notifications::{background_host, change_terminals, report, row};
-use super::{Change, Desktop, Feed, History, HostViews, Snapshot};
+use super::{Change, Desktop, Feed, HostViews, Snapshot};
 use crate::actions::{Command, TabMark};
 use crate::hosts::HostViewId;
 use crate::notifications::open as open_alert;
@@ -66,9 +66,6 @@ fn windows(cx: &mut TestAppContext) -> Windows {
             workspace: Arc::new(catalog.into()),
             activity: Arc::default(),
         }),
-        connection: None,
-        paths: None,
-        network: History::default(),
         forwards: BTreeMap::new(),
     });
     for desktop in [&owner, &second] {
@@ -466,7 +463,6 @@ fn publish(cx: &mut TestAppContext, feed: &Entity<Feed>, snapshot: WorkspaceSnap
                 workspace: Arc::new(snapshot.into()),
                 activity: Arc::default(),
             }),
-            None,
             cx,
         );
     });

@@ -14,7 +14,6 @@ use crate::activity::ActivityPanel;
 use crate::blocks::preview::Previews;
 use crate::components::feedback::Feedback;
 use crate::connection::Host;
-use crate::diagnostics::Diagnostics;
 use crate::hosts::{HostDeck, Hosts, Machines, RemoteConnections, WindowSpec};
 use crate::notifications::ProgramNotices;
 use crate::panels::Dock;
@@ -107,7 +106,6 @@ pub(crate) struct Desktop {
 
     pub(crate) previews: Previews,
     pub(crate) feedback: Feedback,
-    pub(crate) diagnostics: Diagnostics,
 
     pub(crate) settings: Settings,
 
@@ -204,7 +202,6 @@ impl Desktop {
             input: InputState::new(shortcuts),
             previews: Previews::default(),
             feedback: Feedback::default(),
-            diagnostics: Diagnostics::default(),
 
             settings: Settings::new(config, w),
 

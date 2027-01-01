@@ -479,15 +479,6 @@ impl Dispatch<'_, '_> {
 
             QuickTerminal => self.apply(Workspace, |app, _, cx| app.toggle_quick_terminal(cx)),
             OpenCommandPalette => self.apply(KeepPalette, |app, _, cx| app.toggle_palette(cx)),
-            OpenDiagnostics => self.apply(WindowOnly, |app, w, cx| {
-                let Desktop {
-                    diagnostics,
-                    settings,
-                    workspace,
-                    ..
-                } = app;
-                diagnostics.open(workspace, settings.ui(), w, cx);
-            }),
             IncreaseFontSize => self.apply(WindowOnly, |Desktop { settings, .. }, _, _| {
                 settings.adjust_font(1);
             }),

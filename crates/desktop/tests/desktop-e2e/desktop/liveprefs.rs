@@ -2,7 +2,6 @@ use super::Rig;
 use crate::fixture::{self, Process, WAIT};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 
 #[test]
 #[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
@@ -44,129 +43,6 @@ fn desktop_settings_applies_font_to_the_existing_shell() -> Result<()> {
         Ok(size.rows < initial.size.rows && size.columns < initial.size.columns)
     })?;
     rig.expect_shell(initial.pid, "the original shell accepts input after Save")
-}
-
-#[test]
-#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
-fn desktop_diagnostics_copies_a_redacted_live_report() -> Result<()> {
-    const PRIVATE_TEXT: &str = "PRIVATE-TERMINAL-TEXT-417";
-    const OLD_CLIPBOARD: &str = "clipboard before diagnostics";
-
-    let mut rig = Rig::try_new()?;
-    let _services = rig.enable_accessibility()?;
-    let (app, workspace) = open_local(&rig)?;
-    let shell = rig.shell_pid("the diagnostics source shell")?;
-    rig.cmd(&format!(
-        r"printf '\033[2J\033[H\033[48;2;19;145;233m{PRIVATE_TEXT}\033[0m\r\n'"
-    ))?;
-    fixture::until("the terminal shows the private text", || {
-        rig.has_color(workspace, [19, 145, 233], 500)
-    })?;
-
-    rig.display.write_clipboard(OLD_CLIPBOARD)?;
-    rig.display.expect_clipboard(OLD_CLIPBOARD)?;
-    rig.palette("Open diagnostics")?;
-    let diagnostics = native_window(&rig, &app, "Diagnostics")?;
-    let display = &rig.display;
-    display.focus(diagnostics)?;
-    for section in ["Connection", "Sync", "Graphics"] {
-        rig.accessible(&[section])?;
-    }
-
-    rig.accessible(&["Copy redacted report", "press"])?;
-    let report = fixture::wait("the copied diagnostics report", WAIT, || {
-        Ok(display
-            .read_clipboard()
-            .ok()
-            .filter(|text| !text.is_empty() && text != OLD_CLIPBOARD))
-    })?;
-
-    let home = rig.path("");
-    let home = home.to_str().context("Invalid test home path")?;
-    ensure!(
-        !report.contains(PRIVATE_TEXT),
-        "Report includes terminal text"
-    );
-    ensure!(!report.contains(home), "Report includes the home path");
-    check_summary(&report)?;
-
-    rig.screenshot(Some(diagnostics), "live-diagnostics.png")?;
-    rig.cli(&["api", "request", r#"{"op":"server.status"}"#])?;
-    for (page, label, button, header, expected, image) in [
-        (
-            "Requests",
-            "server.status",
-            "Copy requests",
-            "Kade request log",
-            "server.status\tSucceeded",
-            "live-requests.png",
-        ),
-        (
-            "Network",
-            "Connected",
-            "Copy network history",
-            "Kade connection history",
-            "Connected\tLocal socket",
-            "live-network.png",
-        ),
-    ] {
-        rig.accessible(&[page, "press"])?;
-        rig.accessible(&[label])?;
-        rig.accessible(&[button, "press"])?;
-        let copy = fixture::wait(
-            "the selected diagnostics page on the clipboard",
-            WAIT,
-            || {
-                Ok(display
-                    .read_clipboard()
-                    .ok()
-                    .filter(|text| text.starts_with(header)))
-            },
-        )?;
-        ensure!(
-            copy.contains(expected),
-            "Missing {expected} on the {page} page"
-        );
-        ensure!(
-            !copy.contains(home) && !copy.contains(PRIVATE_TEXT),
-            "Private data on the {page} page"
-        );
-        rig.screenshot(Some(diagnostics), image)?;
-    }
-    display.keys(&["Escape"])?;
-    closed_window(&rig, diagnostics)?;
-    display.focus(workspace)?;
-    rig.expect_shell(
-        shell,
-        "the original shell accepts input after diagnostics closes",
-    )
-}
-
-fn check_summary(report: &str) -> Result<()> {
-    let mut lines = report.lines();
-    assert_eq!(lines.next(), Some("Kade diagnostics"));
-    let mut facts = BTreeMap::new();
-    for line in lines {
-        let (name, value) = line.split_once(": ").context("Invalid diagnostics row")?;
-        ensure!(!value.is_empty(), "Empty diagnostics row {name}");
-        ensure!(facts.insert(name, value).is_none(), "Duplicate row {name}");
-    }
-
-    for (name, expected) in [
-        ("Host status", "Online"),
-        ("Connection path", "Local socket"),
-        ("Workspace view", "Current"),
-        ("Tabs with pending edits", "0"),
-        ("Focused terminal", "Live"),
-        ("Display scale", "1×"),
-    ] {
-        assert_eq!(facts.remove(name), Some(expected), "{name}");
-    }
-    assert_eq!(
-        facts.into_keys().collect::<Vec<_>>(),
-        ["Program activity", "Renderer", "Software emulation"]
-    );
-    Ok(())
 }
 
 #[test]

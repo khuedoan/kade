@@ -6,17 +6,14 @@ mod marks;
 mod notifications;
 
 use super::{Desktop, Host};
-use crate::diagnostics::network::{History, Route};
 use crate::hosts::forwarding::Forwards;
 use crate::platform;
 use crate::resume::{HostViews, ViewPreferences};
 use gpui::prelude::*;
-use gpui::{App, Entity, EventEmitter, Global, Task, WeakEntity};
-use kade_client::host::{ActivityFeed, Change, HostActivity, ServerEngine, Snapshot};
+use gpui::{App, Entity, EventEmitter, Global, WeakEntity};
+use kade_client::host::{ActivityFeed, Change, HostActivity, Snapshot};
 use kade_client::hub::checkpoint::Checkpoint;
 use kade_client::hub::{Hub, Update};
-use kade_client::{Connection, Error};
-use kade_protocol::BootId;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -46,7 +43,7 @@ impl HostClients {
                         identity,
                         change,
                         current,
-                        failure,
+                        ..
                     }) = clients.hub.receive(message)
                     else {
                         return;
@@ -59,7 +56,7 @@ impl HostClients {
                         owner.and_then(|view| view.read(cx).workspace.feed().cloned())
                     {
                         feed.update(cx, |feed, cx| {
-                            feed.publish(change, current, failure.as_ref(), cx);
+                            feed.publish(change, current, cx);
                         });
                     }
                 });
@@ -130,105 +127,36 @@ pub(crate) struct Feed {
     host: Host,
     pub(crate) views: Rc<HostViews>,
     current: Option<Snapshot>,
-    connection: Option<Connection>,
-    paths: Option<Task<()>>,
-    pub(crate) network: History,
     pub(super) forwards: Forwards,
 }
 
 impl EventEmitter<Change> for Feed {}
 
 impl Feed {
-    pub(crate) fn server<'a>(&self, cx: &'a App) -> Option<&'a ServerEngine> {
-        cx.global::<HostClients>().hub.server(self.host.identity())
-    }
-
-    pub(crate) fn request_scope(&self) -> Option<(Connection, BootId)> {
-        let boot = self.current.as_ref()?.workspace.catalog.version.epoch;
-        Some((self.connection.clone()?, boot))
-    }
-
     fn new(host: Host, views: Rc<HostViews>, cx: &mut Context<Self>) -> Self {
         Self {
             host: cx.global_mut::<HostClients>().hub.connect(host),
             views,
             current: None,
-            connection: None,
-            paths: None,
-            network: History::default(),
             forwards: Forwards::default(),
         }
     }
 
-    fn publish(
-        &mut self,
-        change: Change,
-        current: Option<Snapshot>,
-        failure: Option<&Error>,
-        cx: &mut Context<Self>,
-    ) {
+    fn publish(&mut self, change: Change, current: Option<Snapshot>, cx: &mut Context<Self>) {
         if let Some(snapshot) = &current
             && matches!(change, Change::Workspace | Change::Connected(_))
         {
             self.views.marks.retain_tabs(snapshot.workspace.tabs());
         }
         self.current = current;
-        match &change {
-            Change::Connecting => self.network.connecting(),
-            Change::Connected(connection) => {
-                self.connection = Some(connection.clone());
-                if let Some((_, boot)) = self.request_scope() {
-                    let route = self
-                        .host
-                        .remote_client()
-                        .map_or(Route::Local, |client| Route::from(client.selected_path()));
-                    self.network.connected(boot, route);
-                    self.follow_path(cx);
-                }
+        if matches!(change, Change::Disconnected) {
+            if self.host.access_denied() {
+                self.forwards.clear();
+            } else {
+                self.forwards.retain(|_, forward| !forward.automatic());
             }
-            Change::Disconnected => {
-                self.connection = None;
-                self.paths = None;
-                self.network.disconnected(failure);
-                if self.host.access_denied() {
-                    self.forwards.clear();
-                } else {
-                    self.forwards.retain(|_, forward| !forward.automatic());
-                }
-            }
-            Change::Workspace | Change::Notice(_) | Change::Activity => {}
         }
         cx.emit(change);
-    }
-
-    fn follow_path(&mut self, cx: &Context<Self>) {
-        let Some(client) = self.host.remote_client().cloned() else {
-            return;
-        };
-        let (sender, paths) = async_channel::bounded(8);
-        let worker = cx.background_spawn(async move {
-            client
-                .watch_selected_path(move |path| {
-                    let sender = sender.clone();
-                    async move { sender.send(path).await.is_ok() }
-                })
-                .await;
-        });
-        self.paths = Some(cx.spawn(async move |feed, cx| {
-            while let Ok(path) = paths.recv().await {
-                if feed
-                    .update(cx, |feed, cx| {
-                        if feed.network.path_changed(Route::from(path)) {
-                            cx.notify();
-                        }
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            worker.await;
-        }));
     }
 
     pub(crate) fn replacement_for(&self, previous: &Host) -> Option<Host> {

@@ -36,7 +36,6 @@ Some actions take an argument.
 | `block.rename` | Rename pane | No |
 | `config.open` | Open configuration | No |
 | `config.reload` | Reload configuration | No |
-| `diagnostics.open` | Open diagnostics | No |
 | `directory.copy_path` | Copy host directory path | No |
 | `directory.open` | Go to directory | No |
 | `file.download` | Download file | No |

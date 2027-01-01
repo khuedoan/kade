@@ -215,28 +215,6 @@ match part of a name, keyword, or other searchable field. For example,
 Use **Ctrl+J** or **Ctrl+K** to move down or up one row. Use **Page Down** or
 **Page Up** to move one page.
 
-## Diagnostics
-
-Open the command palette and select **Open diagnostics**. The diagnostics window
-follows the workspace that opened it, even if you switch hosts in the main window.
-
-- **Summary** shows the current connection, workspace sync and graphics status.
-  It includes the number of tabs with pending edits and the focused terminal status.
-- **Requests** shows up to 64 completed operations from all clients on the current host run.
-  Each row shows the completion time in UTC, the operation name, and its result.
-  Select **Failures only** to find failed operations. Select **Refresh** to
-  read the latest log. A disconnect clears the list.
-- **Network** shows the last 64 connection changes since Kade started following
-  the workspace. It records connection attempts, disconnects, reconnects, host
-  restarts, and changes to the selected remote path.
-
-Select **Copy redacted report** to copy status and counts for a
-[problem report](../how-to/report-a-problem.md). Use **Copy requests** or
-**Copy network history** to include the rows you see. These copies contain
-timestamps and safe labels. The requests and network pages do not show command
-arguments, terminal contents, connection addresses, or host names. The summary
-copy also omits device and driver details.
-
 ## Copy, search, and paste
 
 Drag to select terminal text. If a program tracks the mouse, hold **Shift** to select text or scroll locally. Press **Ctrl+Shift+C** or **Cmd+C** to copy. To copy on mouse release, [enable `workspace.copy_on_select`](configuration.md#workspace-behavior).

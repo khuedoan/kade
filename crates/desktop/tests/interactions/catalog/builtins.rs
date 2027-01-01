@@ -235,10 +235,6 @@ const fn outcome(command: Builtin) -> Contract {
 
     match command {
         OpenCommandPalette => picker("terminal focused", "command search focused"),
-        OpenDiagnostics => super::local(
-            "workspace window",
-            Native.shows("diagnostics window shows connection, sync, and graphics"),
-        ),
         QuickTerminal => super::local(
             "quick terminal hidden",
             Window.shows("quick terminal visible"),
