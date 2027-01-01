@@ -3,6 +3,7 @@ mod update;
 use crate::blocks::ProviderRegistry;
 use crate::clients::Clients;
 use crate::dispatch::RequestLog;
+use crate::file_watch::Watches;
 use crate::persistence::Store;
 use crate::session::Sessions;
 use crate::shell::Startup;
@@ -176,6 +177,7 @@ impl Server {
             Arc::clone(&activity_change),
         ));
         Self {
+            file_watches: Watches::default(),
             request_log: RequestLog::default(),
             clients: Clients::default(),
             events,

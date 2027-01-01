@@ -4938,6 +4938,7 @@ dependencies = [
  "kade-terminal",
  "kade-transport",
  "libc",
+ "notify",
  "portable-pty",
  "proptest",
  "rusqlite",

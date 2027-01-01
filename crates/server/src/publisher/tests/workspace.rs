@@ -293,3 +293,53 @@ async fn a_catalog_primes_the_first_launch_only_on_its_own_connection() -> Resul
     drop(feed);
     publisher.close().await
 }
+
+#[tokio::test]
+async fn file_watches_share_one_authenticated_workspace_stream() -> Result<()> {
+    use crate::Server;
+    use crate::blocks::ProviderRegistry;
+    use kade_client::host::Host;
+    use kade_config::Config;
+    use std::fs;
+    use std::sync::Arc;
+
+    let private = tempfile::tempdir()?;
+    let socket = private.path().join("tty.sock");
+    let workspace = UnixListener::bind(&socket)?;
+    let server = Arc::new(Server::new(
+        socket,
+        Config::default(),
+        None,
+        ProviderRegistry::default(),
+        Arc::default(),
+    ));
+    let publisher = Publisher::start(Services::new(private.path().into())).await?;
+    let first = private.path().join("first.md");
+    let second = private.path().join("second.md");
+    fs::write(&first, "first")?;
+    fs::write(&second, "second")?;
+    let client = publisher.client(move |client| {
+        let host = Host::remote(Arc::new(client));
+        let first_watch = host.watch_file(first.to_str().unwrap().into());
+        let second_watch = host.watch_file(second.to_str().unwrap().into());
+        let runtime = host.remote_client().unwrap().device().runtime();
+        runtime.block_on(async {
+            time::timeout(TIMEOUT, first_watch.changes().recv()).await??;
+            time::timeout(TIMEOUT, second_watch.changes().recv()).await??;
+            fs::write(first, "edited")?;
+            time::timeout(TIMEOUT, first_watch.changes().recv()).await??;
+            assert!(second_watch.changes().is_empty());
+            drop(first_watch);
+            fs::write(second, "edited")?;
+            time::timeout(TIMEOUT, second_watch.changes().recv()).await??;
+            Ok(())
+        })
+    });
+    let (stream, _) = time::timeout(TIMEOUT, workspace.accept()).await??;
+    let mut stream = stream.into_std()?;
+    stream.set_nonblocking(false)?;
+    let serving = task::spawn_blocking(move || server.handle_connection(&mut stream));
+    time::timeout(TIMEOUT, client).await???;
+    time::timeout(TIMEOUT, serving).await??;
+    publisher.close().await
+}

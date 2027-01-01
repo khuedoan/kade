@@ -6,7 +6,8 @@ use kade_protocol::api::discovery::{ProtocolPolicy, WORKSPACE_PROTOCOL, Workspac
 use kade_protocol::api::error::WorkspaceError;
 use kade_protocol::api::framing::{read_host_probe, write_command, write_host_probe};
 use kade_protocol::api::request::{
-    ApiRequest, BlockRequest, ServerRequest, SessionRequest, TerminalRequest, WindowRequest,
+    ApiRequest, BlockRequest, FilesystemRequest, ServerRequest, SessionRequest, TerminalRequest,
+    WindowRequest,
 };
 use kade_protocol::api::server::ServerInfo;
 use kade_protocol::api::window::{PanePercent, SplitAnchor};
@@ -40,7 +41,13 @@ pub fn open_workspace<R: Read, W: Write>(
         return Ok((link, version, info));
     }
 
-    let needs_current = matches!(command, Some(ApiRequest::Window(WindowRequest::Files { .. })));
+    let needs_current = matches!(
+        command,
+        Some(
+            ApiRequest::Window(WindowRequest::Files { .. })
+                | ApiRequest::Filesystem(FilesystemRequest::Watch)
+        )
+    );
     if let Some(command) = command
         && !legacy_command(command)
         && (version != WorkspaceProtocol::V27 || needs_current)

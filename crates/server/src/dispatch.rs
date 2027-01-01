@@ -579,6 +579,7 @@ impl Server {
                     .ok_or(Error::NoWorkingDirectory)?;
                 connection::json(stream, b'm', directories::worktrees(&cwd)?)
             }
+            FilesystemRequest::Watch => return Ok(self.watch_files(stream)?),
             FilesystemRequest::Preview { path } => preview(stream, &path),
             FilesystemRequest::List {
                 path,

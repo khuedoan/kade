@@ -26,6 +26,7 @@ pub struct Host {
     identity: Arc<str>,
     client: ClientId,
     route: Route,
+    pub(super) watches: super::watch::Watches,
 }
 
 #[derive(Clone)]
@@ -70,6 +71,7 @@ impl Host {
         directory.push("tty.sock");
         Self {
             client: ClientId(api::fresh_id()),
+            watches: super::watch::Watches::default(),
             identity: "local".into(),
             route: Route::Workspace(Workspace {
                 socket: directory.into(),
@@ -101,6 +103,7 @@ impl Host {
         let name = path.to_str().ok_or(Error::HostPath)?;
         Ok(Self {
             client: ClientId(api::fresh_id()),
+            watches: super::watch::Watches::default(),
             identity: format!("socket:{name}").into(),
             route: Route::Workspace(Workspace {
                 socket: path.into(),
@@ -114,6 +117,7 @@ impl Host {
     pub fn remote(client: Arc<Client>) -> Self {
         Self {
             client: ClientId(api::fresh_id()),
+            watches: super::watch::Watches::default(),
             identity: Self::remote_identity(&client).into(),
             route: Route::Remote(client),
         }

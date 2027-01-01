@@ -7,7 +7,7 @@ use kade_protocol::api::discovery::WorkspaceProtocol;
 use kade_protocol::api::block::BlockStream;
 use kade_protocol::api::catalog::{CatalogVersion, CloseReceipt, PlacementReceipt};
 use kade_protocol::api::request::{
-    ApiRequest, BlockRequest, ServerRequest, SessionRequest, WindowRequest,
+    ApiRequest, BlockRequest, FilesystemRequest, ServerRequest, SessionRequest, WindowRequest,
 };
 use kade_protocol::api::session::{InitialWindowReceipt, SessionCreateReceipt, SessionView};
 use kade_protocol::api::window::{MAX_HOSTED_WINDOWS, WindowBuildReceipt, WindowView};
@@ -74,6 +74,7 @@ impl WorkspaceReply<'_> {
     pub fn into_stream(mut self) -> Result<Stream> {
         match self.command {
             ApiRequest::Server(ServerRequest::Events { .. })
+            | ApiRequest::Filesystem(FilesystemRequest::Watch)
             | ApiRequest::Block(BlockRequest::Stream {
                 request: BlockStream::Connect | BlockStream::Accept,
                 ..

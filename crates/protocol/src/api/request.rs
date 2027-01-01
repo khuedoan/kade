@@ -614,6 +614,8 @@ requests! {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pointed: Option<usize>,
         },
+        /// Subscribe to changes of absolute paths on one private stream.
+        "filesystem.watch" => Watch,
         /// Read a bounded file as a byte count followed by chunks.
         "filesystem.preview" => Preview {
             /// Absolute host path of a regular file.

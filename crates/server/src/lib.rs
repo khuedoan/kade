@@ -9,6 +9,7 @@ mod connection;
 mod dispatch;
 mod error;
 mod events;
+mod file_watch;
 mod lifecycle;
 mod persistence;
 mod platform;
@@ -46,6 +47,7 @@ pub enum StartMode {
 }
 
 struct Server {
+    file_watches: file_watch::Watches,
     request_log: dispatch::RequestLog,
     clients: clients::Clients,
     events: Arc<events::Events>,

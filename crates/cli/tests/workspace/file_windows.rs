@@ -143,3 +143,52 @@ fn a_terminal_split_updates_the_mixed_tree_and_invalidates_old_edits() {
     assert!(mixed.revision > revision);
     host.reject(&edit(&view, CatalogVersion { epoch, revision }));
 }
+
+#[test]
+fn file_watches_follow_replacement_recreation_and_reconnect() {
+    use kade_client::host::{FileWatch, Host as Client};
+    use std::time::{Duration, Instant};
+    use std::{fs, thread};
+
+    fn changed(watch: &FileWatch) {
+        let start = Instant::now();
+        while watch.changes().try_recv().is_err() {
+            assert!(start.elapsed() < Duration::from_secs(8), "no file change");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    let host = Host::new();
+    let client = Client::socket(&host.socket).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("note.md");
+    let other = directory.path().join("other");
+    fs::write(&path, "first").unwrap();
+    fs::write(&other, "other").unwrap();
+    let subscribe = || client.watch_file(path.to_str().unwrap().into());
+    let first = subscribe();
+    let second = subscribe();
+    let unrelated = client.watch_file(other.to_str().unwrap().into());
+    changed(&first);
+    changed(&second);
+    changed(&unrelated);
+    let temp = directory.path().join("save");
+    fs::write(&temp, "other").unwrap();
+    fs::rename(temp, &path).unwrap();
+    changed(&first);
+    changed(&second);
+    drop(first);
+    fs::remove_file(&path).unwrap();
+    changed(&second);
+    fs::write(&path, "back").unwrap();
+    changed(&second);
+    assert!(unrelated.changes().is_empty());
+    drop(second);
+    let second = subscribe();
+    changed(&second);
+    let _restarted = host.restart();
+    changed(&second);
+    changed(&unrelated);
+    fs::write(path, "again").unwrap();
+    changed(&second);
+}

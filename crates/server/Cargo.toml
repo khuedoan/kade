@@ -14,6 +14,7 @@ futures-lite = "2"
 strum = { workspace = true, features = ["derive"] }
 kade-config = { workspace = true, features = ["lua"] }
 libc.workspace = true
+notify = "8.2.2"
 rusqlite = { workspace = true, features = ["bundled"] }
 signal-hook.workspace = true
 tracing.workspace = true

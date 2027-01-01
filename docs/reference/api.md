@@ -8,7 +8,7 @@ Use one frame for a JSON message up to 16,384 bytes. For a longer message, send 
 
 ## JSON command-line API
 
-`kade api request COMMAND_JSON` runs a workspace command through the local socket. `kade peer api request COMMAND_JSON` runs the same command through Iroh. Pass the host public key to `kade peer` on standard input. Both return one JSON object with `records`, `output` as an array of bytes, and `code`. Use a socket client for the long-running `client.subscribe` and `server.events` streams.
+`kade api request COMMAND_JSON` runs a workspace command through the local socket. `kade peer api request COMMAND_JSON` runs the same command through Iroh. Pass the host public key to `kade peer` on standard input. Both return one JSON object with `records`, `output` as an array of bytes, and `code`. Use a socket client for the long-running `client.subscribe`, `filesystem.watch`, and `server.events` streams.
 
 Use `kade api methods` to list the operations and protocol version of the CLI build. Run `kade api schema` for the JSON Schema of all requests, or `kade api schema window.launch` for one operation. These commands work offline. The schema describes the JSON format. The host also checks resource limits, ownership and the current workspace state.
 
@@ -276,6 +276,7 @@ Each request must have an `op` field. The table lists the other fields.
 | `client.list` | None | None | One `m` record per registered client name, then an empty `x` frame. |
 | `client.action` | `request` | `client` | Set `request` to a [desktop action](desktop-control.md). An empty `x` frame if the client accepted the action. |
 | `filesystem.resolve` | `paths`, `terminal` | `pointed` | Send up to 128 file names or paths. Set `pointed` to the zero-based index of the path under the pointer. One `m` record per regular file, then an empty `x` frame. Each record is a pair with the zero-based input index and the absolute host path. The pane supplies the working directory. An access error for the pointed file fails the request. |
+| `filesystem.watch` | None | None | On protocol 28, wait for an empty `r`. Send `+` to add or `-` to remove an absolute UTF-8 path. Limit each stream to 1,024 distinct paths. Each `m` contains a path to read, first after registration and then on changes. Send an empty `x` to close. |
 | `filesystem.preview` | `path` | None | Use an absolute path to a regular file up to 8 MiB. One `m` record with the byte count, the file bytes in `o` frames, then an empty `x` frame. |
 | `filesystem.list` | `path` | `include_files` | Use an absolute path, `~` or a path below `~/`. Set `include_files` to request files. One `m` record with the resolved `path`, sorted directory `names`, optional `files`, and `truncated`, then an empty `x` frame. The two lists contain at most 128 entries in total. |
 | `client.prompt` | `prompt` | `client` | Use `kind` (`input`, `choose` or `confirm`) with `label`. Add an array of `choices` for `choose`. For `field` and `pick`, see [the Lua options](desktop-control.md#show-a-picker). One `m` record with a `value` (string, boolean, array of IDs, or object with `text`) or a [`reason`](desktop-control.md#ask-a-question-from-a-host-script), then an empty `x` frame. |

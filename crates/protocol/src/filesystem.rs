@@ -69,6 +69,9 @@ pub const MAX_SELECTION_REPLY: usize = 3 + MAX_BATCH_ITEMS * (2 + MAX_HOST_PATH)
 const MAX_FILE_NAME: usize = 255;
 /// Longest absolute host path, in bytes.
 pub const MAX_HOST_PATH: usize = 4096;
+
+/// Maximum active paths on one file watch stream.
+pub const MAX_WATCH_PATHS: usize = 1024;
 /// Maximum length of an upload receipt or error.
 pub const MAX_RECEIPT: usize = 4096;
 

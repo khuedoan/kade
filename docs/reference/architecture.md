@@ -168,6 +168,7 @@ A part of Kade gets its own crate if it keeps a large dependency out of other co
 | Resolve a shortcut | `config/src/shortcuts.rs` | Keep the matched prefix and its deadline together. Try a failed continuation once as a new shortcut. |
 | End a pane gesture | `workspace/drag.rs` | One variant holds the data needed to complete or cancel the gesture. |
 | Display a message or track a download | `components/feedback.rs` | Replacing the message cancels its timer. Each save has one completion. |
+| Refresh a file | `server/src/file_watch.rs`, `client/src/host/watch.rs` | Share native directory watches. Each host connection uses one private workspace stream for paths. Read after registration and after each change. Keep file events out of the catalog. |
 | Change the current preview | `preview/src/navigation.rs` | Validate the step before loading. Accept a completion only for the current selection. |
 | Accept catalog callbacks | `protocol/src/connection.rs`, `client/src/link.rs` | The link owns one lease. The transport sends a weak connection token with each callback. A foreign endpoint cannot replace the lease. |
 | Apply PTY changes | `terminal/src/engine.rs`, `server/src/blocks/terminal.rs` | The server owns the engine. It drains replies from each output record and completed resize before applying the next record. |

@@ -6,6 +6,8 @@ pub mod devices;
 mod diagnostics;
 mod edits;
 mod files;
+mod watch;
+pub use watch::FileWatch;
 mod launch;
 pub mod order;
 pub mod recovery;

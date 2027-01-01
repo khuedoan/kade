@@ -2,6 +2,7 @@
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -283,6 +284,32 @@ pub fn worktrees(cwd: &Path) -> Result<Vec<String>> {
         paths.push(path.to_owned());
     }
     Ok(paths)
+}
+
+/// Resolve the file, its symlink targets and the nearest existing parent for native watches.
+#[must_use]
+pub fn watch_inputs(file: &Path) -> BTreeSet<PathBuf> {
+    let mut pending = vec![file.to_owned()];
+    if let Some(parent) = file.parent() {
+        pending.push(parent.to_owned());
+    }
+    let mut inputs = BTreeSet::new();
+    while let Some(path) = pending.pop() {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            continue;
+        };
+        let Some(dir) = parent.canonicalize().ok().filter(|p| p.is_dir()) else {
+            pending.push(parent.to_owned());
+            continue;
+        };
+        let path = dir.join(name);
+        if inputs.insert(path.clone())
+            && let Ok(target) = path.read_link()
+        {
+            pending.push(dir.join(target));
+        }
+    }
+    inputs
 }
 
 #[cfg(test)]
