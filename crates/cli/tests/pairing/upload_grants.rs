@@ -481,61 +481,8 @@ async fn remembered_uploads(owner: &Path, client: &Path) -> Result<()> {
     remember_one_grant(owner, client, &saved, &temporary, &failed).await?;
     assert_saved_identity_scope(owner, &saved).await?;
     check_restarted_grants(owner, client, &saved, &temporary, &failed).await?;
-    #[cfg(target_os = "linux")]
-    managed_uploads(owner, client, &saved, &temporary).await?;
     withdraw_with_manual_publisher(owner, client, &saved, &temporary).await?;
     check_withdrawn_grants(owner, client, &saved, &temporary).await
-}
-
-#[cfg(target_os = "linux")]
-async fn managed_uploads(owner: &Path, client: &Path, saved: &Path, managed: &Path) -> Result<()> {
-    use std::net::{Ipv4Addr, UdpSocket};
-    use tokio::net::UnixDatagram;
-
-    let port = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?
-        .local_addr()?
-        .port()
-        .to_string();
-    let notify_path = owner.join("notify.sock");
-    let notify = UnixDatagram::bind(&notify_path)?;
-    let mut publisher = local(
-        owner,
-        "owner",
-        "peer",
-        &[
-            "publisher",
-            "--service-port",
-            &port,
-            "--write-dir",
-            managed.to_str().unwrap(),
-        ],
-    )
-    .env("NOTIFY_SOCKET", notify_path)
-    .spawn()?;
-    let mut ready = [0; 32];
-    let count = time::timeout(Duration::from_secs(10), notify.recv(&mut ready)).await??;
-    assert_eq!(&ready[..count], b"READY=1");
-    let route = Pairing::SshBootstrap.connect(owner, client).await?;
-    refused(
-        &copy(client, "client", &saved.join("on-managed"), &route).await?,
-        "kade server install ssh://USER@HOST --label LABEL --write-dir DIR",
-    );
-    refused(
-        &uploads(
-            owner,
-            &["allow", "dir", saved.to_str().unwrap(), "--remember"],
-        )
-        .output()
-        .await?,
-        "No running",
-    );
-    assert_eq!(
-        command(owner, &["list", "--remembered"]).await?,
-        format!("dir\t{}", saved.display())
-    );
-    output(copy(client, "client", &managed.join("on-managed"), &route).await?)?;
-    publisher.kill().await?;
-    Ok(())
 }
 
 #[tokio::test]

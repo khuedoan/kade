@@ -7,9 +7,7 @@ older host that supports a limited command set. See [Host compatibility](../refe
 Schedule the update with everyone who uses the workspace. A server restart stops the running programs,
 disconnects clients and clears Undo.
 
-For a Linux host that uses a signed channel, follow the
-[signed SSH install procedure](../reference/host-setup.md#install-a-signed-release-over-ssh).
-Stop the service and repeat the channel install command to apply the upgrade.
+Use your package manager to upgrade Kade on each machine.
 
 1. Save open files, finish jobs and record commands you need to run again.
 2. Check `kade --version` and `kade-desktop --version`. Build or install

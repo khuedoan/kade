@@ -32,7 +32,6 @@
 - [Share a workspace](how-to/share-workspace.md)
 - [Give each Linux account a workspace](how-to/linux-accounts.md)
 - [Update the desktop and CLI](how-to/update-desktop.md)
-- [Package signed releases](how-to/package-signed-releases.md)
 - [Update a workspace host](how-to/upgrade.md)
 - [Review Kade for a team](how-to/deploy-at-work.md)
 - [Choose a CLI target](how-to/use-cli.md)

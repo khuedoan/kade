@@ -5,7 +5,7 @@ mod uploads;
 
 use crate::api::Api;
 use crate::cli::Destination;
-use crate::publish::{Serve, UploadDirectories};
+use crate::publish::Serve;
 use crate::tunnel::{self, Tunnel};
 use anyhow::{Context as _, Result, ensure};
 use clap::Subcommand;
@@ -16,7 +16,6 @@ use kade_transport::iroh::identity::device_id;
 use kade_transport::iroh::listener::Network;
 use kade_transport::iroh::{EndpointId, address};
 use std::io;
-use std::num::NonZeroU16;
 
 /// Pair devices and forward connections.
 #[derive(Subcommand)]
@@ -39,14 +38,7 @@ pub(super) enum Peer {
     #[command(hide = true)]
     Publisher {
         #[arg(long)]
-        #[cfg_attr(target_os = "linux", arg(conflicts_with = "service_port"))]
         direct_only: bool,
-        #[cfg_attr(target_os = "linux", arg(long))]
-        #[cfg_attr(not(target_os = "linux"), arg(skip))]
-        service_port: Option<NonZeroU16>,
-        #[cfg_attr(target_os = "linux", command(flatten))]
-        #[cfg_attr(not(target_os = "linux"), arg(skip))]
-        writes: UploadDirectories,
     },
     /// Publish the workspace for authorized devices.
     Serve(Box<Serve>),
@@ -85,27 +77,12 @@ fn dispatch(pool: &ClientPool, command: Peer) -> Result<()> {
         }
         Peer::Invite => return bootstrap::invite(),
         Peer::Bootstrap { device_id } => return bootstrap::run(device_id),
-        Peer::Publisher {
-            direct_only,
-            service_port,
-            writes,
-        } => {
-            ensure!(
-                service_port.is_some() || writes == UploadDirectories::default(),
-                "Specify --service-port with publisher write directories"
-            );
-            let mode = match service_port {
-                Some(port) => publisher::bootstrap::Mode::Managed {
-                    port,
-                    writes: writes.open()?,
-                },
-                None => publisher::bootstrap::Mode::Local(if direct_only {
-                    Network::DIRECT_ONLY
-                } else {
-                    Network::DEFAULT
-                }),
-            };
-            return bootstrap::serve(mode);
+        Peer::Publisher { direct_only } => {
+            return bootstrap::serve(if direct_only {
+                Network::DIRECT_ONLY
+            } else {
+                Network::DEFAULT
+            });
         }
         Peer::Serve(options) => return options.run(),
         Peer::Devices => {

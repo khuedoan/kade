@@ -33,8 +33,8 @@ struct Access {
     pair_qr: bool,
 }
 
-#[derive(Args, Default, Eq, PartialEq)]
-pub(crate) struct UploadDirectories {
+#[derive(Args)]
+struct UploadDirectories {
     /// Allow named uploads into a directory only this account can write to.
     /// Unix also accepts sticky temporary directories owned by this account or the system.
     /// Use an absolute path. Repeat for more directories.
@@ -49,7 +49,7 @@ pub(crate) struct UploadDirectories {
 }
 
 impl UploadDirectories {
-    pub(crate) fn open(self) -> io::Result<WriteGrants> {
+    fn open(self) -> io::Result<WriteGrants> {
         let grants = self.directories.into_iter().map(WriteGrant::Directory);
         let grants = grants
             .chain(self.trees.into_iter().map(WriteGrant::Tree))

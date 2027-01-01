@@ -6,17 +6,14 @@ mod uploads;
 use super::local;
 use super::local::{OwnerListener, Stop};
 use super::{
-    Access, Error, HANDSHAKE_LIMIT, Result, Services, Shared, UploadGrantSource, WriteGrants,
-    serve_with_shared,
+    Access, Error, HANDSHAKE_LIMIT, Result, Services, Shared, UploadGrantSource, serve_with_shared,
 };
 use kade_transport::iroh::listener::{Listener, Network};
 use kade_transport::iroh::{EndpointId, address, identity};
 use kade_transport::local as transport;
 use std::collections::HashSet;
-use std::future::pending;
-use std::io::{self, BufReader, ErrorKind, Write as _};
+use std::io::{BufReader, ErrorKind, Write as _};
 use std::net::Shutdown;
-use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -109,64 +106,27 @@ fn read_reply<T>(
     read(stream)
 }
 
-/// Select who configures the publisher's named upload destinations.
-pub enum Mode {
-    /// Load grants the owner saved. Accept changes through the private owner socket.
-    Local(Network),
-    /// Use the grants supplied by the service owner.
-    Managed {
-        /// UDP port selected by the service owner.
-        port: NonZeroU16,
-        /// Configured destinations for this service.
-        writes: WriteGrants,
-    },
-}
-
-/// Serve a workspace until stopped. Report readiness after binding the sockets.
+/// Serve a workspace until stopped.
 ///
 /// # Errors
 /// Fails if the private workspace, publisher socket, identity or transport cannot be opened.
-/// Also fails if notifying the caller of readiness fails.
-pub async fn serve(dir: PathBuf, mode: Mode, ready: impl FnOnce() -> io::Result<()>) -> Result<()> {
+pub async fn serve(dir: PathBuf, network: Network) -> Result<()> {
     let _lock = super::publisher_lock(&dir)?;
     let access = Arc::new(Mutex::new(Access::open(
         HashSet::new(),
         kade_paths::device_grants()?,
     )?));
-    let (endpoint, writes, source, uploads) = match mode {
-        Mode::Local(network) => {
-            let endpoint = Listener::bind(network, None, HANDSHAKE_LIMIT).await?;
-            let (listener, controller) = uploads::Controller::open(&dir, endpoint.public_id())?;
-            (
-                endpoint,
-                controller.writes.clone(),
-                UploadGrantSource::Invitation,
-                Some((listener, controller)),
-            )
-        }
-        Mode::Managed { port, writes } => (
-            Listener::bind(Network::DEFAULT, Some(port), HANDSHAKE_LIMIT).await?,
-            writes,
-            UploadGrantSource::Managed,
-            None,
-        ),
-    };
+    let endpoint = Listener::bind(network, None, HANDSHAKE_LIMIT).await?;
+    let (upload_listener, controller) = uploads::Controller::open(&dir, endpoint.public_id())?;
     let shared = Shared::new(kade_paths::shared_hosts()?);
     let listener = OwnerListener::bind(&dir.join(SOCKET))?;
     let mut stop = Stop::listen()?;
     let mut services = Services::new(dir);
-    services.writes = writes;
-    services.upload_grant_source = source;
-    let (upload_listener, upload_controller) = uploads.unzip();
-    ready()?;
+    services.writes = controller.writes.clone();
+    services.upload_grant_source = UploadGrantSource::Invitation;
     let result = tokio::select! {
         result = requests(listener, &endpoint, &access) => result,
-        result = async {
-            match (upload_listener, upload_controller.as_ref()) {
-                (Some(listener), Some(controller)) => uploads::serve(listener, controller).await,
-                _ => pending().await,
-            }
-        } => result,
+        result = uploads::serve(upload_listener, &controller) => result,
         () = serve_with_shared(&endpoint, services, Arc::clone(&access), shared) => Ok(()),
         () = stop.wait() => Ok(()),
     };

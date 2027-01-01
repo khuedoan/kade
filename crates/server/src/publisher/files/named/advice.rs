@@ -9,8 +9,6 @@ pub enum UploadGrantSource {
     Manual,
     /// A publisher started for an invitation or desktop SSH.
     Invitation,
-    /// A publisher installed as a service.
-    Managed,
 }
 
 impl UploadGrantSource {
@@ -25,9 +23,6 @@ impl UploadGrantSource {
             let command = match self {
                 Self::Manual => format!("kade peer serve {option} DIR"),
                 Self::Invitation => format!("kade peer uploads allow {kind} DIR"),
-                Self::Managed => {
-                    format!("kade server install ssh://USER@HOST --label LABEL {option} DIR")
-                }
             };
             write!(
                 message,
@@ -37,7 +32,7 @@ impl UploadGrantSource {
             match self {
                 Self::Invitation => message
                     .push_str(". Add `--remember` to keep this grant after the publisher restarts"),
-                Self::Manual | Self::Managed => {
+                Self::Manual => {
                     message.push_str(". Keep any other grants you still need");
                 }
             }
@@ -65,10 +60,10 @@ mod tests {
     use super::{Error, UploadGrantSource};
 
     #[test]
-    fn managed_upload_advice_uses_the_install_command() {
-        let message = UploadGrantSource::Managed.message(&Error::WriteGrant);
+    fn manual_upload_advice_preserves_existing_grants() {
+        let message = UploadGrantSource::Manual.message(&Error::WriteGrant);
         assert!(
-            message.contains("kade server install ssh://USER@HOST --label LABEL --write-dir DIR"),
+            message.contains("kade peer serve --write-dir DIR"),
             "{message}"
         );
         assert!(message.contains("Keep any other grants"), "{message}");

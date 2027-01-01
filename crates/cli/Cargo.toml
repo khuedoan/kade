@@ -30,7 +30,6 @@ kade-transport = { workspace = true, features = ["iroh"] }
 kade-server.workspace = true
 kade-client.workspace = true
 kade-protocol.workspace = true
-kade-release.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

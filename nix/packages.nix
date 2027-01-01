@@ -109,15 +109,10 @@ in
     // {
       inherit cargoArtifacts;
       pname = "kade-workspace-test";
-      nativeBuildInputs = native.nativeBuildInputs ++ [
-        pkgs.openssl
-        pkgs.python3
-        pkgs.jq
-      ];
+      nativeBuildInputs = native.nativeBuildInputs ++ [ pkgs.jq ];
       doInstallCargoArtifacts = false;
       buildPhaseCargoCommand = ''
         cargo test --locked --release -p kade-client --test installed --no-run --message-format=json > test.json
-        bash ${./vm-tests/channel.sh} ${cli}/bin/kade ${pkgs.stdenv.hostPlatform.parsed.cpu.name}
       '';
       installPhaseCommand = ''
         executable=$(${lib.getExe pkgs.jq} -r '
@@ -125,8 +120,6 @@ in
           | .executable
         ' test.json)
         install -Dm755 "$executable" "$out/bin/kade-workspace-test"
-        install -Dm755 channel-client "$out/bin/kade-channel-test"
-        cp -r test-feed "$out/share"
       '';
     }
   );

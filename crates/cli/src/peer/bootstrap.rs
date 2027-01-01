@@ -1,6 +1,7 @@
 use crate::publish::print_qr;
 use anyhow::{Context as _, Result, ensure};
 use kade_server::publisher::{self, InvitationMode, bootstrap};
+use kade_transport::iroh::listener::Network;
 use kade_transport::iroh::{EndpointId, runtime};
 use kade_transport::policy::{DevicePolicy, Feature};
 use std::io::{self, IsTerminal as _};
@@ -42,38 +43,9 @@ pub(super) fn run(device: EndpointId) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn serve(mode: bootstrap::Mode) -> Result<()> {
+pub(super) fn serve(network: Network) -> Result<()> {
     let dir = kade_paths::workspace_dir().context("Cannot find the private workspace directory")?;
-    #[cfg(target_os = "linux")]
-    if matches!(mode, bootstrap::Mode::Managed { .. }) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready()? {
-            ensure!(
-                Instant::now() < deadline,
-                "Timed out waiting for the workspace service"
-            );
-            thread::sleep(Duration::from_millis(100));
-        }
-        return Ok(runtime()?.block_on(bootstrap::serve(dir, mode, notify_ready))?);
-    }
-    Ok(runtime()?.block_on(bootstrap::serve(dir, mode, || Ok(())))?)
-}
-
-#[cfg(target_os = "linux")]
-fn notify_ready() -> io::Result<()> {
-    use std::os::linux::net::SocketAddrExt as _;
-    use std::os::unix::net::{SocketAddr, UnixDatagram};
-
-    let path = env::var_os("NOTIFY_SOCKET").ok_or_else(|| {
-        io::Error::other("The Kade publisher service has no systemd notification socket")
-    })?;
-    let socket = UnixDatagram::unbound()?;
-    let address = match path.as_encoded_bytes().strip_prefix(b"@") {
-        Some(name) => SocketAddr::from_abstract_name(name)?,
-        None => SocketAddr::from_pathname(path)?,
-    };
-    socket.send_to_addr(b"READY=1", &address)?;
-    Ok(())
+    Ok(runtime()?.block_on(bootstrap::serve(dir, network))?)
 }
 
 pub(super) fn invite() -> Result<()> {

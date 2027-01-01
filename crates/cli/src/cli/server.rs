@@ -1,11 +1,6 @@
 //! Manage a local host and report workspace diagnostics.
 
 pub(super) mod local;
-mod service;
-
-#[cfg(target_os = "linux")]
-pub(crate) use service::translate_legacy_install_args;
-
 use anyhow::{Context as _, Result, bail};
 use kade_client::{Error, api};
 use kade_protocol::BootId;
@@ -224,7 +219,7 @@ fn discover(
     })
 }
 
-#[derive(clap::Subcommand, PartialEq, Eq)]
+#[derive(Clone, Copy, clap::Subcommand, PartialEq, Eq)]
 pub(crate) enum Server {
     /// Show the administrator restrictions on this computer.
     DevicePolicy {
@@ -239,13 +234,6 @@ pub(crate) enum Server {
         #[arg(long)]
         if_idle: bool,
     },
-    /// Install startup for this account.
-    Install(service::InstallOptions),
-    #[cfg(target_os = "linux")]
-    #[command(subcommand, hide = true)]
-    InstallStage(service::InstallStage),
-    /// Remove startup for this account.
-    Uninstall(service::Options),
     /// Report the local host status.
     Status,
     /// Exit with an error if the workspace is unavailable.
@@ -257,18 +245,12 @@ pub(crate) enum Server {
 }
 
 pub(super) fn run(action: Server, server: Option<super::Selector>) -> Result<()> {
-    if let Server::Install(options) = action {
-        return options.run(server);
-    }
     super::require_local(super::Selector::selected(server)?.as_ref(), "server")?;
     match action {
         Server::Start => return local::Workspace::try_new(super::socket_path()?)?.start(),
         Server::Stop { if_idle } => {
             return local::Workspace::try_new(super::socket_path()?)?.stop(if_idle);
         }
-        #[cfg(target_os = "linux")]
-        Server::InstallStage(stage) => return stage.run(),
-        Server::Uninstall(options) => return options.uninstall(),
         _ => (),
     }
     if let Server::DevicePolicy { json } = action {

@@ -120,10 +120,8 @@ in
           workspaceTest
           pkgs.openssh
         ];
-        environment.etc."kade-test-feed".source = "${workspaceTest}/share";
         users.users = {
-          kade-channel.isNormalUser = true;
-          kade-install.isNormalUser = true;
+          kade-client.isNormalUser = true;
           kade-ssh.isNormalUser = true;
         };
         security.polkit.enable = true;
@@ -138,7 +136,6 @@ in
           ];
           settings = {
             AllowUsers = [
-              "kade-channel"
               "kade-ssh"
             ];
             PasswordAuthentication = false;

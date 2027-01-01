@@ -43,7 +43,6 @@
     "kade-config",
     "kade-paths",
     "kade-protocol",
-    "kade-release",
     "kade-server",
     "kade-transport",
     "libc",
@@ -113,21 +112,6 @@
     "serde_json",
     "strum",
     "thiserror"
-  ],
-  "kade-release": [
-    "anyhow",
-    "data-encoding",
-    "ed25519-dalek",
-    "flate2",
-    "kade-protocol",
-    "reqwest",
-    "semver",
-    "serde",
-    "serde_json",
-    "sha2",
-    "tar",
-    "tempfile",
-    "url"
   ],
   "kade-server": [
     "async-io",

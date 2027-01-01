@@ -45,8 +45,6 @@ pub(super) fn socket_path() -> Result<PathBuf> {
 }
 
 pub(super) use destination::{Destination, PeerLookup, Selector, require_local};
-#[cfg(target_os = "linux")]
-pub(crate) use server::translate_legacy_install_args;
 pub(crate) use targets::TargetError;
 
 #[derive(Subcommand)]

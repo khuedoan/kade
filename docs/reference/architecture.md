@@ -130,7 +130,6 @@ A part of Kade gets its own crate if it keeps a large dependency out of other co
 | `protocol` | Messages and framing, including the private restart and terminal control requests. |
 | `transport` | Local workspace sockets on Linux and macOS. The `iroh` feature owns device keys, addresses, route discovery, remote streams and file transfer policies. It does not decide who may connect. |
 | `paths` | Per-user file locations, private files, locks and directory access. |
-| `release` | Verify the distributor's signed release record and the selected package. The desktop and SSH installer use the same verification rules. |
 | `server` | Run processes and terminals, save workspace state, publish services and check device access on each connection and stream. |
 | `client` | Connect to local and remote hosts, pair devices, check for server updates, and follow the catalog. Attach terminals, transfer files and forward connections. Track pending layout and pane name changes for the original host run. |
 | `terminal` | Run Ghostty for the host and client. Export screens, encode input and restore scrollback. Only this crate calls Ghostty directly. A terminal-only build uses typed settings without loading Lua. |
