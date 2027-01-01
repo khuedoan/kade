@@ -62,9 +62,9 @@ Hold **Ctrl** or **Cmd** and click an HTTP or HTTPS link in the terminal. Kade d
 
 ## Insert local files in a terminal
 
-On macOS, drag a file or folder from **Insert host path** into Finder.
-Kade waits for Finder to choose a destination before downloading anything.
-Press **Esc** to cancel a download in progress. Existing files stay intact.
+Drag local files and folders from **Insert host path** to your file manager.
+You can also drag a loaded file preview. For other remote files and folders,
+download the item first, then drag the saved copy.
 
 On macOS, press **Cmd+C** in a file preview to copy the file. Paste it in Finder
 or another terminal. Kade keeps a private copy until you quit. If a download

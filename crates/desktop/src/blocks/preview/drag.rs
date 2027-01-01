@@ -153,33 +153,19 @@ impl FileDrag {
                 });
                 cx.new(|_| DragLabel(file.name().to_owned().into(), ui))
             })
-            .external_drag_payload(move |file: &Self, window, cx| {
-                let fail = |error, cx: &mut gpui::App| {
+            .external_drag_payload(move |file: &Self, window, cx| match file.prepare() {
+                Ok((paths, scratch)) => {
+                    if let Some(scratch) = scratch {
+                        content::keep_until_quit(scratch, cx);
+                    }
+                    Some(ExternalDragPayload::Files(paths))
+                }
+                Err(error) => {
+                    cx.stop_active_drag(window);
                     update_if_alive(&desktop, cx, |app, cx| {
                         app.feedback.show(format!("Cannot drag file. {error}"), cx);
                     });
-                };
-                #[cfg(target_os = "macos")]
-                if let Self::Remote(source, None) = file {
-                    if let Err(error) = super::finder::promise(source, desktop.clone(), window, cx)
-                    {
-                        fail(error, cx);
-                    }
-                    cx.stop_active_drag(window);
-                    return None;
-                }
-                match file.prepare() {
-                    Ok((paths, scratch)) => {
-                        if let Some(scratch) = scratch {
-                            content::keep_until_quit(scratch, cx);
-                        }
-                        Some(ExternalDragPayload::Files(paths))
-                    }
-                    Err(error) => {
-                        cx.stop_active_drag(window);
-                        fail(error, cx);
-                        None
-                    }
+                    None
                 }
             })
     }

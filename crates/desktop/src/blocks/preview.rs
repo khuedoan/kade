@@ -4,8 +4,6 @@ mod controls;
 mod download;
 mod drag;
 #[cfg(target_os = "macos")]
-mod finder;
-#[cfg(target_os = "macos")]
 mod pasteboard;
 mod pdf;
 mod picker;

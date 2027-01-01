@@ -50,7 +50,6 @@
   "kade-desktop": [
     "anyhow",
     "async-channel",
-    "block2",
     "gpui",
     "gpui_platform",
     "gpui_platform_linux",
