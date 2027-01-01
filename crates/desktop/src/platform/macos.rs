@@ -468,7 +468,6 @@ pub(crate) fn set_menus(cx: &mut App, shortcuts: &Shortcuts) {
             item("Find Pane…", Builtin::FindPane),
             item("Switch Session…", Builtin::SwitchSession),
         ]),
-        Menu::new("Help").items([item("Getting Started", Builtin::GettingStarted)]),
     ]);
     set_dock_menu(cx);
 }

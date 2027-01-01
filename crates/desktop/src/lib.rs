@@ -25,7 +25,6 @@ mod cycle;
 #[cfg(feature = "frame-trace")]
 mod frame_recorder;
 mod layout;
-mod onboarding;
 mod query;
 mod resume;
 mod running_pair;

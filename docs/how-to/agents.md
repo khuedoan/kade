@@ -14,12 +14,6 @@ Use `claude`, `pi` or `opencode` in place of `codex` for another agent.
 If a file differs from the bundled copy, inspect it before you replace anything.
 For the files and hooks for each integration, see [Set up coding agents](../reference/cli.md#set-up-coding-agents).
 
-## Set up this computer from the desktop
-
-Open the command palette and choose **Getting started**. Select **Coding agents** to review the files Kade would change for this account. Select **Install coding agent files** to apply those changes. Press Escape to cancel the preview.
-
-For an agent on a different machine, choose **Copy setup check** and run the command there. The desktop installer only changes this computer.
-
 ## Share the guide with a project
 
 From the checkout, run `kade skill setup --agent codex --project --dry-run`. Remove `--dry-run` after you review the path. This installs a shared guide at the Git root. Each contributor sets up hooks in their own account.

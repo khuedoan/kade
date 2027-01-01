@@ -10,7 +10,6 @@ use crate::components::navigation::PaneBounds;
 use crate::cycle::Cycle;
 use crate::hosts::saved::{self, SavedPage};
 use crate::layout::Navigation;
-use crate::onboarding::{Guide, Topic};
 use crate::sidebar::filter::Choice;
 use crate::sidebar::{Change, Sidebar};
 use crate::window::Desktop;
@@ -479,7 +478,6 @@ impl Dispatch<'_, '_> {
             }
 
             QuickTerminal => self.apply(Workspace, |app, _, cx| app.toggle_quick_terminal(cx)),
-            GettingStarted => self.show_page(Page::GettingStarted(Guide::Topic(Topic::Home))),
             OpenCommandPalette => self.apply(KeepPalette, |app, _, cx| app.toggle_palette(cx)),
             OpenDiagnostics => self.apply(WindowOnly, |app, w, cx| {
                 let Desktop {

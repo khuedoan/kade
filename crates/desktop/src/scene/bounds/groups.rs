@@ -2,7 +2,6 @@
 
 use super::{Builtin, HostEvent, REFRESH, Workspace, accessible_labels};
 use crate::actions::{Command, DirectoryAction, Page, SessionTabs};
-use crate::onboarding::{Guide, Topic};
 use crate::session::{Event, TEST_BOOT, refused, test_session};
 use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, point, px, size};
 use kade_client::session::structure::Rejection;
@@ -423,11 +422,8 @@ fn a_late_save_cannot_change_the_selected_session(cx: &mut TestAppContext) {
                     .create_session(&mut app.input, Some("Late".into()), None)
                     .unwrap();
                 let pending = app.workspace.catalog().pending_session().unwrap().clone();
-                app.overlay.open_palette(
-                    &mut app.workspace,
-                    &mut app.input,
-                    Palette::new(Page::GettingStarted(Guide::Topic(Topic::Home))),
-                );
+                app.overlay
+                    .open_palette(&mut app.workspace, &mut app.input, Palette::default());
                 let event = if success {
                     saved(pending)
                 } else {
@@ -439,7 +435,7 @@ fn a_late_save_cannot_change_the_selected_session(cx: &mut TestAppContext) {
                 app.update_event(event, cx);
                 assert!(matches!(
                     app.overlay.palette.as_ref().map(|palette| &palette.page),
-                    Some(Page::GettingStarted(Guide::Topic(Topic::Home)))
+                    Some(Page::Commands(_))
                 ));
                 assert_eq!(app.workspace.preferences().session_scope, before);
             }

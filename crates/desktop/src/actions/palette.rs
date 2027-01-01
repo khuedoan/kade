@@ -1,6 +1,5 @@
 use super::{Command, DirectoryAction, HostTask, Invite, PaneTarget, Service, SessionTabs};
 use crate::hosts::HostViewId;
-use crate::onboarding::Guide;
 use crate::query::{Change, Edit, EditKind, Privacy, Query};
 use crate::sidebar::filter::Choice;
 use kade_client::PaneId;
@@ -190,7 +189,6 @@ pub(crate) enum SidebarMenu {
 pub(crate) use CommandPalettePage as Page;
 
 pub(crate) enum CommandPalettePage {
-    GettingStarted(Guide),
     Commands(CommandSearch),
     ActionPrompt(PromptState),
 
@@ -263,10 +261,9 @@ impl Default for Page {
 }
 
 impl Page {
-    pub(crate) fn placeholder(&self) -> &'static str {
+    pub(crate) const fn placeholder(&self) -> &'static str {
         match self {
             Self::ActionPrompt(_) => "Enter a value or filter choices…",
-            Self::GettingStarted(guide) => guide.placeholder(),
             Self::Commands(_) => "Find commands, tabs, panes, or hosts…",
 
             Self::Panes { .. } => "Find a pane…",

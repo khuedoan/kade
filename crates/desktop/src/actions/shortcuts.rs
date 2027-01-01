@@ -166,7 +166,6 @@ mod tests {
         for (key, expected) in [
             ("w", Command::Action(Builtin::FindPane)),
             (":", Command::Action(Builtin::OpenCommandPalette)),
-            ("?", Command::Action(Builtin::GettingStarted)),
             ("9", Command::MovePaneToIndex(8)),
         ] {
             assert!(matches!(keys.key(";", modifier, false), KeyMatch::Pending));

@@ -6,7 +6,6 @@ use crate::actions::{Command, Confirmation, NameEntry, Page, Palette, PaneTarget
 use crate::blocks::preview::{PreviewRequest, Target};
 use crate::hosts::saved::{self, SavedPage};
 use crate::hosts::sessions as remote_sessions;
-use crate::onboarding::{Guide as Onboarding, Outcome, Setup};
 #[cfg(target_os = "macos")]
 use crate::platform::macos::SessionLink;
 use crate::tabs::close::CloseRequest;
@@ -403,13 +402,6 @@ impl Dispatch<'_, '_> {
                     );
                 })
             }
-
-            Guide(topic) => self.show_page(Page::GettingStarted(Onboarding::Topic(topic))),
-            Setup(ref setup) => {
-                let available = native && setup.available(app.overlay.palette.as_ref());
-                ensure(available)?;
-                self.apply(Workspace, |app, _, cx| app.run_setup(setup.clone(), cx))
-            }
         }
     }
 
@@ -463,37 +455,6 @@ impl WorkspaceView {
         if matches!(mark, TabMark::Mute | TabMark::Unmute) {
             platform::refresh_badge(cx);
         }
-    }
-}
-
-impl Desktop {
-    fn run_setup(&mut self, setup: Setup, cx: &Context<Self>) {
-        let mut progress = Palette::new(Page::GettingStarted(Onboarding::Loading));
-        progress.notice = Some(setup.progress().into());
-        let task = cx.background_spawn(async move { setup.run() });
-        progress.load = Some(Self::on_ready(cx, task, |app, result, cx| {
-            match result {
-                Ok(Outcome::Review(review)) => app.overlay.open_palette(
-                    &mut app.workspace,
-                    &mut app.input,
-                    Palette::new(Page::GettingStarted(Onboarding::Review(review))),
-                ),
-                Ok(Outcome::Installed(message)) => {
-                    app.overlay
-                        .dismiss_palette(&mut app.workspace, &mut app.input);
-                    app.feedback.show(message, cx);
-                }
-                Err(error) => {
-                    app.overlay
-                        .dismiss_palette(&mut app.workspace, &mut app.input);
-                    app.feedback
-                        .show(format!("Cannot set up this computer. {error}"), cx);
-                }
-            }
-            cx.notify();
-        }));
-        self.overlay
-            .open_palette(&mut self.workspace, &mut self.input, progress);
     }
 }
 

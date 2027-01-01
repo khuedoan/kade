@@ -311,44 +311,6 @@ fn desktop_remote_paths() -> Result<()> {
 
 #[test]
 #[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
-fn desktop_getting_started_reviews_the_local_files_before_installing() -> Result<()> {
-    let mut rig = Rig::try_new()?;
-    let _services = rig.enable_accessibility()?;
-    let codex = rig.path(".codex");
-    fs::create_dir(&codex)?;
-    for (name, dir) in [
-        ("CODEX_HOME", ".codex"),
-        ("CLAUDE_CONFIG_DIR", ".claude"),
-        ("PI_CODING_AGENT_DIR", ".pi/agent"),
-    ] {
-        let target = rig.path(dir);
-        fixture::set(&mut rig.display.env, name, target);
-    }
-    let (_app, _) = rig.open(&[])?;
-    let pid = rig.shell_pid("initial shell")?;
-    let hooks = codex.join("hooks.json");
-    let guide = rig.path(".agents/skills/kade/SKILL.md");
-    let preview = || -> Result<()> {
-        rig.palette("Getting started")?;
-        rig.cmd("Coding agents")?;
-        rig.accessible(&["Install coding agent files"])?;
-        rig.accessible(&["Copy setup check"])?;
-        ensure!(!hooks.exists() && !guide.exists(), "Preview wrote files");
-        Ok(())
-    };
-    preview()?;
-    rig.cmd("Copy setup check")?;
-    rig.display.expect_clipboard("kade skill setup --dry-run")?;
-    preview()?;
-    rig.cmd("Install coding agent files")?;
-    rig.accessible(&["Installed. Review the Kade hook in Codex with /hooks."])?;
-    ensure!(guide.is_file() && hooks.is_file(), "Missing agent files");
-    ensure!(fs::read_to_string(hooks)?.contains("kade skill hook codex"));
-    rig.expect_shell(pid, "original shell after setup")
-}
-
-#[test]
-#[ignore = "requires the Linux desktop test shell and a private Wayland compositor"]
 fn desktop_sidebar_filter() -> Result<()> {
     let rig = Rig::try_new()?;
     let (_app, window) = rig.open(&[])?;

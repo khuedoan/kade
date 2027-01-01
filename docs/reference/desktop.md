@@ -40,9 +40,11 @@ Press **Cmd+;** on macOS or **Alt+;** on other systems. Then press **P** and one
 
 ## Get started
 
-Press **Cmd+Shift+P** on macOS or **Alt+P** on Linux to open the command palette. Choose **Getting started**. Select a task to open a tab, split a pane, preview a file, or connect to a host.
+Press **Cmd+Shift+P** on macOS or **Alt+P** on Linux to open the command palette.
+Search for a task such as **New tab** or **Split pane right**.
 
-To see which agents Kade can configure, choose **Check coding agent setup**. Paste the copied command into a shell on the machine where you run the agents. The command lists the proposed changes. [Install agent hooks](cli.md#set-up-coding-agents)
+To review coding agent setup, run `kade skill setup --dry-run` on the machine
+where you run the agents. See [Install agent hooks](cli.md#set-up-coding-agents).
 
 When you connect to a machine for the first time, wait for the terminal screen before you type. Kade can hold early keystrokes for a new first local shell or a saved pane. It sends them only after it confirms the terminal. If Kade shows **Startup input discarded**, wait for the screen, check the machine and pane, press **Esc**, and retype the full command. This keeps part of a command from going to the wrong shell.
 

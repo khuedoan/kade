@@ -46,7 +46,6 @@ Some actions take an argument.
 | `font.decrease` | Decrease terminal font size | No |
 | `font.increase` | Increase terminal font size | No |
 | `font.reset` | Reset terminal font size | No |
-| `help.getting_started` | Getting started | No |
 | `history.back` | Navigate back | No |
 | `history.forward` | Navigate forward | No |
 | `host.add` | Add a machine | No |

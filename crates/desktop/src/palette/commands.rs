@@ -111,7 +111,7 @@ impl Palette {
             | Page::TabSession(_) => "No matching sessions",
             Page::ManageSessions(SessionAction::Remove) => "No matching empty sessions",
 
-            Page::GettingStarted(_) | Page::Commands(_) => "No results",
+            Page::Commands(_) => "No results",
             Page::ActionPrompt(_) => "No matching choices",
             Page::FileLinks(_) => "No matching files",
             Page::Activity if self.query.is_empty() => "No program activity",

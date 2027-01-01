@@ -174,11 +174,6 @@ impl Desktop {
         let mode = &palette.page;
 
         match mode {
-            Page::GettingStarted(guide) => guide.items(
-                &query,
-                |action| self.command_item(action, w),
-                |command| self.can_run(command, w),
-            ),
             Page::Commands(search) => self.command_results(palette, search, &query, w, cx),
             Page::PaneActions(Some(_)) => self.pane_menu(w),
             Page::PaneActions(None) => actions::matching_builtins(&query)

@@ -1,6 +1,5 @@
 use super::TabMark;
 use crate::hosts::HostViewId;
-use crate::onboarding::{Setup, Topic};
 use crate::sidebar::filter::Choice;
 use kade_client::PaneId;
 use kade_client::connection::PeerId;
@@ -134,8 +133,6 @@ pub(crate) enum ScrollAction {
 #[derive(Clone, PartialEq)]
 pub(crate) enum Command {
     Action(Builtin),
-    Guide(Topic),
-    Setup(Setup),
     CopyHostKey,
     PairDevice,
     CopyInvitation,

@@ -135,7 +135,6 @@ const fn menu_bar(action: Builtin) -> bool {
             | NextPane
             | FindPane
             | SwitchSession
-            | GettingStarted
             | CheckForUpdates
     )
 }
@@ -236,7 +235,6 @@ const fn outcome(command: Builtin) -> Contract {
 
     match command {
         OpenCommandPalette => picker("terminal focused", "command search focused"),
-        GettingStarted => picker("new workspace", "setup instructions visible"),
         OpenDiagnostics => super::local(
             "workspace window",
             Native.shows("diagnostics window shows connection, sync, and graphics"),

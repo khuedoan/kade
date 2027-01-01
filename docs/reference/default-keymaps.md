@@ -29,7 +29,7 @@ Use [key sequences](../how-to/configure.md) for a single command or a
 | Keys after Mod+; | Action |
 | --- | --- |
 | **a**, **m**, **1** through **9** | Show activity, choose a destination tab, or move the pane to a numbered tab |
-| **:** or **?** | Open the command palette or the getting started guide |
+| **:** | Open the command palette |
 | **p p** or **p n** | Select a project session or create a session |
 | **p w** or **p a** | Pick a Git worktree or show project agents |
 | **w s** or **w v** | Split below or to the right |

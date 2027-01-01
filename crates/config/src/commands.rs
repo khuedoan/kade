@@ -142,7 +142,6 @@ const fn platform(default: Keys, mac: Keys) -> Keys {
 
 commands! {
     OpenCommandPalette "palette.open" [Client] = "Open command palette" => platform(&["Alt Shift ;", "Alt P"], &["Cmd Shift ;", "Cmd Shift P"]),
-    GettingStarted "help.getting_started" = "Getting started",
     OpenDiagnostics "diagnostics.open" = "Open diagnostics" search ["sync", "connection", "graphics", "gpu", "renderer"],
     QuickTerminal "terminal.toggle_quick" = "Toggle quick terminal",
 

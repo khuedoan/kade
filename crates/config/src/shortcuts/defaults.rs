@@ -170,7 +170,6 @@ impl<T: Clone> Engine<T> {
             ("a", Builtin::Activity),
             ("m", Builtin::MovePaneToTab),
             ("shift+;", Builtin::OpenCommandPalette),
-            ("shift+/", Builtin::GettingStarted),
             ("w>f", Builtin::FullScreen),
             ("tab>tab", Builtin::LastTab),
             ("s>c", Builtin::OpenConfig),
