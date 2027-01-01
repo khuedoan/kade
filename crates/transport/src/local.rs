@@ -8,7 +8,9 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io;
 pub use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use std::path::PathBuf;
 #[cfg(target_os = "macos")]
 use std::{ffi::OsStr, path};
 
@@ -26,6 +28,8 @@ pub fn connect(path: impl AsRef<Path>) -> io::Result<UnixStream> {
 /// # Errors
 /// Rejects a long address without an accessible parent.
 pub fn address(path: &Path) -> io::Result<impl AsRef<Path> + '_> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    return Ok(path);
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd as _;

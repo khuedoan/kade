@@ -6,10 +6,10 @@ use std::path::Path;
 const LIMIT: usize = 16 * 1024;
 
 /// The system directory is independent of the user's environment and Kade settings.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub const DIRECTORY: &str = "/Library/Application Support/Kade";
 /// System configuration directory.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub const DIRECTORY: &str = "/etc/kade";
 
 fn read_file(dir: &Path) -> io::Result<String> {

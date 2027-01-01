@@ -94,17 +94,28 @@ pub fn downloads() -> Option<PathBuf> {
     )
 }
 
+#[cfg(target_os = "ios")]
+fn application_support() -> Result<PathBuf> {
+    Ok(home()?.join("Library/Application Support/Kade"))
+}
+
 /// Directory for user settings. Recheck when the desktop reloads its configuration.
 ///
 /// # Errors
 /// Returns an error if the settings location cannot be determined.
 pub fn config() -> Result<PathBuf> {
+    #[cfg(target_os = "ios")]
+    return Ok(application_support()?.join("config"));
+    #[cfg(not(target_os = "ios"))]
     BaseDirectories::with_prefix("kade")
         .get_config_home()
         .ok_or(Error::MissingDirectory("configuration"))
 }
 
 fn data(name: &str) -> Result<PathBuf> {
+    #[cfg(target_os = "ios")]
+    return Ok(application_support()?.join("data").join(name));
+    #[cfg(not(target_os = "ios"))]
     Ok(BaseDirectories::with_prefix("kade")
         .get_data_home()
         .ok_or(Error::MissingDirectory("user data"))?
@@ -159,6 +170,9 @@ pub fn shared_hosts() -> Result<PathBuf> {
 /// # Errors
 /// Returns an error if the state location cannot be determined.
 pub fn state() -> Result<PathBuf> {
+    #[cfg(target_os = "ios")]
+    return Ok(application_support()?.join("state"));
+    #[cfg(not(target_os = "ios"))]
     BaseDirectories::with_prefix("kade")
         .get_state_home()
         .ok_or(Error::MissingDirectory("state"))

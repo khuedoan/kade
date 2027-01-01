@@ -160,9 +160,9 @@ fn publish_new(
     published: &mut PublishedEntries,
 ) -> io::Result<()> {
     match fs::renameat_with(from, name, to, target, fs::RenameFlags::NOREPLACE) {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         Err(Errno::NOTSUP) => return exclusive::publish(from, name, to, target, published),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => {
             return exclusive::publish(from, name, to, target, published);
         }

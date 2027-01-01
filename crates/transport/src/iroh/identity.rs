@@ -15,8 +15,14 @@ pub fn device_id() -> Result<EndpointId, kade_paths::Error> {
 
 pub(super) fn device_key() -> Result<SecretKey, kade_paths::Error> {
     let path = kade_paths::identity()?;
-    load_or_create(&path)
-        .map_err(|error| kade_paths::Error::Lookup(path.display().to_string(), error))
+    load_or_create(&path).map_err(|error| {
+        let context = if cfg!(target_os = "ios") {
+            "Cannot access device key".to_owned()
+        } else {
+            path.display().to_string()
+        };
+        kade_paths::Error::Lookup(context, error)
+    })
 }
 
 fn load_or_create(path: &Path) -> io::Result<SecretKey> {
