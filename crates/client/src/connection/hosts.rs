@@ -12,7 +12,6 @@ use kade_transport::iroh::address;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::Arc;
 
 const EXPLICIT_LABEL: &str = "\nfixed";
@@ -216,35 +215,6 @@ pub fn resolve<'a>(hosts: &'a [SavedHost], reference: &str) -> io::Result<Option
     Ok(first)
 }
 
-/// A label that can select a saved host from the command line.
-#[derive(Clone, PartialEq, Eq)]
-pub struct HostLabel(String);
-
-impl HostLabel {
-    /// The text of the label.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl FromStr for HostLabel {
-    type Err = Error;
-
-    fn from_str(label: &str) -> Result<Self> {
-        if !valid_host_name(label) || label != label.trim() {
-            return Err(InvalidHost::Name.into());
-        }
-        check_reserved_label(label)?;
-        if label.starts_with("account:") {
-            return Err(
-                io::Error::new(ErrorKind::InvalidInput, "This host label is reserved").into(),
-            );
-        }
-        Ok(Self(label.to_owned()))
-    }
-}
-
 fn check_reserved_label(label: &str) -> Result<()> {
     if label.eq_ignore_ascii_case("local")
         || address::contains_ticket(label)
@@ -327,46 +297,26 @@ impl Client {
     }
 
     pub(super) fn remember(&self, registration: Registration) -> Result<String> {
-        let (address, label) = match registration {
+        let address = match registration {
             Registration::Saved(name) => return Ok(name),
-            Registration::Ssh(label) => (
-                address::ticket_with_hints(self.route.address(), &self.hints)?,
-                label,
-            ),
-            Registration::Address => (self.saved_address()?, None),
+            Registration::Ssh => address::ticket_with_hints(self.route.address(), &self.hints)?,
+            Registration::Address => self.saved_address()?,
         };
         let dir = kade_paths::hosts()?;
         kade_paths::private_directory(&dir)?;
         let _lock = kade_paths::wait_for_lock(&dir.join(".lock"))?;
-        let hosts = if label.is_some() {
-            let home = read_home(&dir)?;
-            visible(&dir, home.as_deref())?
-        } else {
-            local_hosts(&dir)?
-        };
-        let id = self.target_id();
-        let existing = hosts
-            .iter()
-            .find(|host| !host.key.is_shared() && host.key.id() == id);
+        let hosts = local_hosts(&dir)?;
+        let existing = hosts.iter().find(|host| host.key.id() == self.target_id());
         if let Some(host) = existing
             && host.address() == address
-            && label
-                .as_ref()
-                .is_none_or(|label| host.explicit_label && host.label == label.0)
         {
             return Ok(host.label.clone());
         }
-
-        let explicit_label = label.is_some() || existing.is_some_and(|host| host.explicit_label);
-        let label = if let Some(label) = label {
-            check_label(&hosts, label.as_str(), id)?;
-            label.0
-        } else {
-            existing.map_or_else(
-                || next_host_name(hosts.iter().map(|host| host.label.as_str())),
-                |host| host.label.clone(),
-            )
-        };
+        let explicit_label = existing.is_some_and(|host| host.explicit_label);
+        let label = existing.map_or_else(
+            || next_host_name(hosts.iter().map(|host| host.label.as_str())),
+            |host| host.label.clone(),
+        );
         let mut host = SavedHost::try_new(address, label)?;
         host.explicit_label = explicit_label;
         write_record(&dir, &host)?;

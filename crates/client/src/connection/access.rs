@@ -55,7 +55,7 @@ impl Access {
         let (invitation, discovery) = match source {
             ConnectHost::Address(target) => (target.is_invitation(), target.requires_discovery()),
             ConnectHost::Saved(host) => (false, host.requires_discovery()),
-            ConnectHost::Ssh { .. } => (true, false),
+            ConnectHost::Ssh(_) => (true, false),
         };
         if !self.remote() {
             Some("Device policy blocks remote access.")
@@ -73,7 +73,6 @@ impl Access {
 mod tests {
     use super::Access;
     use crate::connection::ConnectHost;
-    use crate::pairing::ssh::Diagnostics;
     use serde_json::json;
     use std::sync::Arc;
 
@@ -81,11 +80,7 @@ mod tests {
     fn restrictions_block_only_the_connections_that_need_them() {
         let id = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
         let public = ConnectHost::Address(id.parse().unwrap());
-        let ssh = ConnectHost::Ssh {
-            input: "alice@example.com".into(),
-            label: None,
-            diagnostics: Diagnostics::Inherit,
-        };
+        let ssh = ConnectHost::Ssh("alice@example.com".into());
         let access = |policy| Access(Some(Arc::new(serde_json::from_value(policy).unwrap())));
 
         for (access, address, pairing) in [

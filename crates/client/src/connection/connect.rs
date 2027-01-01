@@ -1,6 +1,6 @@
 //! Verify terminal access before adding a machine to the saved directory.
 
-use super::hosts::{HostLabel, SavedHost};
+use super::hosts::SavedHost;
 use super::{Client, ClientPool};
 use crate::block::Priority;
 use crate::host::Host;
@@ -61,14 +61,7 @@ impl FromStr for Destination {
 /// Input to an interactive connection attempt.
 pub enum ConnectHost {
     /// Use OpenSSH once to authorize the device on the host.
-    Ssh {
-        /// SSH login or URI.
-        input: String,
-        /// Fixed name for the local saved route.
-        label: Option<HostLabel>,
-        /// Controls the OpenSSH child's standard error.
-        diagnostics: ssh::Diagnostics,
-    },
+    Ssh(String),
     /// Use a public key, a private route or a single-use invitation.
     Address(Destination),
     /// Reopen a record without copying a shared host into the local directory.
@@ -76,7 +69,7 @@ pub enum ConnectHost {
 }
 
 pub(super) enum Registration {
-    Ssh(Option<HostLabel>),
+    Ssh,
     Address,
     Saved(String),
 }
@@ -84,7 +77,7 @@ pub(super) enum Registration {
 impl Registration {
     const fn method(&self) -> &'static str {
         match self {
-            Self::Ssh(_) => "ssh",
+            Self::Ssh => "ssh",
             Self::Address => "address",
             Self::Saved(_) => "saved",
         }
@@ -131,14 +124,10 @@ impl ClientPool {
         }
         let start = Instant::now();
         let (client, registration) = match source {
-            ConnectHost::Ssh {
-                input,
-                label,
-                diagnostics,
-            } => {
+            ConnectHost::Ssh(input) => {
                 let device = self.device()?;
-                let target = ssh::authorize(&input, device.id(), questions, diagnostics)?;
-                (Client::new(target, device), Registration::Ssh(label))
+                let target = ssh::authorize(&input, device.id(), questions)?;
+                (Client::new(target, device), Registration::Ssh)
             }
             ConnectHost::Address(address) => (self.open(address)?, Registration::Address),
             ConnectHost::Saved(host) => (

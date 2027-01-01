@@ -124,11 +124,7 @@ impl Palette {
                 text.parse().ok().map(ConnectHost::Address)
             }
             Page::Connect(ConnectionEntry::Ssh) if ssh::destination(text).is_ok() => {
-                Some(ConnectHost::Ssh {
-                    input: text.to_owned(),
-                    label: None,
-                    diagnostics: ssh::Diagnostics::Inherit,
-                })
+                Some(ConnectHost::Ssh(text.to_owned()))
             }
             _ => None,
         }

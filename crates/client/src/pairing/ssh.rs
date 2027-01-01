@@ -38,7 +38,7 @@ pub enum Error {
     #[error("Invalid SSH prompt")]
     Prompt,
     /// The remote shell could not find Kade.
-    #[error("Install Kade with server install over SSH or put kade on the remote PATH.")]
+    #[error("Install Kade and put kade on the SSH user's PATH.")]
     Missing,
     /// SSH could not establish the login.
     #[error("SSH failed. Check the host name, host key and login.")]
@@ -54,9 +54,6 @@ pub enum Error {
     Output,
 }
 
-/// Shell definitions for the Linux account's private executable and PATH fallback.
-pub const REMOTE_EXECUTABLE: &str = include_str!("ssh/executable.sh");
-
 type Result<T> = result::Result<T, Error>;
 
 /// A notice or a request for one line of input from OpenSSH.
@@ -65,15 +62,6 @@ pub struct Question {
     pub message: String,
     /// Send one answer for a question. Notices have no reply channel.
     pub answer: Option<Sender<String>>,
-}
-
-/// How OpenSSH writes diagnostic output outside of the prompt channel.
-#[derive(Clone, Copy)]
-pub enum Diagnostics {
-    /// Inherit standard error.
-    Inherit,
-    /// Discard standard error.
-    Suppress,
 }
 
 /// Validate the login and return its host alias without a user or port.
@@ -124,7 +112,6 @@ pub(crate) fn authorize(
     input: &str,
     id: EndpointId,
     questions: Option<&Sender<Question>>,
-    diagnostics: Diagnostics,
 ) -> Result<address::Target> {
     destination(input)?;
     let policy = DevicePolicy::load()?;
@@ -148,21 +135,14 @@ pub(crate) fn authorize(
         input,
     ])
     .arg(format!(
-        "{REMOTE_EXECUTABLE}\
-if [ \"$(uname -s)\" = Linux ]; then
+        "if [ \"$(uname -s)\" = Linux ]; then
     export XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"
-    case \"${{HOME:-}}\" in
-        /*) use_existing_binary || exit $? ;;
-        *) binary=kade ;;
-    esac
-else
-    binary=kade
 fi
-exec \"$binary\" peer bootstrap {id}"
+exec kade peer bootstrap {id}"
     ))
     .stdin(Stdio::null())
     .stdout(output.try_clone()?);
-    if questions.is_some() || matches!(diagnostics, Diagnostics::Suppress) {
+    if questions.is_some() {
         ssh.stderr(Stdio::null());
     }
     let mut prompts = questions
