@@ -207,3 +207,7 @@ test-portable suite="all":
     nix develop .#containers --command cargo run --locked -p kade-tests --features docker --example container -- {{quote(suite)}}
 
 test-e2e: check-model test test-desktop test-network test-nixos
+
+[macos]
+ios device="":
+    bash crates/mobile/ios/run.sh {{quote(device)}}

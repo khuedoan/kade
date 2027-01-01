@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleName</key><string>Kade</string>
+    <key>CFBundleExecutable</key><string>kade-mobile</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>MinimumOSVersion</key><string>17.0</string>
+    <key>NSCameraUsageDescription</key><string>Scan a Kade invitation QR code to connect to a machine.</string>
+    <key>UILaunchScreen</key><dict/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Kade connects to workspace hosts on your local network.</string>
+    <key>UIApplicationSceneManifest</key>
+    <dict>
+        <key>UIApplicationSupportsMultipleScenes</key><false/>
+        <key>UISceneConfigurations</key>
+        <dict>
+            <key>UIWindowSceneSessionRoleApplication</key>
+            <array><dict>
+                <key>UISceneConfigurationName</key><string>Default</string>
+                <key>UISceneDelegateClassName</key><string>GPUIIosSceneDelegate</string>
+            </dict></array>
+        </dict>
+    </dict>
+</dict>
+</plist>

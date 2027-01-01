@@ -1,0 +1,125 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		AC0000000000000000000001 = {
+			isa = PBXProject;
+			buildConfigurationList = AC0000000000000000000002;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = AC0000000000000000000003;
+			productRefGroup = AC0000000000000000000004;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (AC0000000000000000000005);
+		};
+		AC0000000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AC000000000000000000000A, AC000000000000000000000B);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0000000000000000000003 = {
+			isa = PBXGroup;
+			children = (AC0000000000000000000006, AC0000000000000000000004);
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000004 = {
+			isa = PBXGroup;
+			children = (AC0000000000000000000007);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000005 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC0000000000000000000008;
+			buildPhases = (AC0000000000000000000009);
+			buildRules = ();
+			dependencies = ();
+			name = Kade;
+			productName = Kade;
+			productReference = AC0000000000000000000007;
+			productType = "com.apple.product-type.application";
+		};
+		AC0000000000000000000006 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000007 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Kade.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		AC0000000000000000000008 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (AC000000000000000000000C, AC000000000000000000000D);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AC0000000000000000000009 = {
+			isa = PBXShellScriptBuildPhase;
+			name = "Build Kade";
+			alwaysOutOfDate = 1;
+			shellPath = /bin/bash;
+			shellScript = "bash build.sh";
+			outputPaths = ("$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)");
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AC000000000000000000000A = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Debug;
+		};
+		AC000000000000000000000B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				SDKROOT = iphoneos;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+			};
+			name = Release;
+		};
+		AC000000000000000000000C = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				EXECUTABLE_NAME = "kade-mobile";
+				INFOPLIST_FILE = Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.kade.mobile.$(DEVELOPMENT_TEAM)";
+				PRODUCT_NAME = Kade;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		AC000000000000000000000D = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				EXECUTABLE_NAME = "kade-mobile";
+				INFOPLIST_FILE = Info.plist;
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.kade.mobile.$(DEVELOPMENT_TEAM)";
+				PRODUCT_NAME = Kade;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+	};
+	rootObject = AC0000000000000000000001;
+}
