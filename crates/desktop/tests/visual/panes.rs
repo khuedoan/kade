@@ -17,6 +17,7 @@ use kade_protocol::api::window::SplitDirection;
 use std::time::Duration;
 
 pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
+    focused_preview(cx)?;
     let mut view = Split::try_new(cx)?;
     updates(&mut view)?;
     cursor_and_input(&mut view)?;
@@ -28,6 +29,23 @@ pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
     cursor_effect::run(cx)?;
     sidebar::run(cx)?;
     picker::run(cx)
+}
+
+fn focused_preview(cx: &mut HeadlessAppContext) -> Result<()> {
+    let mut view = Split::try_new(cx)?;
+    view.command(Builtin::TabOverview)?;
+    let initial = view.observe("overview-split")?.image;
+    view.output(view.left, b"\x1b[41m\x1b[2J")?;
+    ensure!(
+        view.observe("overview-hidden-output")?.image == initial,
+        "the unfocused pane changed the preview"
+    );
+    view.output(view.right, b"\x1b[44m\x1b[2J")?;
+    ensure!(
+        view.observe("overview-focused-output")?.image != initial,
+        "the focused pane did not update the preview"
+    );
+    Ok(())
 }
 
 fn updates(view: &mut Split<'_>) -> Result<()> {

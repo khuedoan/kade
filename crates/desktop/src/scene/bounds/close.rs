@@ -76,13 +76,18 @@ fn close_confirmation_keeps_marked_tabs_on_cancel(cx: &mut TestAppContext) {
     desk.reply(next, super::HostEvent::Ready);
     desk.act(Builtin::TabOverview);
 
-    let first = desk.bounds("overview-mark-0");
-    desk.cx
-        .simulate_click(first.center(), gpui::Modifiers::none());
+    let first = desk.bounds("overview-tab-0");
+    assert!(desk.cx.debug_bounds("overview-mark-0").is_none());
+    desk.cx.simulate_event(gpui::LongPressEvent {
+        position: first.center(),
+        start_position: first.center(),
+        phase: gpui::TouchPhase::Started,
+    });
     desk.refresh(Duration::ZERO);
     desk.cx
         .debug_bounds("overview-remove")
-        .expect("pointer marked the first tab");
+        .expect("long press marked the first tab");
+    desk.bounds("overview-mark-1");
     desk.cx.simulate_keystrokes("end space");
     desk.refresh(Duration::ZERO);
     desk.cx.simulate_keystrokes("delete");

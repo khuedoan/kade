@@ -519,7 +519,7 @@ fn the_overview_moves_and_reviews_listed_tabs_without_opening_their_terminals(
     let mut desk = listed_tabs(cx);
     let active = desk.state().focus;
     desk.act(Builtin::TabOverview);
-    desk.bounds("overview-mark-3");
+    desk.bounds("overview-tab-3");
     desk.cx
         .simulate_keystrokes("right space right space alt-right");
     desk.refresh(REFRESH);

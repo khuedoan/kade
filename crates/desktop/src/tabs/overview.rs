@@ -8,6 +8,7 @@ use self::actions::Action;
 use super::drag::DragLabel;
 use super::list::ListedTab;
 use crate::actions::Command;
+use crate::blocks::preview::Target;
 use crate::components::buttons;
 use crate::components::chrome::metrics;
 use crate::components::chrome::metrics::WINDOW_CONTROLS_HEIGHT;
@@ -48,6 +49,7 @@ struct Card {
 pub(crate) struct Overview {
     selected: WindowId,
     marked: Rc<Vec<WindowId>>,
+    pressed: Option<(WindowId, std::time::Instant)>,
 
     scroll: UniformListScrollHandle,
     revealed: Option<(usize, grid::Grid)>,
@@ -64,6 +66,7 @@ impl Desktop {
         self.overlay.tab_overview = Some(Overview {
             selected: self.workspace.tabs().current().id,
             marked: Rc::default(),
+            pressed: None,
             scroll: UniformListScrollHandle::default(),
             revealed: None,
             #[cfg(feature = "scene")]
@@ -142,8 +145,7 @@ impl Desktop {
         let previews = uniform_list(
             "tab-previews",
             grid.rows,
-            cx.processor(move |app, range: Range<usize>, w, cx| {
-                let dimensions = app.dims(w, cx);
+            cx.processor(move |app, range: Range<usize>, _, cx| {
                 range
                     .map(|row| {
                         let start = row * columns;
@@ -159,7 +161,6 @@ impl Desktop {
                                     selected: start + offset == at,
                                 },
                                 &selection,
-                                dimensions,
                                 cx,
                             ) else {
                                 continue;
@@ -196,6 +197,7 @@ impl Desktop {
 
         let ui = self.settings.ui();
         let width = f32::from(w.viewport_size().width);
+        let compact = crate::components::chrome::compact(Self::window_width(w));
         let (title, hint, hint_width) = if marked == 0 {
             ("Tabs".to_owned(), "Space to mark a tab", 390.)
         } else {
@@ -209,6 +211,7 @@ impl Desktop {
         let button = |action, id, icon, label: &str, key: &str| {
             let hint = buttons::shortcut_label(key, cx.platform_info().os);
             buttons::toolbar_button(ui, id, icon, format!("{label} · {hint}"))
+                .size(px(WINDOW_CONTROLS_HEIGHT))
                 .on_press(cx.listener(move |app, _, _, cx| app.overview_action(action, cx)))
         };
 
@@ -224,7 +227,7 @@ impl Desktop {
             })
             .gap_2()
             .child(div().flex_1().text_color(rgb(ui.title)).child(title))
-            .when(width >= hint_width, |header| {
+            .when(!compact && width >= hint_width, |header| {
                 header.child(div().text_xs().text_color(rgb(ui.muted)).child(hint))
             })
             .when(
@@ -267,16 +270,17 @@ impl Desktop {
                 marked == 0 && self.can_run(&Command::Action(Builtin::NewTab), w),
                 |header| {
                     header.child(
-                        buttons::toolbar_button(ui, "overview-new", "plus", "New tab").on_press(
-                            cx.listener(|app, _, w, cx| {
+                        buttons::toolbar_button(ui, "overview-new", "plus", "New tab")
+                            .size(px(WINDOW_CONTROLS_HEIGHT))
+                            .on_press(cx.listener(|app, _, w, cx| {
                                 app.run(&Command::Action(Builtin::NewTab), w, cx);
-                            }),
-                        ),
+                            })),
                     )
                 },
             )
             .child(
                 buttons::toolbar_button(ui, "overview-close", "x", "Close overview · Esc")
+                    .size(px(WINDOW_CONTROLS_HEIGHT))
                     .on_press(cx.listener(|app, _, _, cx| {
                         app.overlay.tab_overview = None;
                         cx.notify();
@@ -343,22 +347,35 @@ impl WorkspaceView {
             selected,
         }: Card,
         selection: &Rc<Vec<WindowId>>,
-        dimensions: (i32, i32),
         cx: &Context<Desktop>,
     ) -> Option<Div> {
         let ui = settings.ui();
         let display = self.listed_tab(settings, target)?;
-        let preview = if display.index.is_some() {
-            preview::terminal(target, dimensions, cx).into_any_element()
-        } else {
-            preview::on_host(ui, display.directory).into_any_element()
+        let focused = display
+            .index
+            .and_then(|index| self.tabs()[index].layout.focused())
+            .map(|id| self.file_panes().focused(id));
+        let preview = match focused {
+            Some(Target::Terminal(id)) => preview::terminal(target, id, cx).into_any_element(),
+            Some(Target::File(id)) => {
+                let file = self.file_panes().get(id)?;
+                file.selected()
+                    .view
+                    .snapshot(cx)
+                    .body(ui, file.label(), &gpui::ScrollHandle::new())
+                    .overflow_hidden()
+                    .into_any_element()
+            }
+            None => preview::on_host(ui, display.directory).into_any_element(),
         };
         let marked = selection.contains(&target);
         let (label, title) = self.overview_title(settings, display);
-        let mark = mark_button(ui, target, slot, &label, marked, cx);
+        let selecting = !selection.is_empty();
+        let mark = selecting.then(|| mark_button(ui, target, slot, &label, marked, cx));
 
         let card = div()
             .id(Uuid::from_u128(target.0.get()))
+            .debug_selector(move || format!("overview-tab-{slot}"))
             .role(Role::Button)
             .aria_label(label)
             .when(target == self.tabs().current().id, |card| {
@@ -425,9 +442,30 @@ impl WorkspaceView {
                     },
                 ))
             })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, _, _, cx| {
+                    if let Some(view) = &mut app.overlay.tab_overview {
+                        view.pressed = Some((target, cx.background_executor().now()));
+                    }
+                }),
+            )
             .on_click(cx.listener(move |app, event: &ClickEvent, w, cx| {
-                if let ClickEvent::Mouse(mouse) = event
-                    && (mouse.down.modifiers.control || mouse.down.modifiers.platform)
+                let pressed = app
+                    .overlay
+                    .tab_overview
+                    .as_mut()
+                    .and_then(|view| view.pressed.take());
+                let held = matches!(event, ClickEvent::Mouse(_))
+                    && pressed.is_some_and(|(id, start)| {
+                        id == target
+                            && cx.background_executor().now().duration_since(start)
+                                >= gpui::GestureTuning::default().long_press_duration
+                    });
+                if selecting
+                    || held
+                    || matches!(event, ClickEvent::Mouse(mouse)
+                    if mouse.down.modifiers.control || mouse.down.modifiers.platform)
                 {
                     app.overlay.mark_overview_tab(target, slot);
                     cx.notify();
@@ -436,8 +474,42 @@ impl WorkspaceView {
                 }
             }));
 
-        Some(div().relative().size_full().child(card).child(mark))
+        Some(
+            div()
+                .relative()
+                .size_full()
+                .child(card)
+                .child(hold_to_mark(target, slot, cx))
+                .children(mark),
+        )
     }
+}
+
+fn hold_to_mark(target: WindowId, slot: usize, cx: &Context<Desktop>) -> impl IntoElement + use<> {
+    let mark = cx.listener(move |app, _: &gpui::LongPressEvent, w, cx| {
+        if app.overlay.close_review.is_none() {
+            w.prevent_default();
+            cx.stop_propagation();
+            app.overlay.mark_overview_tab(target, slot);
+            cx.notify();
+        }
+    });
+    gpui::canvas(
+        |bounds, w, _| w.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, w, _| {
+            w.on_mouse_event(move |event: &gpui::LongPressEvent, phase, w, cx| {
+                if phase.bubble()
+                    && event.phase == gpui::TouchPhase::Started
+                    && hitbox.is_hovered(w)
+                {
+                    mark(event, w, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
 }
 
 fn mark_button(
@@ -471,12 +543,17 @@ fn mark_button(
         .hover(|style| style.bg(rgb(ui.canvas)))
         .child(
             div()
-                .size(px(14.))
+                .size(px(metrics::ICON - 2.))
                 .border_1()
                 .border_color(rgb(if marked { ui.accent } else { ui.muted }))
                 .rounded_sm()
                 .when(marked, |box_| {
-                    box_.child(svg().path("check").size(px(12.)).text_color(rgb(ui.accent)))
+                    box_.child(
+                        svg()
+                            .path("check")
+                            .size(px(metrics::ICON - 4.))
+                            .text_color(rgb(ui.accent)),
+                    )
                 }),
         )
         .on_click(cx.listener(move |app, _, _, cx| {

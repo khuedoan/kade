@@ -197,3 +197,32 @@ fn closing_the_last_pane_clears_the_compact_grid_and_reopen_rejects_old_focus(
     });
     assert_eq!(desk.state().focus, Some(reopened));
 }
+
+#[gpui::test]
+fn overview_selection_works_the_same_at_phone_and_desktop_widths(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    desk.split();
+    let focused = desk.state().focus;
+    for width in [402., 1300.] {
+        desk.cx.simulate_resize(size(px(width), px(780.)));
+        desk.act(Builtin::TabOverview);
+        let card = desk.bounds("overview-tab-0").center();
+        assert!(desk.cx.debug_bounds("overview-mark-0").is_none());
+        desk.grab(card);
+        desk.refresh(gpui::GestureTuning::default().long_press_duration);
+        desk.release(card, Modifiers::none());
+        desk.bounds("overview-mark-0");
+        desk.cx.simulate_click(card, Modifiers::none());
+        desk.refresh(REFRESH);
+        assert!(desk.cx.debug_bounds("overview-mark-0").is_none());
+        assert!(desk.state().overview);
+        desk.cx.simulate_click(card, Modifiers::none());
+        desk.refresh(REFRESH);
+        assert!(!desk.state().overview);
+        assert_eq!(desk.state().focus, focused);
+        desk.cx.update(|_, cx| {
+            let app = desk.driver.desktop.read(cx);
+            assert_eq!(app.workspace.layout().ordered_panes().len(), 2);
+        });
+    }
+}

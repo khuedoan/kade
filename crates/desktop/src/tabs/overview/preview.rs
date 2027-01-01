@@ -3,14 +3,14 @@
 use crate::blocks::terminal::Frame;
 use crate::components;
 use crate::components::{Metrics, PaneStyle, TextLayers, Viewport};
-use crate::layout::{self, Tile};
 #[cfg(feature = "visual-tests")]
 use crate::scene::Paints;
 use crate::theme::Ui;
 use crate::window::Desktop;
 use crate::window::render::cache;
 use gpui::prelude::*;
-use gpui::{App, Bounds, Pixels, Window, canvas, div, fill, point, px, rgb, size};
+use gpui::{App, Bounds, Pixels, Window, canvas, div, fill, px, rgb};
+use kade_client::PaneId;
 use kade_protocol::WindowId;
 use kade_protocol::terminal::GridSize;
 
@@ -32,7 +32,7 @@ pub(super) fn on_host(ui: Ui, directory: Option<&str>) -> impl IntoElement + use
 
 pub(super) fn terminal(
     target: WindowId,
-    dimensions: (i32, i32),
+    id: PaneId,
     cx: &Context<Desktop>,
 ) -> impl IntoElement + use<> {
     canvas(
@@ -41,15 +41,14 @@ pub(super) fn terminal(
                 return None;
             }
 
-            let index = app.workspace.tabs().position(target)?;
             #[cfg(feature = "visual-tests")]
             let paints = app.workspace.surface_paints();
             #[cfg(feature = "visual-tests")]
             let snapshot = Paints::with_rows(paints.as_ref(), window, |w| {
-                Snapshot::sample(app, index, dimensions, w, cx)
+                Snapshot::sample(app, target, id, w, cx)
             });
             #[cfg(not(feature = "visual-tests"))]
-            let snapshot = Snapshot::sample(app, index, dimensions, window, cx);
+            let snapshot = Snapshot::sample(app, target, id, window, cx);
             Some(cache::prepare(snapshot, bounds, window, cx))
         }),
         |_, child, window, cx| {
@@ -64,7 +63,7 @@ pub(super) fn terminal(
 }
 
 struct Pane {
-    tile: Tile,
+    id: PaneId,
     frame: Frame<Viewport>,
 }
 
@@ -76,7 +75,7 @@ impl PartialEq for Pane {
             scroll_offset,
         } = &self.frame;
 
-        self.tile == other.tile
+        self.id == other.id
             && *dimensions == other.frame.dimensions
             && scroll_offset.to_bits() == other.frame.scroll_offset.to_bits()
             && *screen == other.frame.screen
@@ -85,11 +84,10 @@ impl PartialEq for Pane {
 
 #[derive(PartialEq)]
 struct Snapshot {
-    dimensions: (i32, i32),
     scale_bits: u32,
     metrics: Metrics,
     ui: Ui,
-    panes: Vec<Pane>,
+    pane: Option<Pane>,
     #[cfg(feature = "scene")]
     counter: super::probe::Counter,
 }
@@ -97,35 +95,29 @@ struct Snapshot {
 impl Snapshot {
     fn sample(
         app: &mut Desktop,
-        index: usize,
-        (width, height): (i32, i32),
+        target: WindowId,
+        id: PaneId,
         window: &mut Window,
         cx: &Context<Desktop>,
     ) -> Self {
+        debug_assert!(app.workspace.tabs().position(target).is_some());
         let mut clock = app.grid.pane_clock.frame(false);
-        let tab = &app.workspace.tabs()[index];
-        #[cfg(feature = "scene")]
-        let tab_id = tab.id;
-        let mut panes = Vec::new();
-        for tile in tab.layout.display_tiles(width, height) {
-            if let Some(terminal) = app.workspace.screen_mut(tile.id)
-                && let Ok(frame) = clock.terminal(terminal)
-            {
-                panes.push(Pane {
-                    tile,
-                    frame: frame.capture(window),
-                });
-            }
-        }
+        let pane = app
+            .workspace
+            .screen_mut(id)
+            .and_then(|terminal| clock.terminal(terminal).ok())
+            .map(|frame| Pane {
+                id,
+                frame: frame.capture(window),
+            });
 
         app.grid.schedule_preview(&clock, cx);
 
         Self {
-            dimensions: (width, height),
             scale_bits: window.scale_factor().to_bits(),
             metrics: app.settings.terminal_metrics.clone(),
             ui: app.settings.ui(),
-            panes,
+            pane,
             #[cfg(feature = "scene")]
             counter: app
                 .overlay
@@ -133,19 +125,15 @@ impl Snapshot {
                 .as_ref()
                 .expect("open overview")
                 .paints
-                .for_tab(tab_id),
+                .for_tab(target),
         }
     }
 }
 
 impl cache::Image for Snapshot {
     fn paint(&self, bounds: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
-        let (width, height) = self.dimensions;
         let ui = self.ui;
         let metrics = &self.metrics;
-        let sx = f32::from(bounds.size.width) / layout::logical_pixels(width);
-        let sy = f32::from(bounds.size.height) / layout::logical_pixels(height);
-
         #[cfg(feature = "visual-tests")]
         let text_layers = if self.counter.is_reference() {
             TextLayers::PerSpan
@@ -155,27 +143,19 @@ impl cache::Image for Snapshot {
         #[cfg(not(feature = "visual-tests"))]
         let text_layers = TextLayers::GroupPlainRows;
 
-        for Pane { tile, frame } in &self.panes {
-            let tw = layout::logical_pixels(tile.width).mul_add(sx, -2.);
-            let th = layout::logical_pixels(tile.height).mul_add(sy, -2.);
-            if tw < 2. || th < 2. {
-                continue;
-            }
-
-            let origin = bounds.origin
-                + point(
-                    px(layout::logical_pixels(tile.x).mul_add(sx, 1.)),
-                    px(layout::logical_pixels(tile.y).mul_add(sy, 1.)),
-                );
-            let area = Bounds::new(origin, size(px(tw), px(th)));
-            let Some(screen) = frame.visible_screen() else {
-                w.paint_quad(fill(area, rgb(ui.canvas)));
-                continue;
-            };
-
-            let scaled = fit(metrics, frame.dimensions, tw, th);
-
-            let grid = Bounds::new(origin, frame.grid_pixels(&scaled));
+        let area = bounds.inset(px(1.));
+        if let Some(Pane { frame, .. }) = &self.pane
+            && let Some(screen) = frame.visible_screen()
+            && area.size.width >= px(2.)
+            && area.size.height >= px(2.)
+        {
+            let scaled = fit(
+                metrics,
+                frame.dimensions,
+                area.size.width.into(),
+                area.size.height.into(),
+            );
+            let grid = Bounds::new(area.origin, frame.grid_pixels(&scaled));
             w.paint_quad(fill(area, rgb(screen.background)));
             components::paint(
                 ui,
@@ -215,33 +195,26 @@ mod tests {
     use super::{Pane, Viewport};
     use crate::blocks::terminal;
     use crate::blocks::terminal::FontSize;
-    use crate::layout::Tile;
     use kade_protocol::terminal::GridSize;
 
     #[test]
-    fn a_preview_requires_the_same_tiles_grid_offset_and_immutable_screen() {
-        let tile = Tile {
-            id: crate::test_pane(17),
-            x: 2,
-            y: 3,
-            width: 400,
-            height: 200,
-        };
+    fn a_preview_requires_the_same_pane_grid_offset_and_immutable_screen() {
+        let id = crate::test_pane(17);
         let frame = terminal::Frame {
             dimensions: GridSize::INITIAL,
             ..terminal::Frame::default()
         };
 
         let previous = Pane {
-            tile,
+            id,
             frame: frame.clone(),
         };
-        let mut next = Pane { tile, frame };
+        let mut next = Pane { id, frame };
         assert!(previous == next);
 
-        next.tile.x += 1;
+        next.id = crate::test_pane(18);
         assert!(previous != next);
-        next.tile = tile;
+        next.id = id;
 
         next.frame.dimensions.rows += 1;
         assert!(previous != next);

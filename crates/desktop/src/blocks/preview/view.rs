@@ -74,6 +74,10 @@ impl FileView {
         self.read(cx).scroll.offset().y
     }
 
+    pub(crate) fn snapshot(&self, cx: &App) -> FilePreview {
+        self.read(cx).content.clone()
+    }
+
     pub(super) fn id(&self) -> EntityId {
         self.document.entity_id()
     }

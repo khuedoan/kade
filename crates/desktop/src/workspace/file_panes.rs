@@ -166,7 +166,7 @@ impl FilePanes {
         }
     }
 
-    fn focused(&self, anchor: PaneId) -> Target {
+    pub(crate) fn focused(&self, anchor: PaneId) -> Target {
         self.branches
             .get(&anchor)
             .and_then(|branch| branch.layout.focused())

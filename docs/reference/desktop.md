@@ -193,10 +193,10 @@ See [close configuration](configuration.md#workspace-behavior) for the limits of
 
 To return to the previous pane or move forward, use **Cmd+Option+[** or **Cmd+Option+]** on macOS. Use **Alt+U** or **Alt+I** on Linux. Focus history includes panes on other connected hosts.
 
-Select **Tab overview** to see the tabs on the current host. If you selected a session, only its tabs appear. Open tabs show a live preview of the split layout. Other tabs show **On host** and the working directory when available. Use the arrow keys or Tab to select a preview. Press **Enter** or click a preview to open the tab at its last focused pane. Press **Esc** to cancel. Browsing previews does not change the active tab or resize the terminals.
+Select **Tab overview** to see the tabs on the current host. If you selected a session, only its tabs appear. Each open tab shows only its last focused pane, even in a wide window. Other tabs show **On host** and the working directory when available. Use the arrow keys or Tab to select a preview. Press **Enter** or click a preview to open the tab at its last focused pane. Press **Esc** to cancel. Browsing previews does not change the active tab or resize the terminals.
 
-Use a preview's checkbox to mark a tab. You can also highlight a preview and press
-**Space**. Mark each tab to close, then select **Close selected tabs** or press
+Press and hold a preview or press **Space** to select a tab. Checkboxes appear
+while tabs are selected. Click another preview to change its selection. Mark each tab to close, then select **Close selected tabs** or press
 **Delete**. The close uses one Undo entry for the group.
 
 Press **Cmd+Shift+P** on macOS or **Alt+P** on Linux to search for
