@@ -76,16 +76,16 @@ impl Desktop {
         let workspace = PaneBounds::new(width, height);
         let mut frame = self.grid.layout_frame.take().unwrap_or_else(|| {
             LayoutFrame::start(
-                &self.workspace.display_layout(),
+                self.workspace.layout(),
                 workspace,
                 self.grid.pane_clock.now(),
             )
         });
         edit(self);
-        let layers = settled_layers(&self.workspace.display_layout(), workspace);
+        let layers = settled_layers(self.workspace.layout(), workspace);
         self.fit_layers(workspace, &layers);
         for tile in &frame.original {
-            if let Some(pane) = self.workspace.panes.get(&tile.id) {
+            if let Some(pane) = self.workspace.blocks.terminals.get(&tile.id) {
                 pane.terminal_bounds.set(None);
             }
         }
@@ -102,7 +102,8 @@ impl Grid {
 
         if !pending.waiting(layers, self.pane_clock.now(), |id| {
             workspace
-                .panes
+                .blocks
+                .terminals
                 .get_mut(&id)
                 .and_then(|pane| pane.screen_mut())
                 .is_some_and(Emulator::waiting_for_resize)

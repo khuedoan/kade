@@ -378,13 +378,13 @@ impl WorkspaceView {
         let focused = display
             .index
             .and_then(|index| self.tabs()[index].layout.focused())
-            .map(|id| self.file_panes().focused(id));
+            .map(|id| self.target(id));
         Some(match focused {
             Some(Target::Terminal(id)) => {
                 preview::terminal(display.target, id, cx).into_any_element()
             }
             Some(Target::File(id)) => {
-                let file = self.file_panes().get(id)?;
+                let file = self.file_block(id)?;
                 file.selected()
                     .view
                     .snapshot(cx)

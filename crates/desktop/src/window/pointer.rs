@@ -131,7 +131,7 @@ impl Desktop {
     }
 
     pub(crate) fn press_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
-        if self.workspace.focused_display_pane() == Some(id) {
+        if self.workspace.layout().focused() == Some(id) {
             self.workspace.send_pane_input(id, Input::Focus);
         } else {
             self.focus_id(id, cx);
@@ -328,7 +328,7 @@ fn mouse_down(
         })
     {
         if gesture == Gesture::DragPane {
-            if app.workspace.focused_display_pane() != Some(id) {
+            if app.workspace.layout().focused() != Some(id) {
                 app.focus_id(id, cx);
             }
 
@@ -352,7 +352,7 @@ fn mouse_down(
 
     let tracking = !event.modifiers.shift && inside && tracks_mouse(app, id);
     if tracking {
-        if app.workspace.focused_display_pane() != Some(id) {
+        if app.workspace.layout().focused() != Some(id) {
             app.focus_id(id, cx);
         }
 
@@ -397,7 +397,7 @@ fn mouse_move(
         return;
     }
 
-    let focused = app.workspace.focused_display_pane();
+    let focused = app.workspace.layout().focused();
     if focused != Some(id) {
         if app.settings.config.workspace.focus_follows_mouse
             && window.is_window_active()

@@ -4,6 +4,7 @@ mod demand;
 mod directory;
 pub(crate) mod drag;
 pub(crate) mod file_panes;
+mod file_sync;
 mod floating;
 pub(crate) mod focus_history;
 pub(crate) mod grid;
@@ -22,7 +23,7 @@ mod terminal_events;
 mod terminal_input;
 mod undo;
 
-use self::file_panes::{FilePanes, Target};
+use self::file_panes::{FilePane, Target};
 use self::quick_terminal::QuickTerminal;
 pub(crate) use self::tab_edits::TabEdit;
 use self::tab_edits::TabEdits;
@@ -78,6 +79,56 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Content<T, F> {
+    Terminal(T),
+    File(F),
+}
+
+struct Blocks<T, F> {
+    terminals: BTreeMap<PaneId, T>,
+    files: BTreeMap<PaneId, F>,
+}
+
+impl<T, F> Blocks<T, F> {
+    fn insert(&mut self, id: PaneId, content: Content<T, F>) {
+        assert!(
+            !self.terminals.contains_key(&id) && !self.files.contains_key(&id),
+            "duplicate block {id}"
+        );
+        match content {
+            Content::Terminal(pane) => {
+                self.terminals.insert(id, pane);
+            }
+            Content::File(file) => {
+                self.files.insert(id, file);
+            }
+        }
+    }
+
+    fn close(&mut self, id: PaneId, layout: Option<&mut Layout>) -> Option<Content<T, F>> {
+        let content = self
+            .terminals
+            .remove(&id)
+            .map(Content::Terminal)
+            .or_else(|| self.files.remove(&id).map(Content::File))?;
+        if let Some(layout) = layout {
+            layout.retain(|pane| pane != id);
+            if layout.zoomed() && !layout.has_splits() {
+                layout.toggle_zoom();
+            }
+        }
+        Some(content)
+    }
+
+    const fn new() -> Self {
+        Self {
+            terminals: BTreeMap::new(),
+            files: BTreeMap::new(),
+        }
+    }
+}
+
 /// The tabs and blocks of one machine, as shown in one window.
 pub(crate) struct WorkspaceView {
     host: Host,
@@ -85,8 +136,8 @@ pub(crate) struct WorkspaceView {
     catalog: Workspace,
     tabs: Tabs,
     tab_edits: TabEdits,
-    panes: BTreeMap<PaneId, Pane>,
-    file_panes: FilePanes,
+    blocks: Blocks<Pane, FilePane>,
+    file_sync: file_sync::FileSync,
     undo: Option<PendingUndo>,
     opening_session: Option<OpeningSession>,
     pane_ids: kade_client::PaneIds,
@@ -121,8 +172,8 @@ impl WorkspaceView {
             catalog: Workspace::default(),
             tabs: Tabs::new(),
             tab_edits: TabEdits::default(),
-            panes: BTreeMap::new(),
-            file_panes: FilePanes::default(),
+            blocks: Blocks::new(),
+            file_sync: file_sync::FileSync::default(),
             undo: None,
             opening_session: None,
             pane_ids: kade_client::PaneIds::new(),
@@ -151,7 +202,7 @@ impl WorkspaceView {
 
         if self.focus_on_input != Some(focused) && machines.active_host_window(cx) {
             self.wake_pane(settings, focused);
-            if let Some(pane) = self.panes.get_mut(&focused) {
+            if let Some(pane) = self.blocks.terminals.get_mut(&focused) {
                 pane.send(Input::Focus);
             }
 
@@ -206,28 +257,22 @@ impl WorkspaceView {
     }
 
     pub(crate) fn block(&self, id: PaneId) -> Block<'_> {
-        self.panes.get(&id).map_or_else(
-            || {
-                Block::File(
-                    self.file_panes
-                        .get(id)
-                        .expect("layout refers to an open block"),
-                )
-            },
+        self.blocks.terminals.get(&id).map_or_else(
+            || Block::File(self.file_block(id).expect("layout refers to an open block")),
             |pane| Block::Terminal(pane, self.pane_label(pane)),
         )
     }
 
     pub(crate) const fn panes(&self) -> &BTreeMap<PaneId, Pane> {
-        &self.panes
+        &self.blocks.terminals
     }
 
     pub(crate) fn screen(&self, id: PaneId) -> Option<&Emulator> {
-        self.panes.get(&id)?.screen()
+        self.blocks.terminals.get(&id)?.screen()
     }
 
     pub(crate) fn screen_mut(&mut self, id: PaneId) -> Option<&mut Emulator> {
-        self.panes.get_mut(&id)?.screen_mut()
+        self.blocks.terminals.get_mut(&id)?.screen_mut()
     }
 
     pub(crate) fn pane_automatic_label<'a>(&'a self, pane: &'a Pane) -> Option<&'a str> {
@@ -281,7 +326,7 @@ impl WorkspaceView {
         let Some(Target::Terminal(id)) = self.pane_target() else {
             return None;
         };
-        (self.active_tab_in_scope() && self.panes.contains_key(&id)).then_some(id)
+        (self.active_tab_in_scope() && self.blocks.terminals.contains_key(&id)).then_some(id)
     }
 
     fn layout_mut(&mut self) -> &mut Layout {
@@ -303,14 +348,12 @@ impl WorkspaceView {
     }
 
     pub(crate) fn focus_view_pane(&mut self, pane: PaneId) {
-        let anchor = self.file_panes.anchor(pane);
-        if !self.layout().contains(anchor) {
+        if !self.layout().contains(pane) {
             return;
         }
 
         self.focus_on_input = None;
-        self.file_panes.select(anchor, pane);
-        self.layout_mut().focus_visible_pane(anchor);
+        self.layout_mut().focus_visible_pane(pane);
     }
 
     #[cfg(all(test, feature = "visual-tests"))]
@@ -330,13 +373,14 @@ impl WorkspaceView {
 
         if let Some(id) = self.reported_focus
             && self.live_input(id)
-            && let Some(pane) = self.panes.get_mut(&id)
+            && let Some(pane) = self.blocks.terminals.get_mut(&id)
         {
             pane.report_focus(false);
         }
 
         self.reported_focus = next.filter(|id| {
-            self.panes
+            self.blocks
+                .terminals
                 .get_mut(id)
                 .is_some_and(|pane| pane.report_focus(true))
         });
@@ -518,6 +562,63 @@ fn menu_and_shortcuts_change_only_the_selected_tab_property() {
             assert_eq!(tab.muted, !muted);
             assert_eq!(tab.unread, !unread);
             assert!(!TabMark::choices(tab).contains(&read_state));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Blocks, Content, Layout};
+    use crate::test_pane;
+    use kade_protocol::api::window::{PanePlacement, SplitAxis, SplitPolicy};
+
+    #[test]
+    fn lean_block_layout() {
+        for row in include_str!("../tests/fixtures/blocks.tsv").lines() {
+            let [kinds, x, y, closed, opened, moved, remaining]: [&str; 7] =
+                row.split('\t').collect::<Vec<_>>().try_into().unwrap();
+            let pane = |s: &str| test_pane(s.parse().unwrap());
+            let mut blocks = Blocks::new();
+            let mut layout = Layout::new();
+            for (index, kind) in kinds.bytes().enumerate() {
+                let id = test_pane(index + 1);
+                let content = match kind {
+                    b't' => Content::Terminal(kind),
+                    b'f' => Content::File(kind),
+                    _ => panic!("{row}"),
+                };
+                blocks.insert(id, content);
+                let axis = if index == 2 {
+                    SplitAxis::Vertical
+                } else {
+                    SplitAxis::Horizontal
+                };
+                layout.add_pane_along(id, axis);
+            }
+            let check = |layout: &Layout, blocks: &Blocks<u8, u8>, expected: &str| {
+                let ids = layout.ordered_panes();
+                let order: Vec<_> = ids.iter().map(|id| id.get()).collect();
+                assert_eq!(format!("{order:?}"), expected, "{row}");
+                assert_eq!(ids.len(), blocks.files.len() + blocks.terminals.len());
+                for id in ids {
+                    let kind = blocks.terminals.get(&id).or_else(|| blocks.files.get(&id));
+                    assert_eq!(
+                        kind,
+                        kinds.as_bytes().get(usize::try_from(id.get()).unwrap() - 1)
+                    );
+                }
+            };
+            check(&layout, &blocks, opened);
+            layout.place(
+                pane(x),
+                pane(y),
+                PanePlacement::Left,
+                SplitPolicy::AnchorOnly,
+            );
+            check(&layout, &blocks, moved);
+            let id = pane(closed);
+            blocks.close(id, Some(&mut layout)).unwrap();
+            check(&layout, &blocks, remaining);
         }
     }
 }

@@ -13,7 +13,7 @@ impl WorkspaceView {
         self.reported_focus.take_if(|focused| *focused == id);
         input.cancel_pane_input(self, id);
 
-        if let Some(pane) = self.panes.get_mut(&id) {
+        if let Some(pane) = self.blocks.terminals.get_mut(&id) {
             if let Some(terminal) = pane.screen_mut() {
                 terminal.cancel_deferred_copy();
             }
@@ -36,7 +36,7 @@ impl WorkspaceView {
         input: &mut InputState,
         tiles: impl Iterator<Item = PaneId> + Clone,
     ) {
-        let visible = tiles.filter(|id| self.panes.contains_key(id));
+        let visible = tiles.filter(|id| self.blocks.terminals.contains_key(id));
         let changed = self.catalog.show_viewers(visible);
         for id in self.catalog.visible_viewers().to_vec() {
             self.wake_pane(settings, id);
@@ -63,7 +63,8 @@ impl WorkspaceView {
             _ => None,
         };
         let expired = self
-            .panes
+            .blocks
+            .terminals
             .iter()
             .filter_map(|(&id, pane)| {
                 self.catalog
@@ -80,7 +81,11 @@ impl WorkspaceView {
         for id in expired {
             self.reported_focus.take_if(|focused| *focused == id);
             input.cancel_pane_input(self, id);
-            let pane = self.panes.get_mut(&id).expect("inactive terminal");
+            let pane = self
+                .blocks
+                .terminals
+                .get_mut(&id)
+                .expect("inactive terminal");
             pane.tx = None;
             pane.terminal = None;
             pane.terminal_bounds.set(None);
@@ -100,7 +105,7 @@ impl WorkspaceView {
     }
 
     pub(crate) fn request_viewer(&mut self, settings: &Settings, id: PaneId, request: Request) {
-        if let Some(pane) = self.panes.get(&id)
+        if let Some(pane) = self.blocks.terminals.get(&id)
             && pane.tx.is_none()
             && let Some(plan) = self.catalog.viewer_plan(
                 ViewTerminal {

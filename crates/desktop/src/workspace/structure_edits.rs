@@ -68,7 +68,13 @@ impl WorkspaceView {
         direction: SplitDirection,
         floating: Option<(i32, i32)>,
     ) -> Result<Option<Submission>, Rejection> {
-        let (Some(window), Some(anchor)) = (self.split_target(), self.layout().focused()) else {
+        let (Some(window), Some(focused)) = (self.split_target(), self.layout().focused()) else {
+            return Ok(None);
+        };
+        let Some(anchor) = self
+            .layout()
+            .nearest(focused, |id| self.blocks.terminals.contains_key(&id))
+        else {
             return Ok(None);
         };
         let bounds =
@@ -86,11 +92,11 @@ impl WorkspaceView {
         let name = format!("shell-{}", uuid::Uuid::new_v4().simple());
         let title = format!("Shell {}", self.layout().pane_ids().len() + 1);
         self.start_pane(settings, id, name, title, ViewerPlan::Managed(worker));
-        input.leave_pane(self, overlay, Some(anchor));
+        input.leave_pane(self, overlay, Some(focused));
 
         let policy = self.split_policy(settings);
         self.layout_mut().insert_pane(id, placement, policy);
-        self.layout_mut().place_split(anchor, bounds);
+        self.layout_mut().place_split(focused, bounds);
         self.save();
         Ok(Some(submission))
     }
@@ -99,7 +105,7 @@ impl WorkspaceView {
         let layout = self.layout();
         layout
             .focused()
-            .and_then(|id| self.panes.get(&id)?.process)
+            .and_then(|id| self.blocks.terminals.get(&id)?.process)
             .map_or(Focus::Window, |process| {
                 if layout.zoomed() {
                     Focus::Zoom(process)
@@ -237,7 +243,7 @@ impl WorkspaceView {
         id: PaneId,
         attempt: Option<&StructureRequest>,
     ) -> Option<PrunedTerminal> {
-        let pane = self.panes.get(&id)?;
+        let pane = self.blocks.terminals.get(&id)?;
         if let Some(plan) = attempt.and_then(|request| {
             let moved = request.split_pane() == Some(id)
                 && self.catalog.live_epoch() == Some(request.epoch())
@@ -369,7 +375,7 @@ impl Desktop {
             &self.workspace.host,
             ready,
             |pane| self.launch_grid(pane),
-            |anchor| self.workspace.panes.get(&anchor)?.process,
+            |anchor| self.workspace.blocks.terminals.get(&anchor)?.process,
         );
         if let Dispatch::Worker(work) = dispatch {
             self.workspace.start(work);

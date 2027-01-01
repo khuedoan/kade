@@ -118,7 +118,7 @@ fn target_panes(app: &Desktop, window: &Window, cx: &App) -> Vec<PaneState> {
     if !app.workspace.active_tab_in_scope() {
         return Vec::new();
     }
-    let Some(id) = app.workspace.focused_display_pane() else {
+    let Some(id) = app.workspace.layout().focused() else {
         return Vec::new();
     };
 

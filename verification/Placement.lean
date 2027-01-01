@@ -155,11 +155,98 @@ def render : Option (Tree × List Nat) → String
   | none => "-"
   | some (t, members) => s!"{shape t}/{members}"
 
+-- Other contains the leaves of all tabs except the one being edited.
+abbrev Store (α : Type) := Nat → Option α
+
+def owns {α : Type} (blocks : Store α) (layout : Option Tree) (other : List Nat) : Prop :=
+  ∀ n, (members layout).count n + other.count n = if (blocks n).isSome then 1 else 0
+
+def release {α : Type} (blocks : Store α) (x : Nat) : Store α :=
+  fun n => if n = x then none else blocks n
+
+variable {α β : Type} {blocks : Store α} {t : Tree} {other : List Nat}
+
+theorem emptyWorkspace : owns (α := α) (fun _ => none) none [] := by
+  intro n
+  simp [members]
+
+theorem uniqueReference (valid : owns blocks (some t) other) {x : Nat} (here : x ∈ panes t) :
+    (panes t).count x = 1 ∧ other.count x = 0 ∧ (blocks x).isSome := by
+  have pos := List.count_pos_iff.mpr here
+  have hx := valid x
+  simp only [members, Option.map_some, Option.getD_some] at hx
+  split at hx
+  · rename_i known
+    exact ⟨by omega, by omega, known⟩
+  · omega
+
+theorem firstBlock (valid : owns blocks none other) (x : Nat) (value : α) (fresh : blocks x = none) :
+    owns (fun n => if n = x then some value else blocks n) (some (leaf x)) other := by
+  intro n
+  by_cases h : n = x
+  · subst n
+    have hx := valid x
+    simp [members, fresh] at hx
+    simp [members, panes, hx]
+  · simpa [members, panes, h, Ne.symm h] using valid n
+
+theorem changeContent {layout : Option Tree} (valid : owns blocks layout other) (f : Nat → α → β) :
+    owns (fun n => (blocks n).map (f n)) layout other := by
+  intro n
+  simpa using valid n
+
+theorem closeBlock (valid : owns blocks (some t) other) (x : Nat) (here : x ∈ panes t) :
+    owns (release blocks x) (project (· != x) t) other := by
+  intro n
+  rw [visiblePanes]
+  by_cases h : n = x
+  · subst n
+    rw [List.count_eq_zero_of_not_mem (by simp)]
+    simp [release, (uniqueReference valid here).2.1]
+  · rw [List.count_filter (by simp [h])]
+    simpa [release, h, members] using valid n
+
+theorem openBlock (valid : owns blocks (some t) other) (x y : Nat) (s : Side)
+    (value : α) (fresh : blocks x = none) (target : y ∈ panes t) :
+    owns (fun n => if n = x then some value else blocks n) (some (insert x y s t)) other := by
+  intro n
+  change (panes (insert x y s t)).count n + other.count n = _
+  rw [countInserted]
+  by_cases h : n = x
+  · subst n
+    have hx := valid x
+    simp [members, fresh] at hx
+    simp [hx, (uniqueReference valid target).1]
+  · simpa [h, members] using valid n
+
+theorem moveBlock (valid : owns blocks (some t) other) (x y : Nat) (s : Side)
+    (distinct : x ≠ y) (source : x ∈ panes t) (target : y ∈ panes t)
+    (rest : Tree) (removed : project (· != x) t = some rest) :
+    owns blocks (some (insert x y s rest)) other := by
+  have perm := movePanes x y s t rest distinct
+    (uniqueReference valid source).1 (uniqueReference valid target).1 removed
+  intro n
+  exact (congrArg (· + other.count n) (List.perm_iff_count.mp perm n)).trans (valid n)
+
+def blockTraces : IO Unit := do
+  let pair := insert 2 1 ⟨.horizontal, false⟩ (leaf 1)
+  let full := insert 3 2 ⟨.vertical, false⟩ pair
+  for kinds in ["ttt", "ttf", "tft", "tff", "ftt", "ftf", "fft", "fff"] do
+    for x in [1:4] do
+      for y in [1:4] do
+        if x == y then continue
+        let some rest := project (· != x) full | unreachable!
+        let moved := insert x y ⟨.horizontal, true⟩ rest
+        for closed in [1:4] do
+          let after := project (· != closed) moved
+          IO.println s!"{kinds}\t{x}\t{y}\t{closed}\t{panes full}\t{panes moved}\t{members after}"
+
 end Kade.Placement
 
 open Kade.Placement Kade.Placement.Tree
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
+  if args == ["blocks"] then return ← blockTraces
   let t := split .horizontal 70 (leaf 0) (split .vertical 35 (leaf 1) (leaf 2))
   let actions : List Action := [.beside ⟨.horizontal, true⟩, .beside ⟨.horizontal, false⟩,
     .beside ⟨.vertical, true⟩, .beside ⟨.vertical, false⟩, .reverse]

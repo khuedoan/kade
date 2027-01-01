@@ -46,7 +46,8 @@ impl Desktop {
         let id = tab.id;
         let Ok(edit) = edit.try_map(|pane| {
             self.workspace
-                .panes
+                .blocks
+                .terminals
                 .get(pane)
                 .and_then(|pane| pane.process)
                 .ok_or(())
@@ -57,8 +58,14 @@ impl Desktop {
     }
 
     pub(crate) fn raise_floating_pane(&mut self, index: usize, pane: PaneId) -> bool {
-        !self.workspace.tabs[index].layout.can_raise_float(pane)
-            || self.edit_floating(index, &FloatingEdit::Raise { pane })
+        let layout = &self.workspace.tabs[index].layout;
+        !layout.can_raise_float(pane)
+            || self.edit_floating(
+                index,
+                &FloatingEdit::Raise {
+                    pane: layout.group(pane).map_or(pane, |group| group.pane),
+                },
+            )
     }
 
     pub(crate) fn can_toggle_floating(&self, w: &Window) -> bool {
@@ -146,7 +153,7 @@ impl WorkspaceView {
 
         self.layout()
             .focused()
-            .and_then(|id| self.panes.get(&id))
+            .and_then(|id| self.blocks.terminals.get(&id))
             .and_then(|pane| pane.process)
             .is_some_and(|process| entry.layout.blocks.contains(&process.block))
     }

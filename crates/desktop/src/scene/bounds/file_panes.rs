@@ -57,8 +57,7 @@ fn file_offset(desk: &mut Workspace, id: PaneId) -> gpui::Pixels {
             .desktop
             .read(cx)
             .workspace
-            .file_panes()
-            .get(id)
+            .file_block(id)
             .expect("open file")
             .selected()
             .view
@@ -241,7 +240,7 @@ fn file_pane_routes_keys_and_releases_the_same_terminal(cx: &mut TestAppContext)
             None,
             "terminal claimed file focus"
         );
-        assert_eq!(app.workspace.layout().pane_ids(), [shell].into());
+        assert_eq!(app.workspace.layout().pane_ids(), [shell, id].into());
     });
 
     desk.cx.update(|window, cx| {
@@ -294,7 +293,7 @@ fn file_pane_routes_keys_and_releases_the_same_terminal(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-fn tab_switching_preserves_local_files_until_the_terminal_exits(cx: &mut TestAppContext) {
+fn a_file_survives_tab_switches_and_terminal_exit(cx: &mut TestAppContext) {
     let mut desk = Workspace::open(cx);
     let shell = desk.state().focus.expect("shell");
     let id = open_file(&mut desk);
@@ -318,13 +317,26 @@ fn tab_switching_preserves_local_files_until_the_terminal_exits(cx: &mut TestApp
         desk.driver.desktop.update(cx, |app, cx| {
             assert_eq!(app.workspace.pane_target(), Some(Target::File(id)));
             app.prune_pane(shell, cx);
-            assert!(
-                app.workspace.file_panes().get(id).is_none(),
-                "orphaned file"
-            );
+            assert_eq!(app.workspace.pane_target(), Some(Target::File(id)));
+            assert_eq!(app.workspace.layout().ordered_panes(), [id]);
         });
     });
     desk.refresh(REFRESH);
+    assert_eq!(file_offset(&mut desk, id), offset);
+    let menu = desk.bounds("pane-menu-2");
+    desk.cx.simulate_click(menu.center(), Modifiers::none());
+    desk.refresh(REFRESH);
+    desk.cx.update(|w, cx| {
+        let app = desk.driver.desktop.read(cx);
+        let palette = app.overlay.palette.as_ref().expect("pane menu");
+        assert!(
+            app.palette_items(palette, w, cx)
+                .iter()
+                .any(|(command, _, _)| *command == Command::from(Builtin::ClosePane))
+        );
+    });
+    desk.cx.simulate_keystrokes("escape");
+    desk.act(Builtin::ClosePane);
     assert_eq!(desk.state().focus, Some(other));
 }
 
@@ -334,7 +346,7 @@ fn dragging_a_file_and_its_divider_preserves_the_shell_layout(cx: &mut TestAppCo
     let shell = desk.state().focus.expect("shell");
     let file = open_file(&mut desk);
     let before = desk.state().panes[0].tile;
-    let grip = desk.bounds("file-title-2").center();
+    let grip = desk.bounds("pane-title-2").center();
     let target = desk.bounds("pane-header-1").center();
     let center = point(target.x, px(363.));
     desk.grab(grip);
@@ -365,7 +377,7 @@ fn dragging_a_file_and_its_divider_preserves_the_shell_layout(cx: &mut TestAppCo
     desk.cx.update(|_, cx| {
         let app = desk.driver.desktop.read(cx);
         assert_eq!(app.workspace.pane_target(), Some(Target::File(file)));
-        assert_eq!(app.workspace.layout().ordered_panes(), [shell]);
+        assert_eq!(app.workspace.layout().ordered_panes(), [file, shell]);
         assert_eq!(app.workspace.shared_layout(0).blocks.len(), 1);
     });
 }
@@ -447,21 +459,20 @@ fn promoting_a_preview_keeps_its_read_until_the_pane_closes(cx: &mut TestAppCont
                 .desktop
                 .read(cx)
                 .workspace
-                .file_panes()
-                .get(id)
+                .file_block(id)
                 .is_none()
         );
     });
 }
 
 #[gpui::test]
-fn dragging_a_document_to_a_different_shell_changes_its_lifetime(cx: &mut TestAppContext) {
+fn a_moved_file_survives_terminal_exit(cx: &mut TestAppContext) {
     let mut desk = Workspace::open(cx);
     let first = desk.state().focus.expect("original terminal");
     desk.split();
     let second = desk.state().focus.expect("split");
     let file = open_file(&mut desk);
-    let title = desk.bounds("file-title-3").center();
+    let title = desk.bounds("pane-title-3").center();
     let target = point(desk.bounds("pane-header-1").center().x, px(685.));
     desk.grab(title);
     desk.drag_to(point(title.x - px(24.), title.y), Modifiers::none());
@@ -469,7 +480,10 @@ fn dragging_a_document_to_a_different_shell_changes_its_lifetime(cx: &mut TestAp
     desk.release(target, Modifiers::none());
     desk.cx.update(|_, cx| {
         desk.driver.desktop.update(cx, |app, cx| {
-            assert_eq!(app.workspace.file_panes().anchor(file), first);
+            assert_eq!(
+                app.workspace.layout().ordered_panes(),
+                [first, file, second]
+            );
             app.prune_pane(second, cx);
         });
     });
@@ -478,11 +492,48 @@ fn dragging_a_document_to_a_different_shell_changes_its_lifetime(cx: &mut TestAp
     desk.cx.simulate_keystrokes("down");
     desk.refresh(REFRESH);
     assert!(file_offset(&mut desk, file) < px(0.));
-    let close = desk.bounds("close-file-pane");
+    let close = desk.bounds("close-pane");
     desk.cx.simulate_click(close.center(), Modifiers::none());
     desk.refresh(REFRESH);
     assert_eq!(desk.state().focus, Some(first));
     assert!(desk.cx.debug_bounds("file-tile-3").is_none());
+}
+
+#[gpui::test]
+fn close_other_panes_keeps_only_the_selected_block(cx: &mut TestAppContext) {
+    let mut desk = Workspace::open(cx);
+    let shell = desk.state().focus.expect("shell");
+    let file = open_file(&mut desk);
+    desk.act(Builtin::NextPane);
+    desk.act(Builtin::CloseOtherPanes);
+    desk.cx.update(|_, cx| {
+        let app = desk.driver.desktop.read(cx);
+        assert_eq!(app.workspace.layout().ordered_panes(), [shell]);
+        assert!(app.workspace.file_block(file).is_none());
+    });
+}
+
+#[gpui::test]
+fn closing_other_blocks_keeps_the_focused_file(cx: &mut TestAppContext) {
+    let mut desk = Workspace::with_settings(cx, "return {workspace={close_confirmation='never'}}");
+    let shell = desk.state().focus.expect("shell");
+    let first = open_file(&mut desk);
+    desk.act(Builtin::NextPane);
+    let second = open_file(&mut desk);
+    desk.act(Builtin::CloseOtherPanes);
+    desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            assert!(app.workspace.file_block(first).is_none());
+            assert!(
+                app.workspace
+                    .catalog()
+                    .pending_write(app.workspace.tabs().current().id)
+            );
+            app.prune_pane(shell, cx);
+            assert_eq!(app.workspace.layout().ordered_panes(), [second]);
+            assert_eq!(app.workspace.pane_target(), Some(Target::File(second)));
+        });
+    });
 }
 
 #[gpui::test]
@@ -497,11 +548,15 @@ fn a_file_in_a_floating_group_can_zoom_and_restore(cx: &mut TestAppContext) {
     let tile = desk.bounds("file-tile-3");
     desk.cx.update(|_, cx| {
         let app = desk.driver.desktop.read(cx);
-        assert!(app.workspace.display_layout().is_floating(file));
+        assert!(app.workspace.layout().is_floating(file));
         assert_eq!(app.workspace.shared_layout(0).blocks.len(), 2);
     });
     for expected in [true, false] {
-        let zoom = desk.bounds("zoom-file-pane");
+        let zoom = desk.bounds(if expected {
+            "zoom-pane"
+        } else {
+            "restore-splits"
+        });
         desk.cx.simulate_click(zoom.center(), Modifiers::none());
         desk.refresh(REFRESH);
         assert_eq!(desk.state().zoomed, expected);
@@ -548,7 +603,7 @@ fn a_terminal_drop_previews_its_own_area_beside_the_attached_file(cx: &mut TestA
         assert_eq!(hint, desk.bounds("terminal-tile-2"), "center={center}");
         desk.cx.update(|_, cx| {
             let app = desk.driver.desktop.read(cx);
-            assert_eq!(app.workspace.file_panes().anchor(file), source);
+            assert!(app.workspace.layout().contains(file));
         });
     }
 }
@@ -605,7 +660,36 @@ fn terminal_commands_keep_the_palette_open_on_a_file_pane(cx: &mut TestAppContex
             app.run(&close, w, cx);
             assert!(app.overlay.palette.is_none());
             assert_eq!(app.workspace.pane_target(), Some(Target::Terminal(shell)));
-            assert!(app.workspace.file_panes().get(file).is_none());
+            assert!(app.workspace.file_block(file).is_none());
         });
     });
+}
+
+#[gpui::test]
+fn selecting_a_path_splits_the_focused_tile_and_quick_preview_stays_local(cx: &mut TestAppContext) {
+    use crate::blocks::preview::PreviewRequest;
+    let mut desk = Workspace::open(cx);
+    let shell = desk.state().focus.unwrap();
+    let path: Arc<str> = "/report.txt".into();
+    desk.cx.update(|_, cx| {
+        desk.driver.desktop.update(cx, |app, cx| {
+            app.preview_files(None, PreviewRequest::QuickPath(Arc::clone(&path)), cx);
+            assert!(app.previews.preview.is_some());
+            assert_eq!(app.workspace.layout().ordered_panes(), [shell]);
+            app.preview_key(&gpui::Keystroke::parse("escape").unwrap(), cx);
+            app.preview_files(None, PreviewRequest::Path(path), cx);
+            assert!(app.previews.preview.is_none());
+            let Some(Target::File(file)) = app.workspace.pane_target() else {
+                panic!("selected file did not receive focus");
+            };
+            assert_eq!(app.workspace.layout().ordered_panes(), [shell, file]);
+            assert!(!app.workspace.layout().is_floating(file));
+        });
+    });
+    desk.refresh(REFRESH);
+    assert_eq!(
+        desk.bounds("pane-header-1").size.height,
+        desk.bounds("pane-header-2").size.height
+    );
+    desk.bounds("pane-menu-2");
 }

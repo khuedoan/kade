@@ -2,6 +2,7 @@ use crate::settings::Settings;
 use crate::window::Desktop;
 use crate::workspace::WorkspaceView;
 use anyhow::{Result, bail, ensure};
+use gpui::Context;
 use kade_client::PaneId;
 use kade_client::session::structure::{PaneClose, Rejection};
 use kade_client::workspace::close::TabClose;
@@ -27,6 +28,7 @@ enum Target {
         tab: WindowId,
         session: Option<SessionId>,
         panes: Vec<PaneClose>,
+        files: Vec<PaneId>,
     },
     Session {
         id: SessionId,
@@ -86,7 +88,11 @@ impl CloseRequest {
     pub(crate) fn panes(view: &WorkspaceView, ids: &BTreeSet<PaneId>) -> Option<Self> {
         let tab = view.tabs().current().id;
         let window = view.catalog().tab(tab)?;
-        let panes: Vec<_> = ids
+        let (files, terminals): (Vec<_>, Vec<_>) = ids
+            .iter()
+            .copied()
+            .partition(|&id| view.file_block(id).is_some());
+        let panes: Vec<_> = terminals
             .iter()
             .map(|id| {
                 let pane = view.panes().get(id)?;
@@ -99,8 +105,8 @@ impl CloseRequest {
             .collect::<Option<_>>()?;
         let name = match panes.as_slice() {
             [] => return None,
-            [pane] => pane.title.clone(),
-            _ => format!("{} panes", panes.len()),
+            [pane] if files.is_empty() => pane.title.clone(),
+            _ => format!("{} panes", ids.len()),
         };
 
         Self::new(
@@ -109,6 +115,7 @@ impl CloseRequest {
                 tab,
                 session: window.session,
                 panes,
+                files,
             },
             name,
         )
@@ -138,7 +145,9 @@ impl CloseRequest {
         match &self.target {
             Target::Tabs { tabs, .. } if tabs.len() == 1 => "Close tab?",
             Target::Tabs { .. } => "Close selected tabs?",
-            Target::Panes { panes, .. } if panes.len() == 1 => "Close pane?",
+            Target::Panes { panes, files, .. } if panes.len() == 1 && files.is_empty() => {
+                "Close pane?"
+            }
             Target::Panes { .. } => "Close selected panes?",
             Target::Session { .. } => "Close session?",
         }
@@ -203,7 +212,11 @@ fn contains(view: &WorkspaceView, window: &WindowView, process: ProcessRef) -> b
 }
 
 impl Desktop {
-    pub(super) fn apply_close(&mut self, close: CloseRequest) -> Result<()> {
+    pub(super) fn apply_close(
+        &mut self,
+        close: CloseRequest,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
         ensure!(close.same_run(&self.workspace), CHANGED);
 
         match close.target {
@@ -227,7 +240,15 @@ impl Desktop {
                 tab,
                 session,
                 panes,
+                files,
             } => {
+                ensure!(
+                    files.is_empty()
+                        || (self.workspace.tabs().current().id == tab
+                            && files.iter().all(|&id| self.workspace.layout().contains(id)
+                                && self.workspace.file_block(id).is_some())),
+                    CHANGED
+                );
                 ensure!(
                     self.workspace.catalog().tab(tab).is_some_and(|window| {
                         window.session == session
@@ -238,19 +259,24 @@ impl Desktop {
                     CHANGED
                 );
                 let mut layout = self.workspace.layout().clone();
+                let closing = |id: PaneId| {
+                    let process = self
+                        .workspace
+                        .panes()
+                        .get(&id)
+                        .and_then(|pane| pane.process);
+                    panes.iter().any(|pane| Some(pane.process) == process)
+                };
                 let hold_input = self.workspace.tabs().current().id == tab
-                    && layout.focused().is_some_and(|id| {
-                        let process = self.workspace.panes()[&id].process;
-                        panes.iter().any(|pane| Some(pane.process) == process)
-                    });
+                    && layout.focused().is_some_and(closing);
                 if hold_input {
-                    layout.retain(|id| {
-                        let process = self.workspace.panes()[&id].process;
-                        !panes.iter().any(|pane| Some(pane.process) == process)
-                    });
+                    layout.retain(|id| !closing(id) && !files.contains(&id));
                 }
 
                 self.submit_pane_close(tab, panes)?;
+                for id in files {
+                    self.close_file_pane(id, cx);
+                }
                 if hold_input && layout.is_empty() {
                     let active = self.workspace.tabs().active();
                     self.workspace

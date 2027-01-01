@@ -6,7 +6,7 @@ use crate::actions::{
     Command, ForwardAction, HostAction, NameEntry, Page, Palette, PaletteItems, PaneTarget,
     SessionAction, TabAction,
 };
-use crate::blocks::preview::FileDrag;
+use crate::blocks::preview::{FileAction, FileDrag};
 use crate::components::buttons;
 use crate::components::chrome::{ActivityIndicator, metrics};
 use crate::tabs::drag::{TabDrag, TabTarget};
@@ -19,6 +19,7 @@ use gpui::{
     WeakEntity, Window, div, px, rgb,
 };
 use kade_config::commands::Builtin;
+use kade_preview::navigation::Step;
 use kade_protocol::WindowId;
 use kade_protocol::api::window::SplitDirection;
 use std::borrow::Cow;
@@ -79,6 +80,10 @@ fn command_icon(command: &Command) -> &'static str {
             action: TabAction::Close,
             ..
         } => "x",
+        Command::FilePaneAction(_, _, FileAction::Save) => "download",
+        Command::FilePaneAction(_, _, FileAction::Open) => "external-link",
+        Command::FilePaneAction(_, _, FileAction::File(Step::Previous)) => "chevron-left",
+        Command::FilePaneAction(_, _, FileAction::File(Step::Next)) => "chevron-right",
         Command::ShowPaneActions => "ellipsis",
         Command::Action(Builtin::RenamePane | Builtin::RenameTab)
         | Command::OpenTabRename(_)
@@ -414,15 +419,8 @@ impl Entry {
 
         match &self.command {
             Command::FocusPane(PaneTarget::Attached(id)) => {
-                let tab = app
-                    .workspace
-                    .tabs()
-                    .containing(app.workspace.file_panes().anchor(*id))?;
-                let panes = app
-                    .workspace
-                    .file_panes()
-                    .expand(&app.workspace.tabs()[tab].layout)
-                    .pane_ids();
+                let tab = app.workspace.tabs().containing(*id)?;
+                let panes = app.workspace.tabs()[tab].layout.pane_ids();
                 let index = panes.iter().position(|pane| pane == id)?;
                 Some(Cow::Owned(format!("Pane {}", index + 1)))
             }
@@ -476,7 +474,7 @@ impl Results {
         let detail = entry.detail(kind, name.as_deref(), cx.platform_info().os);
 
         let drop_target = tab.filter(|_| self.accepts_drops()).map(|tab| tab.target);
-        let file = FileDrag::picked(app, command);
+        let file = FileDrag::picked(app, command, cx);
         let reorder = hosted.is_some() && self.reorderable();
 
         let tab_activity = workspace

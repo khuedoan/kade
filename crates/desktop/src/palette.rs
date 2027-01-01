@@ -85,7 +85,8 @@ impl Desktop {
             },
             target: self
                 .workspace
-                .focused_display_pane()
+                .layout()
+                .focused()
                 .map(|id| Command::FocusPane(PaneTarget::Attached(id))),
             ..Default::default()
         };
@@ -124,14 +125,7 @@ impl Desktop {
             let label = app.workspace.host_display_name();
 
             for tab in app.workspace.tabs().iter() {
-                for (index, id) in app
-                    .workspace
-                    .file_panes()
-                    .expand(&tab.layout)
-                    .pane_ids()
-                    .into_iter()
-                    .enumerate()
-                {
+                for (index, id) in tab.layout.pane_ids().into_iter().enumerate() {
                     panes.push(WindowPane {
                         target: PaneTarget::View { host, pane: id },
                         label: app.workspace.block_label(id).to_owned(),
@@ -175,11 +169,15 @@ impl Desktop {
 
         match mode {
             Page::Commands(search) => self.command_results(palette, search, &query, w, cx),
-            Page::PaneActions(Some(_)) => self.pane_menu(w),
-            Page::PaneActions(None) => actions::matching_builtins(&query)
-                .filter(|action| action.allows(Origin::PaneMenu))
-                .filter_map(|action| self.command_item(action, w))
-                .collect(),
+            Page::PaneActions(Some(_)) => self.pane_menu(w, cx),
+            Page::PaneActions(None) => {
+                let mut items = actions::matching_builtins(&query)
+                    .filter(|action| action.allows(Origin::PaneMenu))
+                    .filter_map(|action| self.command_item(action, w))
+                    .collect();
+                self.file_pane_items(&mut items, &query, cx);
+                items
+            }
             Page::ActionPrompt(_) => palette.prompt_items(&self.settings.config, &query),
 
             Page::Entry(entry) => self.workspace.name_items(*entry, name),
@@ -310,7 +308,7 @@ impl Desktop {
         })
     }
 
-    fn pane_menu(&self, w: &Window) -> PaletteItems<'_> {
+    fn pane_menu(&self, w: &Window, cx: &App) -> PaletteItems<'_> {
         let layout = self.workspace.layout();
         let zoom = if layout.zoomed() {
             "Restore splits"
@@ -339,6 +337,7 @@ impl Desktop {
         })
         .collect();
 
+        self.file_pane_items(&mut items, "", cx);
         items.push((Command::ShowPaneActions, "More actions…", ""));
         items.extend(self.command_item(Builtin::ClosePane, w));
 
@@ -472,8 +471,7 @@ impl WorkspaceView {
     fn pane_items<'a>(&'a self, query: &str, other: &'a [WindowPane]) -> PaletteItems<'a> {
         let active = self.tabs().active();
         let panes = |(index, tab): (usize, &'a TabView)| {
-            self.file_panes()
-                .expand(&tab.layout)
+            tab.layout
                 .ordered_panes()
                 .into_iter()
                 .filter_map(move |id| {

@@ -241,7 +241,7 @@ impl Dispatch<'_, '_> {
             NextPane => self.focus_neighbor(Navigation::Cycle(Cycle::Next)),
             PreviousPane => self.focus_neighbor(Navigation::Cycle(Cycle::Previous)),
             Move(direction) => {
-                let source = require(target)?.id();
+                let source = require(layout.focused())?;
                 let destination = require(workspace.pane_neighbor(
                     Navigation::Direction(direction),
                     app.grid.pane_viewport.size,
@@ -573,7 +573,7 @@ impl WorkspaceView {
             return None;
         }
 
-        self.display_layout()
+        self.layout()
             .navigation_target(step, PaneBounds::new(width, height))
     }
 

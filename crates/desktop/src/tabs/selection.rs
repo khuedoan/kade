@@ -84,7 +84,12 @@ impl WorkspaceView {
     #[cfg(feature = "scene")]
     pub(crate) fn shared_layout(&self, index: usize) -> WindowLayout<String> {
         let workspace = &self.tabs()[index];
-        let ids: Vec<_> = workspace.layout.pane_ids().into_iter().collect();
+        let ids: Vec<_> = workspace
+            .layout
+            .pane_ids()
+            .into_iter()
+            .filter(|id| self.panes().contains_key(id))
+            .collect();
         WindowLayout {
             name: workspace.name.clone(),
             automatic_name: workspace.automatic_name,

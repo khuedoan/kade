@@ -230,8 +230,17 @@ impl Dispatch<'_, '_> {
                 })
             }
             Scroll(scroll) => self.scroll_action(scroll),
+            FilePaneAction(pane, view, action) => {
+                ensure(
+                    workspace.layout().focused() == Some(pane)
+                        && workspace.file_block(pane).is_some(),
+                )?;
+                self.apply(Workspace, |app, _, cx| {
+                    app.run_file_pane_action(pane, view, action, cx);
+                })
+            }
             ShowPaneActions => {
-                require(workspace.focused_pane())?;
+                require(workspace.pane_target())?;
                 self.show_page(Page::PaneActions(None))
             }
             CustomAction(ref name) => {
@@ -462,8 +471,9 @@ impl WorkspaceView {
     fn can_resize_split(&self) -> bool {
         if self
             .layout()
-            .focused()
-            .is_some_and(|id| self.file_panes().has_branch(id))
+            .pane_ids()
+            .iter()
+            .any(|id| self.file_block(*id).is_some())
         {
             self.active_tab_in_scope()
         } else {

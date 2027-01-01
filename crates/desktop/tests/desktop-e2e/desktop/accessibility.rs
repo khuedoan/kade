@@ -55,9 +55,6 @@ impl Rig {
         fixture::until("the last file opens through AT-SPI", || {
             self.has_color(window, color, 4000)
         })?;
-        ensure!(self.pty_size(shell)? == grid, "preview resized the shell");
-
-        self.accessible(&["Open in pane", "press"])?;
         self.accessible(&["File pane last.png"])?;
         fixture::until(
             "the image shares the window with the original terminal",
@@ -65,14 +62,14 @@ impl Rig {
         )?;
         self.screenshot(Some(window), "file-pane.png")?;
 
-        self.accessible(&["Zoom file pane", "press"])?;
-        self.accessible(&["Restore file pane"])?;
+        self.accessible(&["Zoom pane", "press"])?;
+        self.accessible(&["Restore splits"])?;
         fixture::until("zoom keeps the selected image visible", || {
             self.has_color(window, color, 4000)
         })?;
         self.screenshot(Some(window), "file-pane-zoom.png")?;
-        self.accessible(&["Restore file pane", "press"])?;
-        self.accessible(&["Close file pane", "press"])?;
+        self.accessible(&["Restore splits", "press"])?;
+        self.accessible(&["Close pane", "press"])?;
         fixture::until("closing the document restores the same terminal", || {
             Ok(self.pty_size(shell)? == grid && !self.has_color(window, color, 4000)?)
         })?;

@@ -107,6 +107,7 @@ check_model Split desktop split workspace::split_resize::tests::lean_split_posit
 check_model Split desktop floating-edges workspace::drag::tests::lean_floating_edges floating
 check_model Redraw desktop redraw workspace::grid::transition::tests::lean_layout_frames
 check_model Placement session placement layout::placement::tests::lean_placements
+check_model Placement desktop blocks workspace::tests::lean_block_layout blocks
 
 check_model Viewport client viewport terminal::viewer::input::tests::lean_viewport_traces
 check_model Viewport desktop control-requests session::tests::attachment::control::lean_control_requests requests

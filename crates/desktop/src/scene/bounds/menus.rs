@@ -68,8 +68,7 @@ fn close_pane_needs_the_file_to_have_focus(cx: &mut TestAppContext) {
                 .desktop
                 .read(cx)
                 .workspace
-                .file_panes()
-                .get(id)
+                .file_block(id)
                 .is_some()
         );
     });

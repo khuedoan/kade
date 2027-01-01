@@ -255,7 +255,12 @@ fn undo_wakes_the_restored_pane_in_either_order(cx: &mut TestAppContext) {
                 "Tasks".into(),
                 session::scene_process("tasks"),
             );
-            let pane = app.workspace.panes.get_mut(&id).expect("new pane");
+            let pane = app
+                .workspace
+                .blocks
+                .terminals
+                .get_mut(&id)
+                .expect("new pane");
             pane.tx = None;
             pane.status = Status::Dormant;
             pane.process = Some(session::scene_process("tasks"));
@@ -305,7 +310,7 @@ fn undo_wakes_the_restored_pane_in_either_order(cx: &mut TestAppContext) {
             }
             assert_eq!(app.workspace.tabs[0].layout.focused(), Some(id));
             assert!(
-                app.workspace.panes[&id].tx.is_some(),
+                app.workspace.blocks.terminals[&id].tx.is_some(),
                 "Undo left the restored viewer asleep"
             );
         });
@@ -428,7 +433,10 @@ fn undo_keeps_held_input_when_the_host_focuses_the_restored_pane(cx: &mut TestAp
             let Some(PendingUndo::Attaching { pane, input, .. }) = &app.workspace.undo else {
                 panic!("Undo discarded the held input");
             };
-            assert_eq!(app.workspace.panes[pane].process.unwrap().block, block);
+            assert_eq!(
+                app.workspace.blocks.terminals[pane].process.unwrap().block,
+                block
+            );
             assert!(!input.is_empty());
         });
     }

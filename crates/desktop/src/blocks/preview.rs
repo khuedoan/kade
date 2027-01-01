@@ -13,6 +13,7 @@ mod targets;
 mod upload;
 mod view;
 
+pub(crate) use self::controls::Action as FileAction;
 pub(crate) use self::drag::FileDrag;
 pub(crate) use self::upload::{ActiveTransfer, Upload};
 pub(crate) use self::view::FileView;
@@ -34,6 +35,7 @@ pub(crate) enum PreviewRequest {
     Pick,
     Point(gpui::Point<gpui::Pixels>),
     Path(Arc<str>),
+    QuickPath(Arc<str>),
 }
 
 fn percent(done: u64, total: u64) -> u8 {

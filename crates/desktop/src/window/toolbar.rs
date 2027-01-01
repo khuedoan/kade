@@ -200,7 +200,8 @@ impl Desktop {
         let mobile = metrics::TOUCH;
         let pane = self
             .workspace
-            .focused_display_pane()
+            .layout()
+            .focused()
             .filter(|_| mobile && self.workspace.active_tab_in_scope())
             .map(|id| self.workspace.block(id).label().to_owned())
             .filter(|title| !title.is_empty() && title != label);

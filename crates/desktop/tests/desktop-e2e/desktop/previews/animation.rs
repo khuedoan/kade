@@ -67,7 +67,7 @@ fn animated_preview_loops_and_stops_on_the_last_frame() -> Result<()> {
         Ok(start.elapsed() >= Duration::from_millis(2 * u64::from(FRAME_MS)))
     })?;
 
-    rig.display.keys(&["Escape"])?;
+    rig.palette("Close pane")?;
     assert_eq!(rig.shell_pid("focus returns to the shell")?, pid);
 
     Ok(())

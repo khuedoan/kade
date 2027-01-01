@@ -153,11 +153,9 @@ impl Desktop {
     pub(super) fn cancel_shared_drag(&mut self) {
         let shared = match self.input.drag.pane {
             Some(PaneDrag::Floating(_)) => true,
-            Some(PaneDrag::Split(drag)) => self
-                .workspace
-                .file_panes
-                .terminal_divider(drag.preview())
-                .is_some(),
+            Some(PaneDrag::Split(drag)) => {
+                self.workspace.terminal_divider(drag.preview()).is_some()
+            }
             Some(PaneDrag::Scroll(_) | PaneDrag::Sidebar(_)) | None => false,
         };
 

@@ -1,17 +1,18 @@
 use super::pdf::PageChange;
 use super::{FileDrag, FilePane, FileView};
+use crate::actions::{Command, PaletteItems, matches_query};
 use crate::components::buttons;
-use crate::components::chrome::{Pressable as _, metrics};
+use crate::components::chrome::Pressable as _;
 use crate::theme::Ui;
 use crate::window::Desktop;
 use crate::workspace::grid::Frame;
 use gpui::prelude::*;
-use gpui::{Context, Div, EntityId, Keystroke, Role, Stateful, div, px, rgb};
+use gpui::{App, Context, Div, EntityId, Keystroke, Role, Stateful, div, px, rgb};
 use kade_client::PaneId;
 use kade_preview::navigation::{Selection, Step};
 
-#[derive(Clone, Copy)]
-enum Action {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Action {
     Close,
     OpenPane,
     Save,
@@ -21,11 +22,11 @@ enum Action {
 }
 
 impl Action {
-    fn enabled(self, app: &Desktop, selected: &Selection<FileView>, cx: &Context<Desktop>) -> bool {
+    fn enabled(self, app: &Desktop, selected: &Selection<FileView>, cx: &App) -> bool {
         let view = selected.view.read(cx);
         match self {
             Self::Close => true,
-            Self::OpenPane => app.workspace.focused_pane().is_some(),
+            Self::OpenPane => app.workspace.layout().focused().is_some(),
             Self::Page(step) => view
                 .pdf()
                 .and_then(|pdf| pdf.destination(PageChange::By(step)))
@@ -82,12 +83,46 @@ impl Surface {
     fn selection(self, app: &Desktop) -> Option<&Selection<FileView>> {
         match self {
             Self::Preview => app.previews.preview.as_ref(),
-            Self::Pane(id) => app.workspace.file_panes().get(id).map(FilePane::selected),
+            Self::Pane(id) => app.workspace.file_block(id).map(FilePane::selected),
         }
     }
 }
 
 impl Desktop {
+    pub(crate) fn file_pane_items(&self, items: &mut PaletteItems<'_>, query: &str, cx: &App) {
+        let Some(id) = self.workspace.layout().focused() else {
+            return;
+        };
+        let Some(file) = self.workspace.file_block(id) else {
+            return;
+        };
+        let selected = file.selected();
+        for (action, label) in [
+            (Action::File(Step::Previous), "Previous file"),
+            (Action::File(Step::Next), "Next file"),
+            (Action::Open, "Open in system viewer"),
+            (Action::Save, "Save a copy"),
+        ] {
+            if matches_query(query, [label]) && action.enabled(self, selected, cx) {
+                items.push((
+                    Command::FilePaneAction(id, selected.view.id(), action),
+                    label,
+                    "",
+                ));
+            }
+        }
+    }
+
+    pub(crate) fn run_file_pane_action(
+        &mut self,
+        pane: PaneId,
+        view: EntityId,
+        action: Action,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_action(Surface::Pane(pane), view, action, cx);
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn copy_file_pane(&mut self, id: PaneId, cx: &mut Context<Self>) {
         if self.workspace.view().native_io()
@@ -151,7 +186,11 @@ impl Desktop {
             Action::Close => {
                 self.previews.preview = None;
             }
-            Action::OpenPane => self.open_preview_pane(cx),
+            Action::OpenPane => {
+                if let Some(file) = self.previews.preview.take() {
+                    self.open_file_pane(file, cx);
+                }
+            }
             Action::Open => return selected.view.open(cx),
             Action::Save => {
                 self.workspace.save_document(selected, cx);
@@ -167,7 +206,10 @@ impl Desktop {
                         });
                     }
                 }
-                Surface::Pane(pane) => self.workspace.step_file_pane(pane, step, cx),
+                Surface::Pane(pane) => {
+                    self.workspace.step_file_pane(pane, step, cx);
+                    self.publish_files(self.workspace.tabs().current().id, cx);
+                }
             },
             Action::Page(step) => return selected.view.turn(step, cx),
         }
@@ -297,7 +339,6 @@ impl FilePane {
         &self,
         id: PaneId,
         app: &Desktop,
-        width: f32,
         frame: &mut Frame,
         cx: &Context<Desktop>,
     ) -> Div {
@@ -308,16 +349,6 @@ impl FilePane {
             app,
             cx,
         };
-        let tools = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .flex_shrink_0()
-            .children(controls.navigation())
-            .when(width >= 4. * metrics::BUTTON, |row| {
-                row.child(controls.button(Action::Open))
-                    .child(controls.button(Action::Save))
-            });
 
         div()
             .flex()
@@ -330,6 +361,5 @@ impl FilePane {
                     .body(app.settings.ui(), self.label(), view.scroll()),
             )
             .children(controls.footer())
-            .child(tools)
     }
 }

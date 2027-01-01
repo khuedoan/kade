@@ -39,7 +39,7 @@ impl WorkspaceView {
         action: ScrollAction,
         cx: &mut Context<Desktop>,
     ) {
-        let Some(pane) = self.panes.get_mut(&id) else {
+        let Some(pane) = self.blocks.terminals.get_mut(&id) else {
             return;
         };
 
@@ -112,7 +112,7 @@ impl WorkspaceView {
             return false;
         };
         self.wake_pane(settings, focused);
-        let Some(pane) = self.panes.get_mut(&focused) else {
+        let Some(pane) = self.blocks.terminals.get_mut(&focused) else {
             return false;
         };
         if pane.input_paused {
@@ -160,7 +160,7 @@ impl WorkspaceView {
             return None;
         }
         let id = self.layout().focused()?;
-        let pane = self.panes.get_mut(&id)?;
+        let pane = self.blocks.terminals.get_mut(&id)?;
         if !pane.input_paused {
             return Some(id);
         }
@@ -176,7 +176,7 @@ impl WorkspaceView {
     }
 
     pub(crate) fn begin_terminal_replay(&mut self, id: PaneId) -> bool {
-        let Some(pane) = self.panes.get_mut(&id) else {
+        let Some(pane) = self.blocks.terminals.get_mut(&id) else {
             return false;
         };
         let Some(tx) = pane.tx.as_mut() else {
@@ -187,7 +187,7 @@ impl WorkspaceView {
     }
 
     pub(crate) fn finish_terminal_replay(&mut self, id: PaneId, pasted: bool) -> bool {
-        let Some(pane) = self.panes.get_mut(&id) else {
+        let Some(pane) = self.blocks.terminals.get_mut(&id) else {
             return false;
         };
         let Some(tx) = pane.tx.as_mut() else {
@@ -204,7 +204,7 @@ impl WorkspaceView {
 
     pub(crate) fn claim_pane(&mut self, id: PaneId, claim: Claim) {
         if self.focused_pane() == Some(id)
-            && let Some(pane) = self.panes.get_mut(&id)
+            && let Some(pane) = self.blocks.terminals.get_mut(&id)
             && pane.can_claim(claim)
         {
             pane.claim(claim);
@@ -212,19 +212,20 @@ impl WorkspaceView {
     }
 
     pub(crate) fn pause_pane_input(&mut self, pane: PaneId) {
-        if let Some(pane) = self.panes.get_mut(&pane) {
+        if let Some(pane) = self.blocks.terminals.get_mut(&pane) {
             pane.input_paused = true;
         }
     }
 
     pub(crate) fn send_pane_input(&mut self, pane: PaneId, input: Input) -> bool {
-        self.panes
+        self.blocks
+            .terminals
             .get_mut(&pane)
             .is_some_and(|pane| pane.send(input))
     }
 
     pub(crate) fn reveal_terminal_scrollbar(&mut self, pane: PaneId, grid: &Grid) {
-        if let Some(pane) = self.panes.get_mut(&pane) {
+        if let Some(pane) = self.blocks.terminals.get_mut(&pane) {
             pane.scrollbar.reveal(&grid.pane_clock);
         }
     }

@@ -2,6 +2,8 @@
 
 Point at a file name in the active pane and press **Alt+Shift+Q** on Linux or **Cmd+Y** on macOS. If the pointer is elsewhere, Kade opens the first file in view. Use **Left** and **Right** to move between files. For a remote file, Kade shows the download progress. Press **Esc** to stop the download and return to the shell.
 
+Use **Preview file** or **Preview visible file** to open a file in a split beside the focused pane. In the file picker, press **Enter** to open a split or **Space** for a local quick preview. From a quick preview, select **Open in pane** to make it a shared split. You can move it, resize it, or close the terminal that opened it. Other connected clients can see the path and open the file. With workspace restore enabled, the host saves the path and layout. Each client reads the current file contents. Use **Pane actions** (…) to change files, save a copy, open the system viewer, or close the pane. Keep the preview in the dialog to avoid sharing the path.
+
 You can preview files in a local terminal or on a workspace host over a Unix socket or [Iroh](host-setup.md#connect-over-iroh). Update the host and desktop together. The host checks paths in the current directory of the pane. For example, after `cd project`, Kade can open `notes.md`, `./src/main.rs:12:4`, and `"release notes.pdf"`. For local relative paths on macOS, the shell must report its current directory with OSC 7.
 
 Kade also recognizes absolute paths, paths below `~/`, and OSC 8 links that start with `file:///` or `file://localhost/`. Kade checks unquoted paths with spaces, such as `/tmp/release notes.pdf` and `release notes.pdf`. If several paths match the pointer, Kade prefers an OSC 8 link or the longest match. Use quotes to mark the full path when it contains adjacent spaces or shell punctuation, such as `"release #1.png"`.
@@ -17,7 +19,8 @@ Kade keeps each path once in screen order. To filter the list, select **Preview 
 | Go to the first or last PDF page | Home or End |
 | Open in the system viewer | Ctrl+O or Cmd+O |
 | Save a local copy | Enter, Ctrl+S, or Cmd+S |
-| Close the preview | Space or Esc |
+| Close the local quick preview | Space or Esc |
+| Close a shared file pane | Alt+W or Cmd+W |
 
 ## Supported files
 

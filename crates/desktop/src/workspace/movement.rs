@@ -8,7 +8,7 @@ use kade_protocol::api::block::TerminalBinding;
 use gpui::Context;
 use kade_client::workspace::MoveTarget;
 use kade_protocol::WindowId;
-use kade_protocol::api::window::{LayoutEdit, MoveSplit, PanePlacement, SplitSide};
+use kade_protocol::api::window::{LayoutEdit, MoveSplit, PanePlacement, SplitPolicy, SplitSide};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DropZones {
@@ -23,7 +23,7 @@ pub(crate) struct PaneMove {
 }
 
 enum PaneEditor {
-    File(DropZones),
+    Local,
     Host(WindowId),
 }
 
@@ -37,16 +37,22 @@ impl Desktop {
     ) {
         match self.workspace.pane_editor(pane, target) {
             None => return,
-            Some(PaneEditor::File(_)) => {
-                if self.workspace.place_file_pane(pane, target, placement) {
+            Some(PaneEditor::Local) => {
+                if self
+                    .workspace
+                    .layout_mut()
+                    .place(pane, target, placement, SplitPolicy::AnchorOnly)
+                    .is_some()
+                {
                     self.focus_id(pane, cx);
+                    self.publish_files(self.workspace.tabs.current().id, cx);
                 }
                 return;
             }
             Some(PaneEditor::Host(id)) => {
                 let (Some(source), Some(destination), Some(placement)) = (
-                    self.workspace.panes[&pane].process,
-                    self.workspace.panes[&target].process,
+                    self.workspace.blocks.terminals[&pane].process,
+                    self.workspace.blocks.terminals[&target].process,
                     self.workspace.layout().placement(pane, target, placement),
                 ) else {
                     return;
@@ -116,16 +122,11 @@ impl WorkspaceView {
             return None;
         }
 
-        let from = self.file_panes.anchor(pane);
-        let to = self.file_panes.anchor(target);
-        if from != pane || to != target {
-            if !self.layout().contains(from) || !self.layout().contains(to) {
-                return None;
-            }
-            if from == to {
-                return Some(PaneEditor::File(DropZones::EdgesAndCenter));
-            }
-            return (from != pane).then_some(PaneEditor::File(DropZones::Edges));
+        if !self.layout().contains(pane) || !self.layout().contains(target) {
+            return None;
+        }
+        if self.file_block(pane).is_some() || self.file_block(target).is_some() {
+            return Some(PaneEditor::Local);
         }
 
         if !self.can_move_pane(pane) || !self.can_move_pane(target) {
@@ -136,15 +137,12 @@ impl WorkspaceView {
     }
 
     pub(crate) fn drop_zones(&self, pane: PaneId, target: PaneId) -> Option<DropZones> {
-        let zones = match self.pane_editor(pane, target)? {
-            PaneEditor::File(zones) => zones,
-            PaneEditor::Host(_) if self.layout().can_swap(pane, target) => {
-                DropZones::EdgesAndCenter
-            }
-            PaneEditor::Host(_) => DropZones::Edges,
-        };
-
-        Some(zones)
+        self.pane_editor(pane, target)?;
+        Some(if self.layout().can_swap(pane, target) {
+            DropZones::EdgesAndCenter
+        } else {
+            DropZones::Edges
+        })
     }
 
     pub(crate) fn can_swap_panes(&self, pane: PaneId, target: PaneId) -> bool {
@@ -156,13 +154,13 @@ impl WorkspaceView {
     }
 
     pub(crate) fn can_move_pane(&self, pane: PaneId) -> bool {
-        self.panes.contains_key(&pane)
+        self.blocks.terminals.contains_key(&pane)
     }
 
     pub(crate) fn resolve_pane_move(&self, pane: PaneId, target: WindowId) -> Option<PaneMove> {
         let source = self.tabs.containing(pane)?;
         let tab = self.catalog.live_window(self.tabs[source].id)?;
-        let pane = self.panes.get(&pane)?.binding()?;
+        let pane = self.blocks.terminals.get(&pane)?.binding()?;
         if self.catalog.move_destination().is_some()
             || tab.id == target
             || !self.can_open_tab(target)
@@ -171,10 +169,11 @@ impl WorkspaceView {
             return None;
         }
 
-        let focused = self
-            .tabs()
-            .position(target)
-            .and_then(|index| self.panes.get(&self.tabs[index].layout.focused()?));
+        let focused = self.tabs().position(target).and_then(|index| {
+            self.blocks
+                .terminals
+                .get(&self.tabs[index].layout.focused()?)
+        });
         let anchor = match focused {
             Some(pane) => Some(
                 self.catalog
@@ -203,7 +202,7 @@ impl WorkspaceView {
             return None;
         }
 
-        let pane = self.panes.get(&layout.focused()?)?.binding()?;
+        let pane = self.blocks.terminals.get(&layout.focused()?)?.binding()?;
         Some(PaneMove {
             from,
             pane,
@@ -216,7 +215,7 @@ impl WorkspaceView {
             || self
                 .layout()
                 .focused()
-                .and_then(|id| self.panes.get(&id))
+                .and_then(|id| self.blocks.terminals.get(&id))
                 .and_then(Pane::binding)
                 .is_none()
         {

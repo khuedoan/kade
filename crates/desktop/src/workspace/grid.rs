@@ -524,10 +524,7 @@ impl Desktop {
         }
 
         let workspace = self.grid.pane_viewport.bounds();
-        let layers = self
-            .grid
-            .pane_viewport
-            .layers(&self.workspace.display_layout());
+        let layers = self.grid.pane_viewport.layers(self.workspace.layout());
         let style = GridStyle::new(self, &layers);
         let (layer, &tile) = layers.iter().find_map(|layer| {
             let tile = layer.tiles.iter().find(|tile| tile.id == pane)?;
@@ -552,7 +549,7 @@ impl Desktop {
                 let viewport = style
                     .measure(self, workspace, tile, layer.floating.is_some())
                     .viewport(self, tile);
-                if let Some(pane) = self.workspace.panes.get_mut(&tile.id) {
+                if let Some(pane) = self.workspace.blocks.terminals.get_mut(&tile.id) {
                     pane.fit_terminal(tile, &self.settings.terminal_metrics, &viewport);
                 }
             }
@@ -585,10 +582,10 @@ impl Desktop {
     }
 
     fn prepare_grid(&mut self) -> PaneGrid {
-        let grid = self.grid.pane_viewport.grid(
-            &self.workspace.display_layout(),
-            self.input.drag.pane.as_ref(),
-        );
+        let grid = self
+            .grid
+            .pane_viewport
+            .grid(self.workspace.layout(), self.input.drag.pane.as_ref());
 
         self.workspace.show_terminals(
             &self.settings,
@@ -644,8 +641,9 @@ impl Desktop {
 
             let mut resize_pane = layer
                 .tiles
-                .first()
-                .map(|tile| self.workspace.file_panes.anchor(tile.id));
+                .iter()
+                .map(|tile| tile.id)
+                .find(|id| self.workspace.panes().contains_key(id));
 
             for tile in layer.tiles {
                 let id = tile.id;
@@ -659,13 +657,16 @@ impl Desktop {
                     } else {
                         style.unfocused
                     },
-                    drag_handle: drag_handle && self.workspace.can_move_pane(id),
+                    drag_handle: drag_handle
+                        || (!single_surface
+                            && style.several
+                            && self.workspace.file_block(id).is_some()),
                     title_actions: grid.title_actions,
                     titlebar: !floating && tile.bounds().top == 0,
                 };
 
                 if let Block::File(file) = self.workspace.block(id) {
-                    body = body.child(cell.file(self, file, &mut frame, cx));
+                    body = body.child(cell.file(self, file, &mut frame, window, cx));
                     continue;
                 }
 
@@ -720,7 +721,7 @@ impl WorkspaceView {
         width: i32,
         height: i32,
     ) -> SplitAxis {
-        let layout = self.display_layout();
+        let layout = self.layout();
         let surface = if layout.focused_is_floating() {
             Surface::Floating
         } else if settings.pane_style.compact {
@@ -730,16 +731,16 @@ impl WorkspaceView {
         };
 
         surface.best_fit_axis(
-            &layout,
+            layout,
             PaneBounds::new(width, height),
             sidebar.pane_sidebar_edge(settings),
         )
     }
 
     pub(crate) fn drag_layers(&self, input: &InputState, workspace: PaneBounds) -> Vec<Layer> {
-        let layout = self.display_layout();
-        preview_layers(&layout, workspace, input.drag.pane.as_ref())
-            .unwrap_or_else(|| transition::settled_layers(&layout, workspace))
+        let layout = self.layout();
+        preview_layers(layout, workspace, input.drag.pane.as_ref())
+            .unwrap_or_else(|| transition::settled_layers(layout, workspace))
     }
 }
 
@@ -765,9 +766,7 @@ mod tests {
         let plain = viewport.grid(&base, None);
         assert_eq!(plain.focus, Some(terminal));
 
-        let mut branch = base.clone();
-        let file = branch.add(&mut pane_ids);
-        base.expand(terminal, &branch);
+        let file = base.add(&mut pane_ids);
         let split = viewport.grid(&base, None);
         assert_eq!(split.focus, Some(file));
         assert_eq!(split.layers[0].dividers.len(), 1);

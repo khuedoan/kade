@@ -7,7 +7,6 @@ use crate::workspace::movement::DropZones;
 use gpui::{App, Bounds, Div, Edges, Pixels, Point, Window, point, px};
 use kade_client::PaneId;
 use kade_protocol::api::window::{PanePlacement, SplitPolicy};
-use std::borrow::Cow;
 
 pub(crate) struct DropTarget {
     pub(crate) pane: PaneId,
@@ -83,8 +82,7 @@ impl Desktop {
     pub(crate) fn pane_drop_at(&self, source: PaneId, w: &Window, cx: &App) -> Option<DropTarget> {
         let full_width = Self::window_width(w);
         let (width, height) = self.dims(w, cx);
-        let display = self.workspace.display_layout();
-        let layout = display.as_ref();
+        let layout = self.workspace.layout();
         if self.sidebar.compact_layout(full_width)
             || self.sidebar.focus_mode().is_some()
             || layout.single_pane(width)
@@ -135,23 +133,23 @@ impl Desktop {
                 joined,
             };
 
-            let terminals = self.workspace.panes.contains_key(&source)
-                && self.workspace.panes.contains_key(&pane);
-            let carries_files = terminals && matches!(display, Cow::Owned(_));
-            if target.placement != PanePlacement::Swap || carries_files {
-                let (mut preview, policy) = if terminals {
-                    (
-                        self.workspace.layout().clone(),
-                        self.workspace.split_policy(&self.settings),
-                    )
+            let terminals = self.workspace.blocks.terminals.contains_key(&source)
+                && self.workspace.blocks.terminals.contains_key(&pane);
+            let mixed = terminals && !self.workspace.blocks.files.is_empty();
+            if target.placement != PanePlacement::Swap || mixed {
+                let mut preview = layout.clone();
+                let policy = if terminals {
+                    self.workspace.split_policy(&self.settings)
                 } else {
-                    (layout.clone(), SplitPolicy::AnchorOnly)
+                    SplitPolicy::AnchorOnly
                 };
-                target.placement = preview.place(source, pane, target.placement, policy)?;
-                if carries_files {
-                    preview = self.workspace.file_panes.expand_owned(preview);
-                }
-
+                target.placement = if mixed {
+                    preview.preview_host_move(source, pane, target.placement, policy, |id| {
+                        self.workspace.blocks.terminals.contains_key(&id)
+                    })?
+                } else {
+                    preview.place(source, pane, target.placement, policy)?
+                };
                 let moved = preview
                     .display_tiles(width, height)
                     .into_iter()

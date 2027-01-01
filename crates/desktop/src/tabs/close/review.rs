@@ -160,10 +160,10 @@ impl Desktop {
     ) -> bool {
         let CloseSelection { owner, request } = selection;
         let result = if owner == HostViewId::current(cx) {
-            self.apply_close(request)
+            self.apply_close(request, cx)
         } else if let Some(view) = self.machines.host_view(owner, cx) {
             view.update(cx, |app, cx| {
-                let result = app.apply_close(request);
+                let result = app.apply_close(request, cx);
                 cx.notify();
                 result
             })

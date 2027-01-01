@@ -79,7 +79,8 @@ impl Viewport {
 
         let inset = app
             .workspace
-            .panes
+            .blocks
+            .terminals
             .get(&tile.id)
             .and_then(|pane| pane.screen()?.program_padding());
         let padding_x = inset.or(terminal.padding_x).unwrap_or(padding);
@@ -191,7 +192,8 @@ impl Cell {
 
         let pane = app
             .workspace
-            .panes
+            .blocks
+            .terminals
             .get_mut(&id)
             .expect("layout refers to an open pane");
         frame.wake_after(pane.connection_delay());

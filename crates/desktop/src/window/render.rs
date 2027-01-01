@@ -112,7 +112,7 @@ impl Desktop {
 
         let order =
             if in_scope && (compact || self.sidebar.focus_mode() == Some(FocusMode::Sidebar)) {
-                self.workspace.display_layout().ordered_panes()
+                self.workspace.layout().ordered_panes()
             } else {
                 Vec::new()
             };
@@ -257,7 +257,7 @@ impl Desktop {
         };
         let bounds = w.fully_visible_bounds();
         let header = event.position.y < bounds.origin.y + px(chrome::COMPACT_TOOLBAR_HEIGHT);
-        let tabs = header || self.workspace.display_layout().ordered_panes().len() <= 1;
+        let tabs = header || self.workspace.layout().ordered_panes().len() <= 1;
         let action = match (tabs, next) {
             (true, true) => Builtin::NextTab,
             (true, false) => Builtin::PreviousTab,

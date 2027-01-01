@@ -1,7 +1,7 @@
 use super::header::{LABEL_WIDTH, LABEL_WITH_ICON};
 use super::{Cell, Focus, Header, Surface};
 use crate::actions::{Command, Page, Palette};
-use crate::blocks::terminal::pane::Pane;
+use crate::blocks::Block;
 use crate::components::buttons::Tool;
 use crate::components::chrome::metrics;
 use crate::components::{buttons, chrome};
@@ -66,7 +66,7 @@ impl Cell {
     fn title_label(
         &self,
         workspace: &WorkspaceView,
-        pane: &Pane,
+        block: Block<'_>,
         ui: Ui,
         name: &SharedString,
     ) -> Div {
@@ -75,19 +75,19 @@ impl Cell {
             return div().h_full().min_w_0().flex_1();
         }
 
+        let (icon, directory) = match block {
+            Block::Terminal(pane, _) => (workspace.pane_icon(pane), workspace.pane_directory(pane)),
+            Block::File(file) => ("document", file.folder()),
+        };
         let icon = (width >= LABEL_WITH_ICON).then(|| {
             let color = if self.selected() { ui.title } else { ui.muted };
             div()
                 .flex_shrink_0()
-                .child(buttons::icon(
-                    workspace.pane_icon(pane),
-                    metrics::ICON,
-                    color,
-                ))
+                .child(buttons::icon(icon, metrics::ICON, color))
                 .into_any_element()
         });
 
-        let detail = directory_detail(name, workspace.pane_directory(pane));
+        let detail = directory_detail(name, directory);
         chrome::pane_title(ui, name.clone(), detail, icon)
     }
 
@@ -100,8 +100,11 @@ impl Cell {
         cx: &Context<Desktop>,
     ) -> Stateful<Div> {
         let id = self.id;
-        let pane = &app.workspace.panes[&id];
-        let color = pane.screen().and_then(|screen| screen.header_color());
+        let block = app.workspace.block(id);
+        let pane = app.workspace.panes().get(&id);
+        let color = pane
+            .and_then(|pane| pane.screen())
+            .and_then(|screen| screen.header_color());
         let base = app.settings.ui();
 
         let floating = self.layout.surface == Surface::Floating;
@@ -115,20 +118,15 @@ impl Cell {
 
         let name: SharedString =
             if app.workspace.host.is_remote() || app.other_hosts(cx).next().is_some() {
-                format!(
-                    "{} · {}",
-                    app.workspace.host_display_name(),
-                    app.workspace.pane_label(pane)
-                )
-                .into()
+                format!("{} · {}", app.workspace.host_display_name(), block.label()).into()
             } else {
-                app.workspace.pane_label(pane).to_owned().into()
+                block.label().to_owned().into()
             };
         let select = move |app: &mut Desktop,
                            event: &MouseDownEvent,
                            w: &mut Window,
                            cx: &mut Context<Desktop>| {
-            if app.workspace.focused_display_pane() != Some(id) {
+            if app.workspace.layout().focused() != Some(id) {
                 app.focus_id(id, cx);
             }
 
@@ -140,12 +138,20 @@ impl Cell {
 
         let show_label = width >= LABEL_WIDTH;
         let title = self
-            .title_label(&app.workspace, pane, ui, &name)
+            .title_label(&app.workspace, block, ui, &name)
             .when(!titlebar && !floating, Styled::flex_grow_1)
             .when(titlebar && self.drag_handle && width >= 144., |title| {
                 title.pr(px(chrome::PANE_HEADER_HEIGHT / 2.))
             })
             .id(("pane-title", id.get()))
+            .debug_selector(|| format!("pane-title-{id}"))
+            .map(|title| match block {
+                Block::File(file) => title.tooltip(buttons::tooltip(
+                    file.selected().path().to_string().into(),
+                    ui,
+                )),
+                Block::Terminal(..) => title,
+            })
             .when(self.drag_handle, |title| {
                 let title = title
                     .cursor_move()
@@ -156,11 +162,13 @@ impl Cell {
             });
 
         let indicator = pane
-            .indicator(
-                ui,
-                &app.settings.config.workspace,
-                app.workspace.marks(app.workspace.tabs.current().id).muted,
-            )
+            .and_then(|pane| {
+                pane.indicator(
+                    ui,
+                    &app.settings.config.workspace,
+                    app.workspace.marks(app.workspace.tabs.current().id).muted,
+                )
+            })
             .filter(|_| width >= metrics::PANE_BUTTON + metrics::ACTIVITY_DOT);
         self.header(ui, title, indicator, color)
             .when(!show_label, Styled::gap_0)
@@ -199,6 +207,10 @@ impl Cell {
             ..ui
         };
         let slots = self.title_actions.slots(width, self.focus);
+        let leading = slots.leading.into_iter().flatten().filter(|&tool| {
+            app.workspace.file_block(id).is_none()
+                || app.can_run(&app.tool_details(tool, cx).action.into(), window)
+        });
 
         let compact = |button: Stateful<Div>| {
             button
@@ -215,7 +227,7 @@ impl Cell {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .children(slots.leading.into_iter().flatten().map(button))
+            .children(leading.map(button))
             .child(
                 buttons::pane_button(controls, "pane-menu", "ellipsis", "Pane actions")
                     .debug_selector(|| format!("pane-menu-{id}"))
@@ -224,7 +236,7 @@ impl Cell {
                         cx.listener(move |app, position: &Option<Point<Pixels>>, _, cx| {
                             app.overlay
                                 .dismiss_palette(&mut app.workspace, &mut app.input);
-                            if app.workspace.focused_display_pane() != Some(id) {
+                            if app.workspace.layout().focused() != Some(id) {
                                 app.focus_id(id, cx);
                             }
 
@@ -292,10 +304,8 @@ mod tests {
         let mut pane_ids = kade_client::PaneIds::new();
         let mut layout = Layout::new();
         let terminal = layout.add(&mut pane_ids);
-        let mut branch = layout.clone();
-        branch.add(&mut pane_ids);
-        branch.focus_pane(terminal);
-        layout.expand(terminal, &branch);
+        layout.add(&mut pane_ids);
+        layout.focus_pane(terminal);
         layout.toggle_zoom();
 
         let viewport = PaneViewport {

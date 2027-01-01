@@ -1,6 +1,7 @@
 use super::Desktop;
 use super::render::PickerRows;
 use crate::actions::{Command, ConnectionEntry, Page, Palette};
+use crate::blocks::preview::PreviewRequest;
 use crate::components::query_field::{self, FieldOwner, FieldRef};
 use crate::hosts::pairing;
 use crate::query::Edit;
@@ -167,7 +168,13 @@ impl Desktop {
             };
             let command = items.get(index).map(|item| item.0.clone());
 
-            if action == PickerAction::Accept {
+            if preview && let Some(Command::PreviewHostFile(path)) = command {
+                self.preview_files(
+                    self.workspace.focused_pane(),
+                    PreviewRequest::QuickPath(path),
+                    cx,
+                );
+            } else if action == PickerAction::Accept {
                 if let Some(command) = command {
                     let command = if toggle {
                         command.sidebar_toggle()

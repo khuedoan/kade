@@ -21,7 +21,11 @@ impl Desktop {
     ) {
         use gpui::AppContext as _;
 
-        if matches!(request, PreviewRequest::Path(_))
+        let explicit_path = matches!(
+            request,
+            PreviewRequest::Path(_) | PreviewRequest::QuickPath(_)
+        );
+        if explicit_path
             && let Some(Palette {
                 page: Page::FileLinks(picker),
                 ..
@@ -38,7 +42,7 @@ impl Desktop {
         }
 
         let Some(id) = pane else {
-            if matches!(request, PreviewRequest::Path(_)) {
+            if explicit_path {
                 self.show_files(request, Ok(Targets::default()), cx);
             }
             return;
@@ -51,7 +55,7 @@ impl Desktop {
         let Some(terminal) = self.workspace.screen_mut(id) else {
             return;
         };
-        if !terminal.accepts_pointer() && !matches!(request, PreviewRequest::Path(_)) {
+        if !terminal.accepts_pointer() && !explicit_path {
             return;
         }
 
@@ -135,8 +139,12 @@ impl Desktop {
 
         self.overlay
             .dismiss_palette(&mut self.workspace, &mut self.input);
+        let quick = matches!(
+            request,
+            PreviewRequest::Point(_) | PreviewRequest::QuickPath(_)
+        );
         let (paths, index) = match (request, result) {
-            (PreviewRequest::Path(path), files) => {
+            (PreviewRequest::Path(path) | PreviewRequest::QuickPath(path), files) => {
                 let paths = files.map_or_default(|files| files.paths);
                 paths
                     .iter()
@@ -157,7 +165,11 @@ impl Desktop {
         if let Some(file) = Selection::open(paths.into(), index, |path| {
             FileView::load(self.workspace.host().clone(), path, cx)
         }) {
-            self.previews.preview = Some(file);
+            if quick {
+                self.previews.preview = Some(file);
+            } else {
+                self.open_file_pane(file, cx);
+            }
         }
     }
 }

@@ -113,6 +113,17 @@ impl Desktop {
 
     pub(crate) fn show_tab(&mut self, index: usize, cx: &Context<Self>) {
         self.activate_tab(index);
+        if self
+            .workspace
+            .catalog()
+            .live()
+            .is_some_and(|catalog| !catalog.file_windows.is_empty())
+        {
+            Self::on_ready(cx, async {}, |app, (), cx| {
+                app.sync_file_windows(cx);
+            })
+            .detach();
+        }
         self.workspace.clear_pending_terminal_focus();
         self.workspace.reattach_closed_panes(&self.settings);
         self.workspace

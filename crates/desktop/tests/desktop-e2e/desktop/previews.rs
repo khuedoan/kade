@@ -443,7 +443,7 @@ fn named_images(rig: &Rig, window: u64, image: &Path, image_color: image::Rgb<u8
     fixture::until("preview opens from an absolute path", || {
         rig.has_color(window, image_color.0, 100)
     })?;
-    rig.display.keys(&["Escape"])?;
+    rig.palette("Close pane")?;
 
     let quoted = rig.path("release #1.png");
     let quoted_color = image::Rgb([239, 87, 43]);
@@ -484,7 +484,11 @@ fn named_images(rig: &Rig, window: u64, image: &Path, image_color: image::Rgb<u8
         fixture::until("the next quoted path opens", || {
             rig.has_color(window, quoted_color.0, 100)
         })?;
-        rig.display.keys(&["Escape"])?;
+        if direct {
+            rig.palette("Close pane")?;
+        } else {
+            rig.display.keys(&["Escape"])?;
+        }
     }
 
     Ok(())

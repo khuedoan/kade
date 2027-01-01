@@ -38,12 +38,12 @@ impl Desktop {
         let focused = self.workspace.layout().focused();
         if matches!(event, terminal::Event::Reset) {
             self.input.reset_pane_input(&mut self.workspace, id);
-            if let Some(pane) = self.workspace.panes.get(&id) {
+            if let Some(pane) = self.workspace.blocks.terminals.get(&id) {
                 pane.terminal_bounds.set(None);
             }
         }
 
-        let Some(pane) = self.workspace.panes.get_mut(&id) else {
+        let Some(pane) = self.workspace.blocks.terminals.get_mut(&id) else {
             return;
         };
 
@@ -116,7 +116,7 @@ impl Desktop {
     }
 
     fn screen_ready(&mut self, id: PaneId, cx: &mut Context<Self>) {
-        let Some(pane) = self.workspace.panes.get_mut(&id) else {
+        let Some(pane) = self.workspace.blocks.terminals.get_mut(&id) else {
             return;
         };
         let Some(tx) = &mut pane.tx else {
@@ -159,7 +159,7 @@ impl WorkspaceView {
         id: PaneId,
         address: Option<ProcessRef>,
     ) -> bool {
-        let Some(pane) = self.panes.get(&id) else {
+        let Some(pane) = self.blocks.terminals.get(&id) else {
             return false;
         };
         if let (Some(bound), Some(reported)) = (pane.process, address)
@@ -170,7 +170,11 @@ impl WorkspaceView {
 
         self.interrupt_pane(input, id, Status::Disconnected);
         if let Some(process) = address {
-            self.panes.get_mut(&id).expect("bound terminal").process = Some(process);
+            self.blocks
+                .terminals
+                .get_mut(&id)
+                .expect("bound terminal")
+                .process = Some(process);
             self.request_viewer(settings, id, Request::Disconnected);
         }
 
@@ -178,7 +182,7 @@ impl WorkspaceView {
     }
 
     pub(crate) fn set_pane_label(&mut self, id: PaneId, label: Option<String>) {
-        let Some(process) = self.panes.get(&id).and_then(|pane| pane.process) else {
+        let Some(process) = self.blocks.terminals.get(&id).and_then(|pane| pane.process) else {
             return;
         };
         if let Ok(Some(work)) = self.catalog.rename_block(&self.host, process, label) {

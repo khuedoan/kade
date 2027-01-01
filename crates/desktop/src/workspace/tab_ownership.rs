@@ -101,7 +101,7 @@ impl WorkspaceView {
         for (index, workspace) in self.tabs.iter().enumerate() {
             let owner = workspace.id;
             for id in workspace.layout.pane_ids() {
-                let Some(pane) = self.panes.get(&id) else {
+                let Some(pane) = self.blocks.terminals.get(&id) else {
                     continue;
                 };
                 let destination = match self.catalog.containing(&pane.resource) {
@@ -128,8 +128,7 @@ impl WorkspaceView {
                     target.focus_visible_pane(focused);
                 }
             } else {
-                self.file_panes.remove_anchor(id);
-                self.panes.remove(&id);
+                self.blocks.close(id, None);
             }
         }
 
@@ -158,6 +157,26 @@ impl WorkspaceView {
         (removed, selected.then(|| self.tabs.active()))
     }
 
+    pub(super) fn finish_block_close(&mut self, index: usize) -> Option<usize> {
+        if !self.tabs[index].layout.is_empty() {
+            return None;
+        }
+        self.catalog.forget_tab(self.tabs[index].id);
+        if self.tabs.len() == 1 {
+            self.tabs[index].session = None;
+            return None;
+        }
+        let active = self.tabs.remove_tab(index)?;
+        Some(if self.active_tab_in_scope() {
+            active
+        } else {
+            self.tabs
+                .iter()
+                .position(|tab| self.tab_in_scope(tab))
+                .unwrap_or(active)
+        })
+    }
+
     pub(crate) fn prune_terminal(
         &mut self,
         input: &mut InputState,
@@ -174,8 +193,15 @@ impl WorkspaceView {
         id: PaneId,
         reason: TerminalRemoval,
     ) -> Option<PrunedTerminal> {
-        let pane = self.panes.remove(&id)?;
+        if !self.blocks.terminals.contains_key(&id) {
+            return None;
+        }
         let was_focused = self.layout().focused() == Some(id);
+        let owner = self.tabs.containing(id);
+        let layout = owner.map(|index| &mut self.tabs[index].layout);
+        let super::Content::Terminal(pane) = self.blocks.close(id, layout)? else {
+            unreachable!("checked terminal")
+        };
         if matches!(reason, TerminalRemoval::Exited)
             && let Some(process) = pane.process
         {
@@ -186,35 +212,17 @@ impl WorkspaceView {
             .keyboard
             .closing
             .take_if(|pending| pending.origin == Some(id));
-        self.file_panes.remove_anchor(id);
         input.cancel_pane_input(self, id);
         if was_focused {
             input.leave_pane(self, overlay, Some(id));
         }
 
-        let mut selected = None;
-        if let Some(index) = self.tabs.containing(id) {
-            let layout = &mut self.tabs[index].layout;
-            layout.retain(|pane| pane != id);
-            if layout.is_empty()
-                && (matches!(reason, TerminalRemoval::Exited)
-                    || self.catalog.tab(self.tabs[index].id).is_none())
-            {
-                self.catalog.forget_tab(self.tabs[index].id);
-                if self.tabs.len() == 1 {
-                    self.tabs[index].session = None;
-                } else if let Some(active) = self.tabs.remove_tab(index) {
-                    selected = Some(if self.active_tab_in_scope() {
-                        active
-                    } else {
-                        self.tabs
-                            .iter()
-                            .position(|tab| self.tab_in_scope(tab))
-                            .unwrap_or(active)
-                    });
-                }
-            }
-        }
+        let selected = owner
+            .filter(|&index| {
+                matches!(reason, TerminalRemoval::Exited)
+                    || self.catalog.tab(self.tabs[index].id).is_none()
+            })
+            .and_then(|index| self.finish_block_close(index));
 
         Some(PrunedTerminal {
             was_focused,
@@ -254,7 +262,7 @@ impl Desktop {
                 .workspace
                 .focused_pane()
                 .filter(|_| self.workspace.current_session() == session)
-                .and_then(|id| self.workspace.panes[&id].process)
+                .and_then(|id| self.workspace.blocks.terminals[&id].process)
                 .map_or(LaunchDirectory::Default, LaunchDirectory::Inherit),
         };
 

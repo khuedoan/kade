@@ -125,7 +125,7 @@ impl Cell {
     ) -> Stateful<Div> {
         let id = self.id;
         let ui = app.settings.ui();
-        let pane = &app.workspace.panes[&id];
+        let pane = &app.workspace.blocks.terminals[&id];
 
         let tile = self
             .container(app, pane_ui)
@@ -180,7 +180,7 @@ impl Cell {
 
         let id = self.id;
         let ui = app.settings.ui();
-        let pane = &app.workspace.panes[&id];
+        let pane = &app.workspace.blocks.terminals[&id];
 
         if matches!(pane.status, Status::Connecting) && !pane.waiting_for_control() {
             return div()

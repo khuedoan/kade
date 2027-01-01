@@ -46,10 +46,10 @@ impl Desktop {
             _ => return,
         };
 
-        let order = self.workspace.display_layout().ordered_panes();
+        let order = self.workspace.layout().ordered_panes();
         let Some(active) = order
             .iter()
-            .position(|&id| Some(id) == self.workspace.focused_display_pane())
+            .position(|&id| Some(id) == self.workspace.layout().focused())
         else {
             return;
         };
@@ -74,7 +74,7 @@ impl Desktop {
 
         let host = HostViewId::current(cx);
         let draggable = order.len() > 1 && self.workspace.active_editor().is_some();
-        let focused = self.workspace.focused_display_pane();
+        let focused = self.workspace.layout().focused();
         let scroll = self.sidebar.pane_scroll(focused, order);
 
         let list = div()
@@ -159,7 +159,7 @@ impl WorkspaceView {
             .id(("switch-pane", id.get()))
             .role(Role::Tab)
             .aria_label(format!("Focus pane · {label}"))
-            .aria_selected(Some(id) == self.focused_display_pane())
+            .aria_selected(Some(id) == self.layout().focused())
             .cursor_pointer()
             .when(draggable, |button| {
                 self.draggable_pane(settings.ui(), button, id, label, cx)
@@ -182,7 +182,7 @@ impl WorkspaceView {
         cx: &Context<Desktop>,
     ) -> Div {
         let ui = settings.ui();
-        let focused = self.focused_display_pane();
+        let focused = self.layout().focused();
         let can_move = self.has_tab_drop_targets();
         let mobile = metrics::TOUCH;
         let available =
@@ -274,7 +274,7 @@ impl WorkspaceView {
         let muted = self.marks(self.tabs().current().id).muted;
         let block = self.block(id);
         let (icon, pane) = block.sidebar(self);
-        let active = Some(id) == self.focused_display_pane();
+        let active = Some(id) == self.layout().focused();
         let detail = pane.map_or("", |pane| pane.activity_detail.as_str());
         let label: SharedString = block.label().to_owned().into();
 

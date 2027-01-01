@@ -76,13 +76,17 @@ impl WorkspaceView {
         settings: &Settings,
         tab: &'a TabView,
     ) -> TabPresentation<'a> {
-        let pane = tab.layout.focused().and_then(|id| self.panes().get(&id));
+        let focused = tab.layout.focused();
+        let pane = focused.and_then(|id| self.panes().get(&id));
         let mut display = pane
             .and_then(|p| Some(self.host_activity().presentation(&p.resource, p.process?)))
             .unwrap_or_default();
         if let Some(pane) = pane {
             display.title = self.pane_automatic_label(pane).or(display.title);
             display.directory = self.pane_directory(pane);
+        } else if let Some(file) = focused.and_then(|id| self.file_block(id)) {
+            display.title = Some(file.label());
+            display.directory = file.folder();
         }
         let confirmed = self
             .hosted_entry(tab)

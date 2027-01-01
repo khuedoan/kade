@@ -23,7 +23,7 @@ To work with the keyboard alone, press **Cmd+Shift+C** on macOS or **Alt+Y** on 
 
 ## Inspect a file in the output
 
-1. Point at the file name and press **Alt+Shift+Q** on Linux or **Cmd+Y** on macOS. To choose from a list, select **Preview visible file** in the [command palette](../reference/default-keymaps.md).
+1. Point at the file name and press **Alt+Shift+Q** on Linux or **Cmd+Y** on macOS. To choose from a list, select **Preview visible file** in the [command palette](../reference/default-keymaps.md). Press **Space** for a local preview or **Enter** for a shared split.
 2. Press **Left** or **Right** to inspect other files in view.
 3. Choose **Save a copy** to keep the displayed version under a new name.
 4. Press **Esc** to return to the shell.
@@ -33,7 +33,7 @@ The preview shows the full file, including the text after the first 16 lines.
 
 ![Kade displays the session tree and its description in the file preview](../assets/preview.png)
 
-If the path is outside the visible output, choose **Preview file** and enter the absolute path. Check the [preview limits](../reference/file-preview.md#supported-files) if the file does not open.
+If the path is outside the visible output, choose **Preview file** and enter the absolute path. This opens a shared split. Check the [preview limits](../reference/file-preview.md#supported-files) if the file does not open.
 
 ## Upload files to a remote pane
 

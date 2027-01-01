@@ -58,7 +58,6 @@ impl Desktop {
         if let Some(pane) = preferred
             && self.raise_floating_pane(index, pane)
         {
-            self.workspace.file_panes.select(pane, pane);
             self.workspace.tabs[index].layout.focus_visible_pane(pane);
         }
         self.workspace
@@ -88,6 +87,7 @@ impl WorkspaceView {
             return false;
         };
         let mut unmatched = self.tabs[index].layout.pane_ids();
+        unmatched.retain(|id| self.blocks.terminals.contains_key(id));
         if index != self.tabs.active() && unmatched.len() != tab.blocks.len() {
             return false;
         }
@@ -104,8 +104,11 @@ impl WorkspaceView {
 
         let ids = self.resolve_members(settings, members);
         let current = &mut self.tabs[index].layout;
-        let mut changed = layout.apply(current, &ids);
+        let mut changed = layout.apply(current, &ids, |id| self.blocks.files.contains_key(&id));
         if matches!(focus, LayoutFocus::FollowHost)
+            && !current
+                .focused()
+                .is_some_and(|id| self.blocks.files.contains_key(&id))
             && let Some(slot) = entry.focused_index()
         {
             changed |= current.sync_focus(ids[slot], entry.focus.zoomed_block_id.is_some());
@@ -170,8 +173,12 @@ impl WorkspaceView {
 
         let current = &mut self.tabs[target].layout;
         if apply {
-            layout.apply(current, &ids);
-            if let Some(slot) = selected {
+            layout.apply(current, &ids, |id| self.blocks.files.contains_key(&id));
+            if let Some(slot) = selected
+                && !current
+                    .focused()
+                    .is_some_and(|id| self.blocks.files.contains_key(&id))
+            {
                 current.sync_focus(ids[slot], zoomed);
             }
         } else {
@@ -204,7 +211,8 @@ impl WorkspaceView {
             && entry.layout.blocks.contains(&process.block);
         let launched = belongs
             && self
-                .panes
+                .blocks
+                .terminals
                 .get_mut(&id)
                 .is_some_and(|pane| pane.process.replace(process) != Some(process));
         if bound || launched {
@@ -234,7 +242,7 @@ impl WorkspaceView {
             .map(|&block| {
                 let resource = self.catalog.block(block)?;
                 if let Some(id) = self.attached_pane(resource.name) {
-                    if self.panes[&id]
+                    if self.blocks.terminals[&id]
                         .process
                         .is_some_and(|process| process.block != block)
                     {

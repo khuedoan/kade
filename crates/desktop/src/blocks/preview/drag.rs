@@ -1,4 +1,4 @@
-use super::{FileView, content};
+use super::{FileAction, FileView, content};
 use crate::actions::{Command, Page};
 use crate::tabs::drag::DragLabel;
 use crate::theme::Ui;
@@ -63,7 +63,13 @@ impl FileDrag {
         Some(Self::Preview(path, bytes?))
     }
 
-    pub(crate) fn picked(app: &Desktop, command: &Command) -> Option<Self> {
+    pub(crate) fn picked(app: &Desktop, command: &Command, cx: &Context<Desktop>) -> Option<Self> {
+        if let Command::FilePaneAction(id, view, FileAction::Save) = command {
+            let selected = app.workspace.file_block(*id)?.selected();
+            return (selected.view.id() == *view)
+                .then(|| Self::selected(app, selected, cx))
+                .flatten();
+        }
         let palette = app.overlay.palette.as_ref()?;
         let Page::Directory {
             listing: Some(listing),

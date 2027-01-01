@@ -92,7 +92,8 @@ impl WorkspaceView {
     }
 
     pub(crate) fn attached_pane(&self, resource: &str) -> Option<PaneId> {
-        self.panes
+        self.blocks
+            .terminals
             .iter()
             .find_map(|(&id, pane)| (pane.resource == resource).then_some(id))
     }
@@ -149,9 +150,9 @@ impl WorkspaceView {
             title
         };
 
-        self.panes.insert(
+        self.blocks.insert(
             id,
-            Pane {
+            super::Content::Terminal(Pane {
                 terminal_bounds: Rc::default(),
                 terminal_insets: Size::default(),
                 minimum_title_width: 0.,
@@ -175,13 +176,14 @@ impl WorkspaceView {
                 input_paused: false,
                 control: None,
                 claim_key: *uuid::Uuid::new_v4().as_bytes(),
-            },
+            }),
         );
     }
 
     pub(super) fn start_viewer(&mut self, settings: &Settings, id: PaneId, launch: ViewerPlan) {
         let pane = self
-            .panes
+            .blocks
+            .terminals
             .get_mut(&id)
             .expect("pane registered before viewing");
         let tx = match &self.view {
@@ -221,7 +223,7 @@ impl WorkspaceView {
     pub(crate) fn update_colors(&mut self, settings: &Settings) {
         let colors = settings.terminal_colors();
 
-        for pane in self.panes.values_mut() {
+        for pane in self.blocks.terminals.values_mut() {
             if let Some(terminal) = pane.screen_mut()
                 && terminal.set_colors(colors).is_err()
             {

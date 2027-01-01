@@ -17,8 +17,8 @@ use kade_client::host::HostSnapshot;
 use kade_client::terminal::ScreenStatus;
 use kade_client::workspace::work::{Finished, Reply};
 use kade_client::workspace::{BlockChange, BlockView, SessionChange};
-use kade_protocol::SessionId;
 use kade_protocol::api::window::{SplitPolicy, WindowView};
+use kade_protocol::{BlockId, SessionId};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -44,6 +44,7 @@ impl Desktop {
 
         let labels = self.workspace.catalog.take_label_changes();
         if change.restarted() {
+            self.workspace.file_sync.restart();
             self.input.cancel_startup_input();
             self.workspace.tab_edits = TabEdits::default();
             self.workspace.opening_session = None;
@@ -80,7 +81,7 @@ impl Desktop {
             if let Some(entry) = entry {
                 self.workspace
                     .follow_tab_scope(&mut self.input, entry.session);
-                self.show_host_window(entry);
+                self.show_host_window(entry, None);
             } else {
                 self.follow_selection(previous_session, cx);
                 self.feedback
@@ -95,14 +96,15 @@ impl Desktop {
         {
             self.workspace
                 .follow_tab_scope(&mut self.input, entry.session);
-            self.show_host_window(entry);
-            if let Some(pane) = self.workspace.layout().focused() {
-                self.workspace.file_panes.select(pane, pane);
-            }
+            let requested = entry
+                .focused_index()
+                .map(|index| entry.layout.blocks[index]);
+            self.show_host_window(entry, requested);
         } else {
             self.follow_selection(previous_session, cx);
         }
 
+        self.sync_file_windows(cx);
         self.finish_undo(cx);
 
         if change.reconnected() || change.restarted() {
@@ -139,15 +141,15 @@ impl Desktop {
             previous,
         ) && (entry.id != current || self.workspace.layout().is_empty())
         {
-            self.show_host_window(entry.clone());
+            self.show_host_window(entry.clone(), None);
             self.workspace.reattach_closed_panes(&self.settings);
             self.workspace
                 .send_terminal_focus(&self.settings, &self.machines, cx);
         }
     }
 
-    pub(super) fn show_host_window(&mut self, entry: WindowView) {
-        if let Some(index) = self.load_shared_tab(entry, None) {
+    pub(super) fn show_host_window(&mut self, entry: WindowView, requested: Option<BlockId>) {
+        if let Some(index) = self.load_shared_tab(entry, requested) {
             if self.workspace.tabs.active() != index {
                 self.activate_tab(index);
             }
@@ -159,7 +161,7 @@ impl Desktop {
     fn refresh_catalog_panes(&mut self, change: &SessionChange, cx: &mut Context<Self>) -> bool {
         let mut removed = Vec::new();
         let mut restarted = Vec::new();
-        for (&id, pane) in &mut self.workspace.panes {
+        for (&id, pane) in &mut self.workspace.blocks.terminals {
             match change.block(&pane.resource, pane.process, || {
                 self.workspace
                     .tabs
@@ -244,7 +246,8 @@ impl WorkspaceView {
             }
             #[cfg(all(test, feature = "visual-tests"))]
             Event::PaneRenamed(id, request, result)
-                if self.panes.get(&id).and_then(|pane| pane.process) == Some(request.process()) =>
+                if self.blocks.terminals.get(&id).and_then(|pane| pane.process)
+                    == Some(request.process()) =>
             {
                 self.catalog.simulate_rename(&self.host, &request, result)?
             }
@@ -325,7 +328,11 @@ impl WorkspaceView {
         self.catalog.terminals().filter(|pane| {
             self.catalog.connected()
                 && self.catalog.containing(pane.name).is_some()
-                && !self.panes.values().any(|view| view.resource == pane.name)
+                && !self
+                    .blocks
+                    .terminals
+                    .values()
+                    .any(|view| view.resource == pane.name)
         })
     }
 

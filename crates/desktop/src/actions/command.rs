@@ -1,6 +1,8 @@
 use super::TabMark;
+use crate::blocks::preview::FileAction;
 use crate::hosts::HostViewId;
 use crate::sidebar::filter::Choice;
+use gpui::EntityId;
 use kade_client::PaneId;
 use kade_client::connection::PeerId;
 use kade_client::connection::hosts::{HostKey, SavedHost};
@@ -141,6 +143,7 @@ pub(crate) enum Command {
     ConfirmRevoke(PeerId),
     RevokeDevice(PeerId),
     ShowPaneActions,
+    FilePaneAction(PaneId, EntityId, FileAction),
     CustomAction(String),
     AnswerPrompt(usize),
     AnswerServerUpdate(Option<PendingUpdate>),

@@ -52,7 +52,7 @@ impl Desktop {
                 .selected_window(workspace.tabs.current().id, Some(id), None)
                 .cloned()
         {
-            self.show_host_window(entry);
+            self.show_host_window(entry, None);
         }
 
         self.workspace.focus_on_input = self.workspace.focused_pane();

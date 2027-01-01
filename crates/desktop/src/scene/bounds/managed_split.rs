@@ -689,7 +689,6 @@ fn a_local_file_follows_a_managed_terminal_without_publishing_the_split(cx: &mut
     let mut desk = host::with_hosts(cx, [remote], false);
     let policy = "anchor_only";
     let mut tab = managed_pair(&mut desk, policy);
-    let anchor = desk.state().focus.expect("terminal");
     let file = super::file_panes::open_file(&mut desk);
     let initial = desk.bounds("file-tile-3");
     desk.act(Builtin::Resize(SplitStep::Grow));
@@ -709,8 +708,8 @@ fn a_local_file_follows_a_managed_terminal_without_publishing_the_split(cx: &mut
     assert!(moved.left() < initial.left(), "file stayed behind");
     desk.cx.update(|_, cx| {
         let app = desk.driver.desktop.read(cx);
-        assert_eq!(app.workspace.file_panes().anchor(file), anchor);
-        assert_eq!(app.workspace.focused_display_pane(), Some(file));
+        assert!(app.workspace.layout().contains(file));
+        assert_eq!(app.workspace.layout().focused(), Some(file));
         assert!(!app.workspace.catalog().pending_write(TAB));
     });
 
@@ -747,7 +746,7 @@ fn only_an_explicit_host_focus_request_leaves_a_local_file(cx: &mut TestAppConte
     apply(&mut desk, Event::Catalog(snapshot(tab.clone(), 2, policy)));
     desk.cx.update(|_, cx| {
         let app = desk.driver.desktop.read(cx);
-        assert_eq!(app.workspace.focused_display_pane(), Some(file));
+        assert_eq!(app.workspace.layout().focused(), Some(file));
         desk.driver.drain(anchor, cx).expect("earlier input");
     });
 
@@ -761,10 +760,7 @@ fn only_an_explicit_host_focus_request_leaves_a_local_file(cx: &mut TestAppConte
     desk.cx.update(|_, cx| {
         let app = desk.driver.desktop.read(cx);
         assert_eq!(app.workspace.focused_pane(), Some(anchor));
-        assert!(
-            app.workspace.file_panes().get(file).is_some(),
-            "file was closed"
-        );
+        assert!(app.workspace.file_block(file).is_some(), "file was closed");
         let sent = desk.driver.drain(anchor, cx).expect("shell input");
         assert!(sent.iter().any(|event| {
             event.key_event().is_some_and(|key| {
@@ -809,13 +805,13 @@ fn a_managed_file_requires_a_permitted_raise_to_restore_its_float(cx: &mut TestA
 
         desk.cx.update(|_, cx| {
             desk.driver.desktop.update(cx, |app, cx| {
-                let before = app.workspace.focused_display_pane();
+                let before = app.workspace.layout().focused();
                 assert_ne!(before, Some(file));
                 assert_eq!(app.workspace.layout().last_minimized(), Some(anchor));
                 app.focus_id(file, cx);
                 assert_eq!(app.workspace.catalog().pending_write(TAB), connected);
                 assert_eq!(
-                    app.workspace.focused_display_pane(),
+                    app.workspace.layout().focused(),
                     if connected { Some(file) } else { before }
                 );
                 assert_eq!(
@@ -898,4 +894,59 @@ fn only_a_confirmed_launch_can_set_the_name_of_an_unpublished_tab(cx: &mut TestA
             });
         }
     }
+}
+
+#[gpui::test]
+fn a_peer_opens_moves_and_closes_the_same_file_block(cx: &mut TestAppContext) {
+    use kade_client::api::request_id;
+    use kade_protocol::BlockId;
+    use kade_protocol::api::window::FileWindow;
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("shared.txt");
+    fs::write(&path, "shared content").unwrap();
+    let remote = Host::directory(root.path()).unwrap();
+    let mut desk = host::with_hosts(cx, [remote], false);
+    let tab = managed_pair(&mut desk, "anchor_only");
+    let mut state = snapshot(tab, 2, "anchor_only");
+    let block = BlockId(request_id().0);
+    let mut layout = state.windows[0].layout.clone();
+    layout.blocks.push(block);
+    assert!(layout.tree.split(1, 2, SplitAxis::Vertical));
+    state.catalog.file_windows.push(FileWindow {
+        id: TAB,
+        session: state.windows[0].session,
+        revision: 2,
+        files: [(block, path.to_str().unwrap().to_owned())].into(),
+        layout,
+        focused: Some(block),
+    });
+    state.validate().unwrap();
+    apply(&mut desk, Event::Catalog(state.clone()));
+    let file = desk.cx.update(|_, cx| {
+        let workspace = &desk.driver.desktop.read(cx).workspace;
+        let id = workspace.layout().focused().unwrap();
+        assert_eq!(workspace.file_block(id).unwrap().label(), "shared.txt");
+        assert_eq!(workspace.layout().ordered_panes()[2], id);
+        id
+    });
+    state.catalog.version.revision = 3;
+    state.catalog.file_windows[0].revision = 3;
+    state.catalog.file_windows[0].layout.tree.swap_panes(1, 2);
+    apply(&mut desk, Event::Catalog(state.clone()));
+    desk.cx.update(|_, cx| {
+        let workspace = &desk.driver.desktop.read(cx).workspace;
+        assert_eq!(workspace.layout().ordered_panes()[1], file);
+        assert_eq!(workspace.layout().focused(), Some(file));
+    });
+    state.catalog.version.revision = 4;
+    state.catalog.file_windows.clear();
+    apply(&mut desk, Event::Catalog(state));
+    desk.cx.update(|_, cx| {
+        let workspace = &desk.driver.desktop.read(cx).workspace;
+        assert!(workspace.file_block(file).is_none());
+        assert_eq!(workspace.layout().ordered_panes().len(), 2);
+        assert!(workspace.focused_pane().is_some());
+    });
 }

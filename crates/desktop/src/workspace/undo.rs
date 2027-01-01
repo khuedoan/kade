@@ -106,7 +106,7 @@ impl Desktop {
 
         let restored = &self.workspace.tabs[index].layout;
         let Some(focused) = restored.focused().filter(|id| {
-            self.workspace.panes.get(id).is_some_and(|p| {
+            self.workspace.blocks.terminals.get(id).is_some_and(|p| {
                 pane.is_none_or(|block| p.process.is_some_and(|process| process.block == block))
             })
         }) else {
@@ -157,11 +157,16 @@ impl Desktop {
         let layout = &self.workspace.tabs[index].layout;
         let same_target =
             self.workspace.layout().focused() == *origin && layout.focused() == Some(*pane);
-        let process = self.workspace.panes.get(pane).and_then(|p| p.process);
+        let process = self
+            .workspace
+            .blocks
+            .terminals
+            .get(pane)
+            .and_then(|p| p.process);
         let screens = layout
             .pane_ids()
             .into_iter()
-            .map(|id| self.workspace.panes.get(&id).map(|p| &p.status));
+            .map(|id| self.workspace.blocks.terminals.get(&id).map(|p| &p.status));
 
         match self
             .workspace
@@ -239,7 +244,7 @@ impl WorkspaceView {
     pub(crate) fn undo_follows_focus(&mut self) -> bool {
         let focus = self.layout().focused();
         let restored = focus
-            .and_then(|id| self.panes.get(&id))
+            .and_then(|id| self.blocks.terminals.get(&id))
             .and_then(|pane| pane.process)
             .is_some_and(|process| self.catalog.restores(process.block));
         if restored && let Some(PendingUndo::Request { origin, .. }) = &mut self.undo {

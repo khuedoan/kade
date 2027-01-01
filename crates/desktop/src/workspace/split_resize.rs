@@ -10,7 +10,7 @@ use crate::workspace::WorkspaceView;
 use gpui::accesskit::ActionData;
 use gpui::prelude::*;
 use gpui::{
-    AccessibleAction, App, Div, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Orientation,
+    AccessibleAction, Div, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Orientation,
     Pixels, Point, Role, Size, Stateful, Window, div, px, size,
 };
 use kade_client::PaneId;
@@ -373,7 +373,7 @@ fn keyboard_split(
 
 impl Desktop {
     fn minimum_pane_size(&self, id: PaneId) -> Size<i32> {
-        let Some(pane) = self.workspace.panes.get(&id) else {
+        let Some(pane) = self.workspace.blocks.terminals.get(&id) else {
             use crate::components::chrome::{self, metrics};
             return size(
                 layout::whole_units(metrics::BUTTON * 5.),
@@ -406,15 +406,15 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn adjust_split(&mut self, adjustment: Adjustment, w: &Window, cx: &App) {
+    pub(crate) fn adjust_split(&mut self, adjustment: Adjustment, w: &Window, cx: &Context<Self>) {
         let (width, height) = self.dims(w, cx);
         let bounds = PaneBounds::new(width, height);
         if let Some((drag, offset)) =
-            keyboard_split(&self.workspace.display_layout(), bounds, adjustment, |id| {
+            keyboard_split(self.workspace.layout(), bounds, adjustment, |id| {
                 self.minimum_pane_size(id)
             })
         {
-            self.set_divider(drag, offset);
+            self.set_divider(drag, offset, cx);
         }
     }
 
@@ -431,13 +431,7 @@ impl Desktop {
 
         for drag in split_drags(dividers, |id| self.minimum_pane_size(id)) {
             let divider = drag.divider;
-            if !editable
-                && self
-                    .workspace
-                    .file_panes
-                    .terminal_divider(divider)
-                    .is_some()
-            {
+            if !editable && self.workspace.terminal_divider(divider).is_some() {
                 continue;
             }
 
@@ -496,7 +490,7 @@ impl Desktop {
         body
     }
 
-    fn set_divider(&mut self, drag: SplitDrag, offset: i32) -> bool {
+    fn set_divider(&mut self, drag: SplitDrag, offset: i32, cx: &Context<Self>) -> bool {
         if offset == drag.divider.offset {
             return true;
         }
@@ -508,8 +502,9 @@ impl Desktop {
             None => return false,
             Some(ResizeTarget::File) => {
                 self.workspace
-                    .file_panes
-                    .resize_branch(drag.divider, offset);
+                    .layout_mut()
+                    .resize_divider(drag.divider, offset);
+                self.publish_files(self.workspace.tabs.current().id, cx);
                 return true;
             }
             Some(ResizeTarget::Terminal { divider, hosted }) => (divider, hosted),
@@ -529,7 +524,7 @@ impl Desktop {
     }
 
     pub(super) fn commit_split(&mut self, drag: SplitDrag, offset: i32, cx: &mut Context<Self>) {
-        if !self.set_divider(drag, offset) || offset != drag.offset {
+        if !self.set_divider(drag, offset, cx) || offset != drag.offset {
             self.fit_drag_terminals();
         }
 
@@ -538,14 +533,30 @@ impl Desktop {
 }
 
 impl WorkspaceView {
+    pub(super) fn terminal_divider(&self, mut divider: Divider) -> Option<Divider> {
+        let peer = |id| {
+            if self.blocks.terminals.contains_key(&id) {
+                return Some(id);
+            }
+            let layout = self.layout();
+            layout.nearest(id, |other| {
+                self.blocks.terminals.contains_key(&other)
+                    && layout.group(id) == layout.group(other)
+            })
+        };
+        divider.first = peer(divider.first)?;
+        divider.second = peer(divider.second)?;
+        (divider.first != divider.second).then_some(divider)
+    }
+
     fn resize_target(&self, feedback: &mut Feedback, source: Divider) -> Option<ResizeTarget> {
-        let Some(divider) = self.file_panes.terminal_divider(source) else {
+        let Some(divider) = self.terminal_divider(source) else {
             return Some(ResizeTarget::File);
         };
 
         let tab = self.active_editor()?;
-        let first = self.panes.get(&divider.first)?.process?;
-        let second = self.panes.get(&divider.second)?.process?;
+        let first = self.blocks.terminals.get(&divider.first)?.process?;
+        let second = self.blocks.terminals.get(&divider.second)?.process?;
         if !self.catalog.can_resize(tab.id, &first, &second) {
             feedback.defer(Rejection::Full.to_string());
             return None;

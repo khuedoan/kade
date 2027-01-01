@@ -10,7 +10,7 @@ use crate::components::chrome::COMPACT_WIDTH;
 use kade_client::PaneId;
 use kade_protocol::api::window::{
     FloatingBounds, FloatingEdit, FloatingPane, MAX_FLOATING_PANES, PanePlacement, SplitAxis,
-    SplitPlacement, SplitPolicy, SplitTree, TiledLayout, WindowLayout, floating,
+    SplitPlacement, SplitPolicy, SplitRatio, SplitTree, TiledLayout, WindowLayout, floating,
 };
 use std::collections::BTreeSet;
 
@@ -56,7 +56,12 @@ impl<'a> CheckedLayout<'a> {
         Some(Self(tab))
     }
 
-    pub(crate) fn apply(self, layout: &mut Layout, panes: &[PaneId]) -> bool {
+    pub(crate) fn apply(
+        self,
+        layout: &mut Layout,
+        panes: &[PaneId],
+        local: impl Fn(PaneId) -> bool,
+    ) -> bool {
         let tab = self.0;
         assert_eq!(
             tab.blocks.len(),
@@ -64,11 +69,20 @@ impl<'a> CheckedLayout<'a> {
             "Each validated slot needs a local pane"
         );
         let zoomed = layout.zoomed();
+        let mut removed = false;
+        if let Some(placed) = &layout.panes {
+            placed
+                .tree
+                .visit_panes(|id| removed |= !local(id) && !panes.contains(&id));
+        }
+        if removed {
+            layout.retain(|id| local(id) || panes.contains(&id));
+        }
         let changed = layout.apply_split(&tab.tree, panes);
         if changed && zoomed && layout.has_splits() {
             layout.toggle_zoom();
         }
-        layout.apply_shared_floating(&tab.floating, panes) || changed
+        layout.apply_shared_floating(&tab.floating, panes) || changed || removed
     }
 }
 
@@ -77,7 +91,6 @@ impl Layout {
         self.axis
     }
 
-    #[cfg(any(test, feature = "scene"))]
     pub(crate) fn share(&self, panes: &[PaneId]) -> Option<TiledLayout> {
         self.panes
             .as_ref()?
@@ -85,7 +98,6 @@ impl Layout {
             .filter_map_panes(|id| panes.iter().position(|pane| *pane == id)?.try_into().ok())
     }
 
-    #[cfg(any(test, feature = "scene"))]
     pub(crate) fn share_floating(&self, panes: &[PaneId]) -> Vec<FloatingPane> {
         self.panes
             .iter()
@@ -100,10 +112,21 @@ impl Layout {
         let Some(placed) = &mut self.panes else {
             return false;
         };
-        let groups: Vec<_> = floating
+        let mut groups: Vec<_> = floating
             .iter()
             .filter_map(|group| group.filter_map(|id| panes.get(usize::from(id)).copied()))
             .collect();
+        if !groups.is_empty() {
+            placed.tree.visit_panes(|id| {
+                if !panes.contains(&id)
+                    && let Some(peer) =
+                        nearest_survivor(&|other| panes.contains(&other), &placed.tree, id, None)
+                    && let Some(group) = groups.iter_mut().find(|group| group.contains(peer))
+                {
+                    group.splits.push(id);
+                }
+            });
+        }
         if placed.floating == groups {
             return false;
         }
@@ -120,7 +143,7 @@ impl Layout {
     }
 
     fn apply_split(&mut self, shared: &TiledLayout, panes: &[PaneId]) -> bool {
-        let Some(tree) = shared.filter_map_panes(|slot| panes.get(usize::from(slot)).copied())
+        let Some(mut tree) = shared.filter_map_panes(|slot| panes.get(usize::from(slot)).copied())
         else {
             return false;
         };
@@ -132,11 +155,30 @@ impl Layout {
             return false;
         }
 
+        if let Some(previous) = &self.panes {
+            let hosted = previous
+                .tree
+                .filter_map_panes(|id| panes.contains(&id).then_some(id));
+            if hosted.as_ref() == Some(&tree) {
+                return false;
+            }
+            if hosted.is_none() {
+                tree = SplitTree::join(
+                    self.axis,
+                    SplitRatio::HALF,
+                    false,
+                    previous.tree.clone(),
+                    tree,
+                );
+            } else {
+                tree.merge_splits(&previous.tree, panes);
+            }
+        }
         let previous = self.panes.take();
         let focus = previous
             .as_ref()
             .map(|placed| placed.focus)
-            .filter(|focus| panes.contains(focus))
+            .filter(|focus| tree.contains(*focus))
             .unwrap_or(panes[0]);
         let floating = previous.map_or_else(Vec::new, |placed| {
             floating::remap(&placed.floating, panes.len(), |id| {
@@ -170,6 +212,10 @@ impl Layout {
         valid.then_some(ids)
     }
 
+    pub(crate) fn nearest(&self, id: PaneId, matches: impl Fn(PaneId) -> bool) -> Option<PaneId> {
+        nearest_survivor(&matches, &self.panes.as_ref()?.tree, id, None)
+    }
+
     pub(crate) fn contains(&self, id: PaneId) -> bool {
         self.panes
             .as_ref()
@@ -195,8 +241,9 @@ impl Layout {
         }
 
         if !tree.contains(placed.focus) {
-            placed.focus = nearest_survivor(&tree, &placed.tree, placed.focus, None)
-                .unwrap_or_else(|| tree.first_pane());
+            placed.focus =
+                nearest_survivor(&|id| tree.contains(id), &placed.tree, placed.focus, None)
+                    .unwrap_or_else(|| tree.first_pane());
         }
         placed.tree = tree;
         placed.ensure_visible_focus();
@@ -392,6 +439,30 @@ impl Layout {
         ids
     }
 
+    pub(crate) fn preview_host_move(
+        &mut self,
+        pane: PaneId,
+        target: PaneId,
+        placement: PanePlacement,
+        policy: SplitPolicy,
+        hosted: impl Fn(PaneId) -> bool,
+    ) -> Option<PanePlacement> {
+        let previous = self.panes.as_ref()?.clone();
+        self.retain(&hosted);
+        let resolved = self.place(pane, target, placement, policy)?;
+        let ids = self.ordered_panes();
+        let next = self.panes.as_mut()?;
+        next.tree.merge_splits(&previous.tree, &ids);
+        for group in &mut next.floating {
+            if let Some(old) = previous.group(group.pane) {
+                group
+                    .splits
+                    .extend(old.splits.iter().filter(|id| !hosted(**id)));
+            }
+        }
+        Some(resolved)
+    }
+
     pub(crate) fn can_swap(&self, pane: PaneId, target: PaneId) -> bool {
         self.placement(pane, target, PanePlacement::Swap).is_some()
     }
@@ -419,45 +490,6 @@ impl Layout {
         placed
             .tree
             .place_pane(&mut placed.floating, pane, target, placement, policy)
-    }
-
-    /// Replace one terminal leaf on the display copy. The shared tree stays terminal-only.
-    pub(crate) fn expand(&mut self, anchor: PaneId, branch: &Self) {
-        fn graft(tree: &mut SplitTree<PaneId>, anchor: PaneId, branch: &SplitTree<PaneId>) -> bool {
-            match tree {
-                SplitTree::Pane { pane } if *pane == anchor => {
-                    tree.clone_from(branch);
-                    true
-                }
-                SplitTree::Pane { .. } => false,
-                SplitTree::Split { first, second, .. } => {
-                    graft(first, anchor, branch) || graft(second, anchor, branch)
-                }
-            }
-        }
-
-        let (Some(placed), Some(local)) = (&mut self.panes, &branch.panes) else {
-            return;
-        };
-        if !graft(&mut placed.tree, anchor, &local.tree) {
-            return;
-        }
-
-        if let Some(group) = placed
-            .floating
-            .iter_mut()
-            .find(|group| group.contains(anchor))
-        {
-            local.tree.visit_panes(|id| {
-                if id != anchor {
-                    group.splits.push(id);
-                }
-            });
-        }
-
-        if placed.focus == anchor {
-            placed.focus = local.focus;
-        }
     }
 
     pub(crate) fn add_pane(&mut self, id: PaneId) {
@@ -529,6 +561,7 @@ impl Layout {
             .find(|t| t.id == id)
     }
 
+    #[cfg(test)]
     pub(crate) fn focus_pane(&mut self, id: PaneId) {
         if let Some(placed) = self.panes.as_mut()
             && placed.tree.contains(id)
@@ -569,13 +602,13 @@ impl PlacedPanes {
 }
 
 fn nearest_survivor(
-    live: &SplitTree<PaneId>,
+    live: &impl Fn(PaneId) -> bool,
     previous: &SplitTree<PaneId>,
     focus: PaneId,
     edge: Option<SplitAxis>,
 ) -> Option<PaneId> {
     match previous {
-        SplitTree::Pane { pane } => live.contains(*pane).then_some(*pane),
+        SplitTree::Pane { pane } => live(*pane).then_some(*pane),
         SplitTree::Split {
             axis,
             first,

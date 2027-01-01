@@ -129,7 +129,7 @@ Use one line of up to 256 UTF-8 bytes for each label and item field. Input and f
 
 ## Open a file or link
 
-The CLI resolves file paths on the host. Kade opens the [file preview](file-preview.md) in the desktop. Use the preview controls to save a copy or open the system viewer. HTTP and HTTPS URLs open in the desktop browser. The CLI reports whether the desktop accepted the request. File reads and browser launch occur separately.
+The CLI resolves file paths on the host. Kade opens the [file preview](file-preview.md) in a shared split beside the focused pane. Other connected clients can see the path. Use the pane menu to save a copy or open the system viewer. HTTP and HTTPS URLs open in the desktop browser. The CLI reports whether the desktop accepted the request. File reads and browser launch occur separately.
 
 For a remote loopback service, use Iroh. Allow the port with [`kade peer serve --forward PORT`](remote-access.md) first. For example, `kade open http://localhost:8080/test` binds a free desktop loopback port and sends traffic to host port 8080. Kade keeps the path, query and fragment. An automatic forward expires one hour after the last open request.
 

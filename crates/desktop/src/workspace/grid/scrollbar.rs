@@ -91,7 +91,7 @@ impl ScrollDrag {
     }
 
     pub(in crate::workspace) fn move_to(mut self, app: &mut Desktop, y: Pixels) -> Option<Self> {
-        let pane = app.workspace.panes.get_mut(&self.pane)?;
+        let pane = app.workspace.blocks.terminals.get_mut(&self.pane)?;
         pane.scrollbar.reveal(&app.grid.pane_clock);
 
         if y == self.previous {
@@ -134,7 +134,7 @@ impl Cell {
             _ => None,
         };
 
-        let pane = app.workspace.panes.get_mut(&id)?;
+        let pane = app.workspace.blocks.terminals.get_mut(&id)?;
         let terminal = pane.screen_mut()?;
         let (first, last) = terminal.scroll_position().ok()?;
         let position =
@@ -172,7 +172,7 @@ impl Cell {
                 .w(px(10.))
                 .h(px(track))
                 .on_hover(cx.listener(move |app, inside: &bool, _, cx| {
-                    if !inside && let Some(pane) = app.workspace.panes.get_mut(&id) {
+                    if !inside && let Some(pane) = app.workspace.blocks.terminals.get_mut(&id) {
                         pane.scrollbar.reveal(&app.grid.pane_clock);
                         cx.notify();
                     }

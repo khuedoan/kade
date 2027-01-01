@@ -134,11 +134,7 @@ impl Desktop {
             .iter()
             .rev()
             .filter(|location| location.host == HostViewId::current(cx))
-            .filter_map(|location| {
-                self.workspace
-                    .tabs
-                    .containing(self.workspace.file_panes.anchor(location.pane.id))
-            })
+            .filter_map(|location| self.workspace.tabs.containing(location.pane.id))
             .find(|&index| {
                 index != self.workspace.tabs.active()
                     && self.workspace.tab_in_scope(&self.workspace.tabs[index])
@@ -159,7 +155,8 @@ impl Desktop {
             index = next;
             if !self
                 .workspace
-                .focused_display_pane()
+                .layout()
+                .focused()
                 .is_some_and(|id| location.matches(HostViewId::current(cx), id))
                 && self.focus_in_host(location.host, w, cx, |app, cx| {
                     app.restore_pane(location.pane, cx)
@@ -180,25 +177,23 @@ impl Desktop {
         PaneFocus { id, scoped }: PaneFocus,
         cx: &mut Context<Self>,
     ) -> bool {
-        let anchor = self.workspace.file_panes.anchor(id);
-        let Some(index) = self.workspace.tabs.containing(anchor) else {
+        let Some(index) = self.workspace.tabs.containing(id) else {
             return false;
         };
 
         if index == self.workspace.tabs.active() {
             self.focus_id(id, cx);
-            if self.workspace.focused_display_pane() != Some(id) {
+            if self.workspace.layout().focused() != Some(id) {
                 return false;
             }
             self.workspace.scope_to_tab(&mut self.input, index, scoped);
         } else {
-            if !self.raise_floating_pane(index, anchor) {
+            if !self.raise_floating_pane(index, id) {
                 return false;
             }
 
             self.workspace.scope_to_tab(&mut self.input, index, scoped);
-            self.workspace.file_panes.select(anchor, id);
-            self.workspace.tabs[index].layout.focus_visible_pane(anchor);
+            self.workspace.tabs[index].layout.focus_visible_pane(id);
             self.show_tab(index, cx);
             self.publish_selection();
             self.workspace.save();
@@ -236,7 +231,7 @@ impl WorkspaceView {
         w: &Window,
         cx: &mut Context<Desktop>,
     ) {
-        let Some(id) = self.focused_display_pane().filter(|_| {
+        let Some(id) = self.layout().focused().filter(|_| {
             machines.is_visible_host(cx) && w.is_window_active() && self.active_tab_in_scope()
         }) else {
             self.report_terminal_focus(None);
@@ -280,9 +275,7 @@ impl WorkspaceView {
             .rev()
             .filter(|location| location.host == host)
             .find_map(|location| {
-                let index = self
-                    .tabs
-                    .containing(self.file_panes.anchor(location.pane.id))?;
+                let index = self.tabs.containing(location.pane.id)?;
                 self.tab_in_scope(&self.tabs[index])
                     .then_some(location.pane.id)
             })

@@ -62,10 +62,16 @@ A method belongs to the type whose state it changes. It takes any other feature 
 
 ### File previews
 
-The desktop uses `Block::Terminal` and `Block::File` for panes. A file split
-belongs to a terminal in the local view. The host saves and shares only the
-terminal layout. The preview dialog keeps a separate selection in the window.
-Text, images, PDFs, and animations share the same file viewer.
+The client workspace owns terminal and file blocks. Each tab has one split
+tree. Its leaves refer to blocks by pane ID. Moving a block changes its
+position. Closing a block removes only its leaf. A file stays open when the
+terminal that opened it exits.
+
+The host saves the mixed layout and the file paths in `file_windows`. Process
+commands use the terminal projection. Each client loads file contents from
+the host through the preview reader. A preview dialog has a separate
+selection until you open it in a pane. Text, images, PDFs, and animations
+use the same file viewer.
 
 ### Desktop commands
 

@@ -176,15 +176,17 @@ impl Dispatch<'_, '_> {
     pub(super) fn close_other_panes_action(self) -> Result<(), Unavailable> {
         let workspace = &self.desktop().workspace;
         let layout = workspace.layout();
-        if !workspace.active_tab_in_scope()
-            || matches!(workspace.pane_target(), Some(Target::File(_)))
-            || !layout.has_splits()
-            || !workspace.can_close_tab(workspace.tabs().current().id)
-        {
-            return Err(Unavailable);
-        }
+        ensure(workspace.active_tab_in_scope() && layout.has_splits())?;
         let mut others = layout.pane_ids();
         others.remove(&require(layout.focused())?);
+        if others.iter().all(|id| workspace.file_block(*id).is_some()) {
+            return self.apply(Workspace, |app, _, cx| {
+                for id in others {
+                    app.close_file_pane(id, cx);
+                }
+            });
+        }
+        ensure(workspace.can_close_tab(workspace.tabs().current().id))?;
         self.close_panes_action(&others)
     }
 
