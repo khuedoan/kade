@@ -48,7 +48,7 @@ ios_build() {
     if [[ -n "$team" ]]; then
         options+=("DEVELOPMENT_TEAM=$team")
     fi
-    xcodebuild -project "$project" -scheme Kade -configuration Debug \
+    xcodebuild -project "$project" -scheme Kade -configuration Release \
         -destination "platform=iOS,id=$1" -destination-timeout 300 -derivedDataPath "$2" \
         "${options[@]}" build
 }

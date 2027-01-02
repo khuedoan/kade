@@ -28,7 +28,7 @@ if [[ "$device" != sim ]]; then
     fi
     if ! jq -e --arg id "$device" 'any(.[]; .simulator and .identifier == $id)' <<<"$devices" >/dev/null; then
         derived="${CARGO_TARGET_DIR:-target}/ios-device"
-        app="$derived/Build/Products/Debug-iphoneos/Kade.app"
+        app="$derived/Build/Products/Release-iphoneos/Kade.app"
         source crates/app/ios/signing.sh
         ios_build "$device" "$derived"
         bundle="$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")"

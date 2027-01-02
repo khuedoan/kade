@@ -84,8 +84,9 @@ Use an Apple silicon Mac with Nix and full Xcode. The iPhone must run iOS 17 or 
 
 Connect the unlocked iPhone to the Mac. Trust the Mac when prompted. Enable
 **Settings → Privacy & Security → Developer Mode** on the phone if required.
-From the repository root, run `just ios` to build, sign, install and launch Kade.
-Use the same command for updates.
+From the repository root, run `just ios` to build, sign, install and launch the
+optimized release build. After pairing, you can use the same command over Wi-Fi
+when Xcode can see the phone. Keep the phone unlocked for launch.
 
 For a free Personal Team, sign in once in **Xcode → Settings → Apple Accounts**.
 You can close Xcode after sign-in. The command uses the team from the project,
