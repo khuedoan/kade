@@ -407,7 +407,7 @@ fn interaction_events_include_the_registered_client_and_no_clipboard_contents() 
         frame::write_frame(&mut client, b'x', &[]).unwrap();
 
         next_frame(&mut client, INTERACTION_POLL);
-        let events = ["clipboard_paste", "selection", "click", "clipboard_copy"]
+        let events = ["selection", "click", "clipboard_copy"]
             .map(|kind| json!({"kind":kind,"pane":pane,"process":process}));
         frame::write_frame(
             &mut client,

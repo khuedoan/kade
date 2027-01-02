@@ -33,8 +33,6 @@ pub enum InteractionKind {
     Selection,
     /// A terminal program wrote to the system clipboard.
     ClipboardCopy,
-    /// Accepted from older clients that report pastes.
-    ClipboardPaste,
 }
 
 /// Select which desktop events the host may request.

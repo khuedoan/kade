@@ -4,7 +4,6 @@ use kade_protocol::api::client::prompt::{
 };
 use kade_protocol::api::client::{
     ClientAction, ClientSubscription, INTERACTION_BATCH, INTERACTION_POLL, Interaction,
-    InteractionKind,
 };
 use kade_protocol::api::event::{ClientChange, ClientRegistration};
 use kade_protocol::api::framing::COMMAND;
@@ -235,9 +234,6 @@ fn poll_interactions(
     }
 
     for event in batch {
-        if matches!(event.kind, InteractionKind::ClipboardPaste) {
-            continue;
-        }
         let session = server.sessions.read().pane_session(event.process);
         server.events.interaction(source, event, session);
     }
