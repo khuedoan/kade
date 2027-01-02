@@ -282,7 +282,7 @@ If the moved pane had focus in its tab, Kade follows it to the destination tab. 
 
 Both commands print a [placement receipt](api.md#placement-replies). Each invocation starts a new move. To retry after a lost reply, specify the same `--request-id` and the same arguments on both attempts. Use a new 32-digit hexadecimal ID for each new move.
 
-Use `block swap FIRST SECOND` to exchange two blocks. Their windows may differ. Both windows must belong to the same session or both be ungrouped. This form requires protocol 27. The form `block swap WINDOW FIRST SECOND` still works on older hosts when both blocks are in the same layer of the specified window. If you lose a reply, check the catalog. Each CLI invocation starts a new swap. For exact retries, use [the swap API](api.md#swap-two-blocks).
+Use `block swap FIRST SECOND` to exchange two blocks. Their windows may differ. Both windows must belong to the same session or both be ungrouped. If you lose a reply, check the catalog. Each CLI invocation starts a new swap. For exact retries, use [the swap API](api.md#swap-two-blocks).
 
 From a block in a host window, use `window split` to split the current block. From outside a window, specify the window ID and anchor block ID or use `--block ID`. Choose `right` (default), `left`, `up`, `down`, or `best-fit`. Best fit splits to the right when the anchor has at least twice as many columns as rows. Otherwise it splits down. Use `--percent N` to give the **new block** 1 to 99 percent of the space. If you omit the percentage, Kade uses the host split policy. With automatic balancing, adding a third column can give each column one third. Use `--percent 50` to split the selected space into equal halves and keep the outer dividers in place.
 

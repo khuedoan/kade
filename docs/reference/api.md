@@ -157,7 +157,7 @@ process=$(kade api request '{"op":"terminal.resolve","name":"main"}' | jq -c '.r
 kade api request "$(jq -nc --argjson terminal "$process" '{op:"terminal.control",$terminal}')"
 ```
 
-Use the same objects for existing panes in layout edits, including `anchor`, `inherit_from`, `after`, `first`, `second` and the `blocks` array of a submitted layout. New terminal names are plain strings.
+Use the same objects for existing panes in layout edits, including `anchor`, `inherit_from`, `first`, `second` and the `blocks` array of a submitted layout. New terminal names are plain strings.
 
 ### Launches
 
@@ -452,7 +452,7 @@ A negative launch receipt uses the same payload in a `-` frame. Only a complete,
 
 A launch or move returns one `t` record and an empty `x` frame. The record contains the destination tab, the `terminal` binding (`name` and `process`) and the catalog `version` (`epoch` and `revision`). Use the version to tell when the catalog includes the change.
 
-For `block.move`, supply a new `request_id` and the exact process in `pane`. Set `from` to its tab ID or to `null` for a detached block. A split can use the same tab ID or another tab in the same session. Set `to.anchor` to another process or a group of two processes in the destination tab. Use `{"boot":"…","block":"…","process":"…"}` for each process. The host also accepts `after` for `anchor`. Supply only one of these fields. The default is the first other block in `layout.blocks`.
+For `block.move`, supply a new `request_id` and the exact process in `pane`. Set `from` to its tab ID or to `null` for a detached block. A split can use the same tab ID or another tab in the same session. Set `to.anchor` to another process or a group of two processes in the destination tab. Use `{"boot":"…","block":"…","process":"…"}` for each process. The default is the first other block in `layout.blocks`.
 
 | `to.axis` | `to.side` of `before` | `to.side` of `after` (default) | `to.ratio` |
 | --- | --- | --- | --- |

@@ -294,7 +294,7 @@ fn split_moves_accept_one_exact_anchor_and_a_bounded_ratio() -> Result<()> {
     let anchor = json!({"boot":id,"block":"4".repeat(32),"process":"5".repeat(32)});
     for (fields, valid) in [
         (json!({}), true),
-        (json!({"after":anchor}), true),
+        (json!({"after":anchor}), false),
         (json!({"anchor":anchor,"side":"before","ratio":0.01}), true),
         (json!({"anchor":anchor,"side":"after","ratio":0.99}), true),
         (json!({"anchor":anchor,"ratio":0.345_678}), true),
@@ -324,7 +324,7 @@ fn split_moves_accept_one_exact_anchor_and_a_bounded_ratio() -> Result<()> {
                 fields["side"].as_str().unwrap_or("after")
             );
             assert_eq!(output["to"]["ratio"], fields["ratio"]);
-            if fields.get("after").is_some() || fields.get("anchor").is_some() {
+            if fields.get("anchor").is_some() {
                 assert_eq!(output["to"]["anchor"], anchor);
             }
         }

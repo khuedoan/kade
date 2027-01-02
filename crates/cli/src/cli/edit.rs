@@ -11,8 +11,8 @@ use kade_protocol::api::request::{
 };
 use kade_protocol::api::session::{InitialWindow, SessionClose, UndoSelector};
 use kade_protocol::api::window::{
-    MoveDestination, MoveFocus, MoveSource, MoveSplit, PanePercent, PanePlacement, SplitAnchor,
-    SplitAxis, SplitRatio, SplitResize, SplitSide, WindowCloseGuard,
+    MoveDestination, MoveFocus, MoveSource, MoveSplit, PanePercent, SplitAnchor, SplitAxis,
+    SplitRatio, SplitResize, SplitSide, WindowCloseGuard,
 };
 use kade_protocol::terminal::Claim;
 use kade_protocol::{ProcessRef, RequestId, SessionId, WindowId};
@@ -348,13 +348,13 @@ pub(crate) struct Placement {
     to: String,
     direction: MoveDirection,
     /// Split this block. The default is the first other block in the destination.
-    #[arg(long, visible_alias = "after", value_name = "BLOCK")]
+    #[arg(long, value_name = "BLOCK")]
     anchor: Option<String>,
     /// Split beside the smallest group that contains the anchor and this block.
     #[arg(long, value_name = "BLOCK", requires = "anchor")]
     group_with: Option<String>,
     /// Give the moved block 1 to 99 percent of the split. Omit to use the host split policy.
-    #[arg(long, visible_alias = "ratio")]
+    #[arg(long)]
     percent: Option<PanePercent>,
     /// Reuse this ID when retrying the same move after a lost reply.
     #[arg(long)]
@@ -469,15 +469,7 @@ pub(crate) enum Block {
     /// Set a label. Pass an empty string to clear it.
     Rename { block: String, label: String },
     /// Exchange two blocks in the same session.
-    #[command(
-        override_usage = "kade block swap FIRST SECOND\n       kade block swap WINDOW FIRST SECOND"
-    )]
-    Swap {
-        first: String,
-        second: String,
-        /// Third argument in the form that starts with a window.
-        legacy_second: Option<String>,
-    },
+    Swap { first: String, second: String },
     /// Check or acquire control of a terminal.
     Control { block: String, operation: Control },
 }
@@ -536,11 +528,7 @@ impl Block {
                 terminal: stream::terminal(destination, &block)?,
                 label: (!label.is_empty()).then_some(label),
             }),
-            Self::Swap {
-                first,
-                second,
-                legacy_second,
-            } => swap(&mut names, &first, &second, legacy_second.as_deref())?,
+            Self::Swap { first, second } => swap(&mut names, &first, &second)?,
             Self::Control { block, operation } => match operation {
                 Control::Status => ApiRequest::Terminal(TerminalRequest::Control {
                     terminal: stream::terminal(destination, &block)?,
@@ -603,32 +591,11 @@ fn close_blocks(destination: &Destination, first: &str, others: &[String]) -> Re
     Ok(())
 }
 
-fn swap(
-    names: &mut Targets<'_>,
-    first: &str,
-    second: &str,
-    legacy_second: Option<&str>,
-) -> Result<ApiRequest> {
-    let (window, first, second) = match legacy_second {
-        Some(other) => (Some(names.window(first)?), second, other),
-        None => (None, first, second),
-    };
+fn swap(names: &mut Targets<'_>, first: &str, second: &str) -> Result<ApiRequest> {
     let pane = names.terminal(first)?;
     let target = names.terminal(second)?;
     let destination = names.placement(target.block)?;
-    if window == Some(destination) {
-        return Ok(ApiRequest::Window(WindowRequest::Arrange {
-            id: destination,
-            pane,
-            target,
-            placement: PanePlacement::Swap,
-        }));
-    }
-
-    let source = match window {
-        Some(id) => id,
-        None => names.placement(pane.block)?,
-    };
+    let source = names.placement(pane.block)?;
     Ok(ApiRequest::Block(BlockRequest::Swap {
         request_id: request_id(),
         at: names.snapshot()?.catalog.version,

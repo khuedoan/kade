@@ -176,7 +176,7 @@ fn anchor_issue(target: &Value) -> Option<Issue> {
     let Value::Map(fields) = target else {
         return None;
     };
-    let anchor = field(fields, "anchor").or_else(|| field(fields, "after"))?;
+    let anchor = field(fields, "anchor")?;
     SplitAnchor::<ProcessRef>::deserialize(anchor.clone())
         .err()
         .map(|_| {

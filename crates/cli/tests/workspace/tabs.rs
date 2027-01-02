@@ -174,17 +174,17 @@ fn cli_moves_tabs_and_edits_live_pane_layouts() {
     );
     assert_eq!(layout()["r"], 0.95);
 
-    assert_eq!(command(&["block", "swap", to, first, second]), "");
+    assert_eq!(command(&["block", "swap", first, second]), "");
     assert_eq!(
         layout(),
-        json!({"k":"s","d":"x","r":0.95,"a":{"k":"p","i":1},"b":{"k":"p","i":0}})
+        json!({"k":"s","d":"x","r":0.95,"a":{"k":"p","i":0},"b":{"k":"p","i":1}})
     );
 
     assert_eq!(command(&["window", "balance", to]), "");
     assert_eq!(layout()["r"], 0.5);
 
     let moved: PlacementReceipt = serde_json::from_str(&command(&[
-        "block", "move", moving, from, to, "down", "--after", second,
+        "block", "move", moving, from, to, "down", "--anchor", second,
     ]))
     .unwrap();
     assert_eq!(&moved.terminal.name, moving);
@@ -195,8 +195,8 @@ fn cli_moves_tabs_and_edits_live_pane_layouts() {
     assert_eq!(
         tab.layout.blocks,
         [
-            split.layout.blocks[0],
             split.layout.blocks[1],
+            split.layout.blocks[0],
             source.layout.blocks[0]
         ]
     );
@@ -205,8 +205,8 @@ fn cli_moves_tabs_and_edits_live_pane_layouts() {
         serde_json::to_value(tab.layout.tree).unwrap(),
         json!({
             "k":"s","d":"x","r":0.5,"e":true,
-            "a":{"k":"s","d":"y","r":0.5,"e":true,"a":{"k":"p","i":1},"b":{"k":"p","i":2}},
-            "b":{"k":"p","i":0}
+            "a":{"k":"s","d":"y","r":0.5,"e":true,"a":{"k":"p","i":0},"b":{"k":"p","i":2}},
+            "b":{"k":"p","i":1}
         })
     );
     assert_eq!(pid(&host.socket, moving), original_pid);
@@ -452,7 +452,7 @@ fn dragging_across_a_hidden_branch_keeps_the_visible_divider() {
 }
 
 #[test]
-fn pane_swap_rejects_crossing_a_floating_group_without_changing_the_layout() {
+fn window_arrange_rejects_crossing_a_floating_group_without_changing_the_layout() {
     let host = Host::new();
     let mut updates = fixture::observe(&host.socket);
     updates();
@@ -470,13 +470,15 @@ fn pane_swap_rejects_crossing_a_floating_group_without_changing_the_layout() {
     )
     .unwrap();
     let (before, tabs) = updates();
-    let output = host
-        .command()
-        .args(["block", "swap", &DESTINATION.to_string(), docked, floating])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Cannot place"));
+    let error = layout_receipt(
+        &host,
+        &json!({
+            "op": "window.arrange", "id": DESTINATION, "pane": host.process(docked),
+            "target": host.process(floating), "placement": "swap"
+        }),
+    )
+    .unwrap_err();
+    assert!(error.contains("Cannot place"), "{error}");
     let (after, actual) = fixture::observe(&host.socket)();
     assert_eq!(after.version, before.version);
     assert_eq!(actual, tabs);

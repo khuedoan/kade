@@ -278,10 +278,7 @@ fn cross_window_cli_swap_keeps_single_pane_windows_and_processes() {
         [pid(&host.socket, &name_a), pid(&host.socket, &name_b)]
     );
 
-    assert_eq!(
-        host.run(&["block", "swap", &right.id.to_string(), &name_a, &name_b]),
-        ""
-    );
+    assert_eq!(host.run(&["block", "swap", &name_a, &name_b]), "");
     expected[0] = windows[0].clone();
     expected[0].focus.zoomed_block_id = None;
     expected[1] = windows[1].clone();

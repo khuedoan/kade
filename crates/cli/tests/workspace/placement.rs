@@ -93,7 +93,16 @@ fn moving_a_focused_pane_selects_the_destination_and_leaves_the_source_visible()
     let anchor = destination.layout.blocks[0].to_string();
     host.run(&["block", "focus", &moving, &from, "--zoom"]);
     let args = [
-        "block", "move", &moving, &from, &to, "up", "--anchor", &anchor, "--ratio", "35",
+        "block",
+        "move",
+        &moving,
+        &from,
+        &to,
+        "up",
+        "--anchor",
+        &anchor,
+        "--percent",
+        "35",
     ];
     let mut updates = fixture::observe(&host.socket);
     let (before, _) = updates();
@@ -392,10 +401,12 @@ fn move_rejects_ambiguous_anchors_and_invalid_percentages() {
     let original = host.version();
     for options in [
         &["--anchor", "logs"][..],
-        &["--anchor", &anchor, "--after", &moving],
+        &["--anchor", &anchor, "--anchor", &moving],
+        &["--after", &anchor],
+        &["--ratio", "35"],
         &["--percent", "100"],
-        &["--ratio", "0"],
-        &["--ratio", "0.33"],
+        &["--percent", "0"],
+        &["--percent", "0.33"],
     ] {
         let output = host
             .command()

@@ -16,7 +16,7 @@ Explicit split sizes range from 1 through 99 percent. Use `kade window list` to 
 
 ## Move a block and set its size
 
-Use `--anchor` or `--after` to select one destination block. If you omit the anchor, Kade selects the first other block in the destination window's `layout.blocks` list. Use `--percent` or `--ratio` to give the moved block a whole percentage from 1 to 99. If you omit the percentage, the host uses its split policy.
+Use `--anchor` to select one destination block. If you omit the anchor, Kade selects the first other block in the destination window's `layout.blocks` list. Use `--percent` to give the moved block a whole percentage from 1 to 99. If you omit the percentage, the host uses its split policy.
 
 This example uses `jq` to read IDs. One command moves a running shell below the anchor and gives it 40 percent of the height. The first window closes.
 

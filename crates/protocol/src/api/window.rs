@@ -135,14 +135,14 @@ pub enum MoveSource {
 }
 
 /// Split an existing pane in the same tab or another tab in the session.
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(transform = move_anchor_names))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MoveSplit {
     /// Destination window.
     pub id: WindowId,
     /// Pane or branch to split. The default is the first other pane in the tab.
-    #[serde(alias = "after", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub anchor: Option<SplitAnchor<ProcessRef>>,
     /// Divide the anchor into columns or rows.
     pub axis: SplitAxis,
@@ -152,17 +152,6 @@ pub struct MoveSplit {
     /// First child's share. Omit to use the host's split policy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ratio: Option<SplitRatio>,
-}
-
-#[cfg(feature = "schema")]
-fn move_anchor_names(schema: &mut schemars::Schema) {
-    if let Some(fields) = schema.get_mut("properties") {
-        fields["after"] = fields["anchor"].clone();
-        schema.insert(
-            "not".into(),
-            serde_json::json!({"required":["after", "anchor"]}),
-        );
-    }
 }
 
 impl MoveSplit {
