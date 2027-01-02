@@ -3,8 +3,8 @@
 use anyhow::{Context as _, Result, ensure};
 use gpui::prelude::*;
 use gpui::{
-    AnyWindowHandle, DevicePixels, HeadlessAppContext, PlatformAtlas, PlatformHeadlessRenderer,
-    PlatformTextSystem, Scene, Size, px, size,
+    AnyWindowHandle, DevicePixels, PlatformAtlas, PlatformHeadlessRenderer, PlatformTextSystem,
+    Scene, Size, TestAppContext, px, size,
 };
 use image::RgbaImage;
 use kade_app::scene::{self, Builtin, HostEvent, TerminalEvent};
@@ -38,7 +38,7 @@ impl PlatformHeadlessRenderer for Observer {
         &mut self,
         scene: &Scene,
         size: Size<DevicePixels>,
-    ) -> Result<RgbaImage> {
+    ) -> Result<gpui::BgraImage> {
         let mut frame = Indicators::default();
         for sprite in &scene.monochrome_sprites {
             if sprite.animation == gpui::SpriteAnimationId::NONE {
@@ -71,30 +71,33 @@ impl PlatformHeadlessRenderer for Observer {
         self.renderer.render_scene(scene, size)
     }
 
-    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+    fn sprite_atlas(&self) -> Rc<dyn PlatformAtlas> {
         self.renderer.sprite_atlas()
     }
 }
 
-fn capture(cx: &mut HeadlessAppContext, handle: AnyWindowHandle) -> Result<RgbaImage> {
+fn capture(cx: &mut TestAppContext, handle: AnyWindowHandle) -> Result<RgbaImage> {
     cx.run_until_parked();
-    cx.update_window(handle, |_, window, cx| window.draw(cx).clear(cx))?;
-    cx.capture_screenshot(handle)
+    cx.update_window(handle, |_, window, cx| window.draw(cx))?;
+    crate::screenshot(cx, handle)
 }
 
 fn context(
     text_system: Arc<dyn PlatformTextSystem>,
     observed: Rc<Cell<Indicators>>,
-) -> Result<HeadlessAppContext> {
-    let mut cx =
-        HeadlessAppContext::with_platform(text_system, Arc::new(kade_app::Icons), move || {
+) -> Result<TestAppContext> {
+    let cx = TestAppContext::builder()
+        .with_text_system(text_system)
+        .with_assets(Arc::new(kade_app::Icons))
+        .with_renderer_factory(move || {
             let renderer =
                 gpui_platform::current_headless_renderer()?.context("no headless renderer")?;
             Ok(Some(Box::new(Observer {
                 renderer,
                 observed: Rc::clone(&observed),
             })))
-        });
+        })
+        .build();
     cx.update(scene::prepare);
     cx.update(|cx| scene::configure(SETTINGS, cx))?;
 
@@ -113,7 +116,7 @@ fn cleared() -> HostEvent {
 pub(super) fn check(text_system: Arc<dyn PlatformTextSystem>) -> Result<()> {
     let observed = Rc::new(Cell::new(Indicators::default()));
     let mut cx = context(text_system, Rc::clone(&observed))?;
-    let window = cx.open_window(size(px(660.), px(520.)), |window, cx| {
+    let window = cx.open_headless_window(size(px(660.), px(520.)), |window, cx| {
         cx.new(|cx| scene::new(window, cx))
     })?;
     let driver = cx.update(|cx| window.read(cx).map(|root| root.driver(cx)))?;

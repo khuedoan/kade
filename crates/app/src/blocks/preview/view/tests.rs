@@ -158,14 +158,14 @@ fn animation_belongs_to_the_document_that_started_it(cx: &mut TestAppContext) {
         })
     };
     assert_eq!(frame(cx), 0);
-    cx.executor().advance_clock(Duration::from_millis(41));
+    cx.advance_clock(Duration::from_millis(41));
     cx.run_until_parked();
     assert_eq!(frame(cx), 1);
     check_text(&other, cx, "text");
 
     let closed = animation.downgrade();
     cx.update(|_| drop(animation));
-    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert!(
         closed.upgrade().is_none(),

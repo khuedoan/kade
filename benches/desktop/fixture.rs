@@ -4,8 +4,8 @@ use gpui::{
     App, AppContext as _, BenchAppContext, Bounds, Entity, KeyUpEvent, Keystroke, PlatformInput,
     Window, WindowBounds, WindowHandle, WindowOptions, px, size,
 };
-use kade_client::PaneId;
 use kade_app::scene::{self, Builtin, Driver, HostEvent, State, TerminalEvent, Workspace};
+use kade_client::PaneId;
 use kade_protocol::api::session::Direction;
 use kade_protocol::api::window::SplitDirection;
 use std::thread;

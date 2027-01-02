@@ -4,11 +4,11 @@ mod fixture;
 
 use self::fixture::{Overview, Tab};
 use anyhow::{Result, ensure};
-use gpui::HeadlessAppContext;
+use gpui::TestAppContext;
 use kade_app::scene::{self, Builtin, HostEvent, TerminalEvent};
 use std::time::Duration;
 
-pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
+pub(super) fn run(cx: &mut TestAppContext) -> Result<()> {
     let mut view = Overview::try_new(cx)?;
     let first = view.tabs[0];
     let active = view.tabs[15];

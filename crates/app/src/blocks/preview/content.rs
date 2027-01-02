@@ -6,18 +6,21 @@ use anyhow::Result;
 use kade_preview::Content;
 use std::sync::Arc;
 
-pub(super) fn render_frame(mut frame: image::Frame) -> image::Frame {
+pub(super) fn render_frame(mut frame: image::Frame) -> gpui::ImageFrame {
     for pixel in frame.buffer_mut().pixels_mut() {
         pixel.0.swap(0, 2);
     }
 
-    frame
+    let delay = frame.delay().into();
+    let buffer = frame.into_buffer();
+    gpui::ImageFrame::from_bgra(buffer.width(), buffer.height(), buffer.into_raw(), delay)
+        .expect("decoded image has complete pixels")
 }
 
 pub(super) fn render_image(pixels: image::RgbaImage) -> Arc<gpui::RenderImage> {
-    Arc::new(gpui::RenderImage::new([render_frame(image::Frame::new(
-        pixels,
-    ))]))
+    Arc::new(gpui::RenderImage::from_frames([render_frame(
+        image::Frame::new(pixels),
+    )]))
 }
 
 #[derive(Clone)]

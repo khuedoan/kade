@@ -23,9 +23,9 @@ struct Playback {
 impl Animation {
     pub(super) fn new(animation: kade_preview::Animation) -> Self {
         let (frames, loops) = animation.into_parts();
-        let frames: Vec<_> = frames.into_iter().map(content::render_frame).collect();
+        let frames = frames.into_iter().map(content::render_frame);
         Self {
-            image: Arc::new(RenderImage::new(frames)),
+            image: Arc::new(RenderImage::from_frames(frames)),
             playback: Cell::new(Playback {
                 current: 0,
                 remaining: loops,
@@ -54,8 +54,10 @@ impl Animation {
         let index = playback.current;
         playback.next =
             next_frame(index, self.image.frame_count(), &mut playback.remaining).map(|next| {
-                let (numerator, denominator) = self.image.delay(index).numer_denom_ms();
-                let delay = u64::from(numerator.div_ceil(denominator)).max(16);
+                let duration = self.image.frame_duration(index);
+                let delay = u64::try_from(duration.as_nanos().div_ceil(1_000_000))
+                    .unwrap_or(u64::MAX)
+                    .max(16);
                 let deadline = frame.now_ms().saturating_add(delay);
                 frame.wake_at(deadline);
                 (next, deadline)

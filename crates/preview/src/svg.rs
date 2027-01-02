@@ -1,5 +1,6 @@
 use image::RgbaImage;
 use resvg::{tiny_skia, usvg};
+use usvg::fontdb::Database;
 use usvg::roxmltree::Node;
 
 pub(super) fn render(text: &str, font: &[u8]) -> Option<RgbaImage> {
@@ -31,16 +32,9 @@ pub(super) fn render(text: &str, font: &[u8]) -> Option<RgbaImage> {
         return None;
     }
 
-    let mut options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, _, _| None),
-        },
-        ..Default::default()
-    };
-
+    let mut options = usvg::Options::default();
+    let mut fonts = Database::new();
     if !font.is_empty() {
-        let fonts = options.fontdb_mut();
         fonts.load_font_data(font.to_owned());
         let family = fonts
             .faces()
@@ -55,7 +49,14 @@ pub(super) fn render(text: &str, font: &[u8]) -> Option<RgbaImage> {
         }
     }
 
-    let tree = usvg::Tree::from_xmltree(&xml, &options).ok()?;
+    let resolvers = usvg::Resolvers {
+        font: &usvg::FontdbResolver::new(move || fonts),
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            resolve_data: Box::new(|_, _, _, _| None),
+        },
+    };
+    let tree = usvg::Tree::from_xmltree(&xml, &options, &resolvers).ok()?;
     if !tree.filters().is_empty() || !tree.clip_paths().is_empty() {
         return None;
     }
@@ -87,7 +88,9 @@ pub(super) fn render(text: &str, font: &[u8]) -> Option<RgbaImage> {
 fn layers_fit(group: &usvg::Group, scale: f32, mut depth: usize) -> bool {
     if group.should_isolate() {
         depth += 1;
-        let bounds = group.abs_layer_bounding_box();
+        let Some(bounds) = group.abs_layer_bounding_box() else {
+            return false;
+        };
         let extent = bounds.width().max(bounds.height()) * scale;
         if depth > 4 || !(0.0..=2048.0).contains(&extent) {
             return false;

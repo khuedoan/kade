@@ -1,15 +1,45 @@
---- a/src/gpui_platform_linux.rs
-+++ b/src/gpui_platform_linux.rs
-@@ -2,3 +2,5 @@
- mod linux;
-+#[cfg(feature = "presentation-trace")]
-+pub mod presentation;
+--- a/crates/gpui_platform_linux/src/gpui_platform_linux.rs
++++ b/crates/gpui_platform_linux/src/gpui_platform_linux.rs
+@@ -9,9 +9,11 @@
+     }
+     _ => {
+         mod linux;
++        #[cfg(feature = "presentation-trace")]
++        pub mod presentation;
  
--pub use linux::{current_platform, linux_platform};
-+pub use linux::{NotificationSound, current_platform, linux_platform, show_system_notification};
---- a/src/linux/platform.rs
-+++ b/src/linux/platform.rs
-@@ -1471,6 +1471,7 @@
+         #[cfg(feature = "test-support")]
+         pub use linux::visual_test_platform;
+-        pub use linux::{current_platform, linux_platform};
++        pub use linux::{NotificationSound, current_platform, linux_platform, show_system_notification};
+     }
+ }
+--- a/crates/gpui_platform_linux/src/linux/keyboard.rs
++++ b/crates/gpui_platform_linux/src/linux/keyboard.rs
+@@ -3,6 +3,10 @@
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ pub(crate) enum ImeInput {
+     InsertText(String),
++    #[cfg(feature = "wayland")]
++    CommitMarkedText(String),
++    #[cfg(feature = "wayland")]
++    HasMarkedText,
+     CommitOnPointerPress(String),
+     SetMarkedText(String, Option<std::ops::Range<usize>>),
+     UnmarkText,
+@@ -27,6 +31,10 @@
+ 
+     pub(crate) fn dispatch(self, handler: &mut gpui::PlatformInputHandler) {
+         match self {
++            #[cfg(feature = "wayland")]
++            Self::HasMarkedText => {}
++            #[cfg(feature = "wayland")]
++            Self::CommitMarkedText(text) => handler.replace_text_in_range(None, &text),
+             Self::InsertText(text) => handler.replace_text_in_range(None, &text),
+             Self::CommitOnPointerPress(text) => handler.commit_text_on_pointer_press(&text),
+             Self::SetMarkedText(text, selection) => {
+--- a/crates/gpui_platform_linux/src/linux/platform.rs
++++ b/crates/gpui_platform_linux/src/linux/platform.rs
+@@ -1555,6 +1555,7 @@
      mut modifiers: gpui::Modifiers,
      keycode: Keycode,
  ) -> gpui::Keystroke {
@@ -17,10 +47,10 @@
      let key_utf32 = state.key_get_utf32(keycode);
      let key_utf8 = state.key_get_utf8(keycode);
      let key_sym = state.key_get_one_sym(keycode);
-@@ -1490,6 +1491,20 @@
-         Keysym::XF86_New => "new".to_owned(),
-         Keysym::XF86_Open => "open".to_owned(),
-         Keysym::XF86_Save => "save".to_owned(),
+@@ -1566,6 +1567,20 @@
+         Keysym::ISO_Left_Tab => "tab".to_owned(),
+         Keysym::KP_Prior => "pageup".to_owned(),
+         Keysym::KP_Next => "pagedown".to_owned(),
 +        Keysym::XF86_AudioPlay if u32::from(keycode) == PLAY_PAUSE_KEYCODE => {
 +            "media_play_pause".to_owned()
 +        }
@@ -35,26 +65,27 @@
 +        Keysym::XF86_AudioLowerVolume => "volume_down".to_owned(),
 +        Keysym::XF86_AudioRaiseVolume => "volume_up".to_owned(),
 +        Keysym::XF86_AudioMute => "volume_mute".to_owned(),
- 
-         Keysym::comma => ",".to_owned(),
-         Keysym::period => ".".to_owned(),
---- a/src/linux/system_notifications.rs
-+++ b/src/linux/system_notifications.rs
-@@ -2,18 +2,54 @@
+         Keysym::XF86_Back => "back".to_owned(),
+         Keysym::XF86_Forward => "forward".to_owned(),
+         Keysym::XF86_Cut => "cut".to_owned(),
+--- a/crates/gpui_platform_linux/src/linux/system_notifications.rs
++++ b/crates/gpui_platform_linux/src/linux/system_notifications.rs
+@@ -2,19 +2,55 @@
  //! `notify-rust`.
  
  use gpui_util::collections::FxHashMap;
 -use std::cell::RefCell;
 +use std::cell::{Cell, RefCell};
++use notify_rust::Hint;
  use std::rc::Rc;
  
  use futures::StreamExt as _;
  use futures::channel::mpsc;
  use gpui::{
--    ForegroundExecutor, SharedString, SystemNotification, SystemNotificationResponse, Task,
-+    App, ForegroundExecutor, SharedString, SystemNotification, SystemNotificationResponse, Task,
+-    BackgroundExecutor, ForegroundExecutor, SharedString, SystemNotification,
++    App, BackgroundExecutor, ForegroundExecutor, SharedString, SystemNotification,
+     SystemNotificationResponse, Task,
  };
-+use notify_rust::Hint;
  
  /// The XDG action key invoked when the user activates the notification body
  /// rather than a specific action button.
@@ -97,10 +128,10 @@
  
  type ResponseCallback = Rc<RefCell<Option<Box<dyn FnMut(SystemNotificationResponse)>>>>;
  
-@@ -44,6 +80,15 @@
-             .summary(&notification.title)
-             .body(&notification.body)
-             .action(DEFAULT_ACTION, DEFAULT_ACTION);
+@@ -122,6 +158,15 @@
+     notification: &SystemNotification,
+ ) -> (notify_rust::Notification, FxHashMap<String, SharedString>) {
+     let mut builder = notify_rust::Notification::new();
 +        match SOUND.get() {
 +            NotificationSound::Default => {}
 +            NotificationSound::Theme => {
@@ -110,21 +141,23 @@
 +                builder.hint(Hint::SuppressSound(true));
 +            }
 +        }
-         let mut action_ids = FxHashMap::default();
-         for (index, action) in notification.actions.iter().enumerate() {
-             let transport_id = format!("gpui-action-{index}");
---- a/src/linux/wayland/client.rs
-+++ b/src/linux/wayland/client.rs
-@@ -242,6 +242,8 @@
+     if let Some(app_id) = app_id.filter(|id| !id.is_empty()) {
+         builder.hint(notify_rust::Hint::DesktopEntry(app_id.to_string()));
+     }
+--- a/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -291,7 +291,9 @@
+ 
  #[derive(Clone)]
- pub struct Globals {
-     pub qh: QueueHandle<WaylandClientStatePtr>,
+ pub(crate) struct Globals {
+-    pub(super) qh: QueueHandle<WaylandClientStatePtr>,
++    pub(crate) qh: QueueHandle<WaylandClientStatePtr>,
 +    #[cfg(feature = "presentation-trace")]
-+    pub presentation: Option<wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation>,
-     pub activation: Option<xdg_activation_v1::XdgActivationV1>,
-     pub compositor: wl_compositor::WlCompositor,
-     pub cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
-@@ -277,6 +279,8 @@
++    pub(crate) presentation: Option<wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation>,
+     pub(super) activation: Option<xdg_activation_v1::XdgActivationV1>,
+     pub(super) compositor: wl_compositor::WlCompositor,
+     cursor_shape_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
+@@ -329,6 +331,8 @@
      ) -> anyhow::Result<Self> {
          let dialog_v = XdgWmDialogV1::interface().version;
          Ok(Globals {
@@ -133,7 +166,7 @@
              activation: globals.bind(&qh, 1..=1, ()).ok(),
              compositor: globals
                  .bind(
-@@ -375,6 +379,7 @@
+@@ -428,6 +432,7 @@
      ime_pre_edit: Option<String>,
      ime_pre_edit_range: Option<Range<usize>>,
      composing: bool,
@@ -141,15 +174,15 @@
      last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
      // Surface to Window mapping
      windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
-@@ -742,6 +747,7 @@
+@@ -867,6 +872,7 @@
          let mut state = client.borrow_mut();
-         state.ime_enabled = Some(false);
+         state.ime_state = Some(ImeState::Disabled);
          state.composing = false;
 +        state.ime_has_mark = false;
          if let Some(text_input) = &state.text_input {
              text_input.disable();
              text_input.commit();
-@@ -1081,6 +1087,7 @@
+@@ -1244,6 +1250,7 @@
              ime_pre_edit: None,
              ime_pre_edit_range: None,
              composing: false,
@@ -157,7 +190,7 @@
              last_ime_cursor_rectangle: None,
              outputs: FxHashMap::default(),
              in_progress_outputs,
-@@ -1989,6 +1996,7 @@
+@@ -2187,6 +2194,7 @@
                      text_input.destroy();
                      state.ime_pre_edit = None;
                      state.composing = false;
@@ -165,37 +198,7 @@
                  }
  
                  state.text_input = state
-@@ -2119,13 +2127,16 @@
-             } => {
-                 let focused_window = state.keyboard_focused_window.clone();
- 
--                let keymap_state = state.keymap_state.as_mut().unwrap();
-+                let Some(keymap_state) = state.keymap_state.as_mut() else {
-+                    return;
-+                };
-                 let old_layout =
-                     keymap_state.serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
-                 keymap_state.update_mask(mods_depressed, mods_latched, mods_locked, 0, 0, group);
--                state.modifiers = modifiers_from_xkb(keymap_state);
--                let keymap_state = state.keymap_state.as_mut().unwrap();
--                state.capslock = capslock_from_xkb(keymap_state);
-+                let modifiers = modifiers_from_xkb(keymap_state);
-+                let capslock = capslock_from_xkb(keymap_state);
-+                state.modifiers = modifiers;
-+                state.capslock = capslock;
- 
-                 let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
-                     modifiers: state.modifiers,
-@@ -2164,35 +2175,70 @@
-                     return;
-                 };
- 
--                let keymap_state = state.keymap_state.as_ref().unwrap();
-+                let Some(keymap_state) = state.keymap_state.as_ref() else {
-+                    return;
-+                };
-                 let keycode = Keycode::from(key + MIN_KEYCODE);
-                 let keysym = keymap_state.key_get_one_sym(keycode);
+@@ -2344,29 +2352,62 @@
  
                  match key_state {
                      wl_keyboard::KeyState::Pressed if !keysym.is_modifier_key() => {
@@ -266,7 +269,7 @@
                                  }
                                  xkb::Status::Cancelled => {
                                      let pre_edit = state.pre_edit_text.take();
-@@ -2200,7 +2246,7 @@
+@@ -2374,7 +2415,7 @@
                                      state.pre_edit_text = new_pre_edit.clone();
                                      drop(state);
                                      if let Some(pre_edit) = pre_edit {
@@ -275,7 +278,7 @@
                                      }
                                      if let Some(current_key) = new_pre_edit {
                                          focused_window
-@@ -2215,6 +2261,7 @@
+@@ -2389,6 +2430,7 @@
                          }
                          let input = PlatformInput::KeyDown(KeyDownEvent {
                              keystroke: keystroke.clone(),
@@ -283,7 +286,7 @@
                              is_held: false,
                              prefer_character_input: false,
                          });
-@@ -2230,6 +2277,7 @@
+@@ -2404,6 +2446,7 @@
                              .insert_source(Timer::from_duration(state.repeat.delay), {
                                  let input = PlatformInput::KeyDown(KeyDownEvent {
                                      keystroke,
@@ -291,7 +294,7 @@
                                      is_held: true,
                                      prefer_character_input: false,
                                  });
-@@ -2303,7 +2351,10 @@
+@@ -2518,7 +2561,10 @@
                  this.disable_ime();
              }
              zwp_text_input_v3::Event::CommitString { text } => {
@@ -302,10 +305,10 @@
                  let Some(window) = state.keyboard_focused_window.clone() else {
                      return;
                  };
-@@ -2312,16 +2363,21 @@
+@@ -2527,16 +2573,21 @@
                      drop(state);
-                     // IBus Intercepts keys like `a`, `b`, but those keys are needed for vim mode.
-                     // We should only send ASCII characters to Zed, otherwise a user could remap a letter like `か` or `相`.
+                     // IBus can intercept ASCII shortcuts. Keep composed text like `か` or `相`
+                     // out of key dispatch so bindings don't consume it.
 -                    if commit_text.len() == 1 {
 +                    if !was_composing && commit_text.len() == 1 {
 +                        let keystroke = Keystroke {
@@ -330,15 +333,15 @@
                      } else {
                          window.handle_ime(ImeInput::InsertText(commit_text));
                      }
-@@ -2346,6 +2402,7 @@
+@@ -2561,6 +2612,7 @@
                  };
  
                  if let Some(text) = state.ime_pre_edit.take() {
 +                    state.ime_has_mark = !text.is_empty();
                      let range = state.ime_pre_edit_range.take();
                      drop(state);
-                     window.handle_ime(ImeInput::SetMarkedText(text, range));
-@@ -2360,6 +2417,7 @@
+                     window.handle_ime(ImeInput::from_preedit(text, range));
+@@ -2575,6 +2627,7 @@
                      }
                  } else {
                      state.composing = false;
@@ -346,40 +349,43 @@
                      state.ime_pre_edit_range = None;
                      drop(state);
                      window.handle_ime(ImeInput::DeleteText);
-@@ -2569,7 +2627,7 @@
-                             {
-                                 compose.reset();
-                                 drop(state);
--                                window.handle_ime(ImeInput::InsertText(text));
-+                                window.handle_ime(ImeInput::CommitMarkedText(text));
-                                 state = client.borrow_mut();
-                             }
-                         }
-@@ -2998,6 +3056,13 @@
+@@ -3218,6 +3271,13 @@
  
                              drop(state);
                              if let Some((drag_window, input)) = input {
-+                                // A drag can enter without a pointer enter. GPUI checks
-+                                // the input modality before translating file events.
-+                                drag_window.handle_input(PlatformInput::MouseMove(MouseMoveEvent {
-+                                    position,
-+                                    pressed_button: None,
-+                                    modifiers: Default::default(),
-+                                }));
++                                if let PlatformInput::FileDrop(FileDropEvent::Entered { position, .. }) = &input {
++                                    drag_window.handle_input(PlatformInput::MouseMove(MouseMoveEvent {
++                                        position: *position,
++                                        pressed_button: None,
++                                        modifiers: Default::default(),
++                                    }));
++                                }
                                  drag_window.handle_input(input);
                              }
                          })
---- a/src/linux/wayland/clipboard.rs
-+++ b/src/linux/wayland/clipboard.rs
-@@ -117,6 +117,22 @@
-         Some(ClipboardItem::new_string(result))
+--- a/crates/gpui_platform_linux/src/linux/wayland/clipboard.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/clipboard.rs
+@@ -98,7 +98,8 @@
+         preferences: &ClipboardImagePreferences,
+         deadline: Instant,
+     ) -> Option<ClipboardItem> {
+-        self.read_text(connection, deadline)
++        self.read_files(connection, deadline)
++            .or_else(|| self.read_text(connection, deadline))
+             .or_else(|| self.read_image(connection, preferences, deadline))
      }
  
-+    fn read_files(&self, connection: &Connection) -> Option<ClipboardItem> {
+@@ -156,6 +157,22 @@
+         // lines, and that is super annoying.
+         let result = text_content.replace("\r\n", "\n");
+         Some(ClipboardItem::new_string(result))
++    }
++
++    fn read_files(&self, connection: &Connection, deadline: Instant) -> Option<ClipboardItem> {
 +        if !self.has_mime_type(FILE_LIST_MIME_TYPE) {
 +            return None;
 +        }
-+        let bytes = self.read_bytes(connection, FILE_LIST_MIME_TYPE)?;
++        let bytes = self.read_bytes(connection, FILE_LIST_MIME_TYPE, deadline)?;
 +        let paths = std::str::from_utf8(&bytes)
 +            .ok()?
 +            .lines()
@@ -387,40 +393,19 @@
 +            .map(|line| http_client::Url::parse(line).ok()?.to_file_path().ok())
 +            .collect::<Option<smallvec::SmallVec<[_; 2]>>>()?;
 +        (!paths.is_empty()).then(|| ClipboardItem {
-+            entries: vec![ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths))],
++            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(paths))],
 +        })
-+    }
-+
-     fn read_image(&self, connection: &Connection) -> Option<ClipboardItem> {
-         for format in ImageFormat::iter() {
-             let mime_type = format.mime_type();
-@@ -201,7 +217,8 @@
-         }
+     }
  
-         let item = offer
--            .read_text(&self.connection)
-+            .read_files(&self.connection)
-+            .or_else(|| offer.read_text(&self.connection))
-             .or_else(|| offer.read_image(&self.connection))?;
- 
-         self.cached_read = Some(item.clone());
---- a/src/linux/wayland/window.rs
-+++ b/src/linux/wayland/window.rs
-@@ -775,6 +775,8 @@
- pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
- pub enum ImeInput {
-     InsertText(String),
-+    CommitMarkedText(String),
-+    HasMarkedText,
-     SetMarkedText(String, Option<Range<usize>>),
-     UnmarkText,
-     DeleteText,
-@@ -1499,15 +1501,30 @@
+     fn read_image(
+--- a/crates/gpui_platform_linux/src/linux/wayland/window.rs
++++ b/crates/gpui_platform_linux/src/linux/wayland/window.rs
+@@ -1488,16 +1488,30 @@
          }
      }
  
--    pub fn handle_ime(&self, ime: ImeInput) {
-+    pub fn handle_ime(&self, ime: ImeInput) -> bool {
+-    pub(crate) fn handle_ime(&self, ime: ImeInput) {
++    pub(crate) fn handle_ime(&self, ime: ImeInput) -> bool {
          if self.is_blocked() {
 -            return;
 +            return false;
@@ -428,6 +413,7 @@
          let mut state = self.state.borrow_mut();
          if let Some(mut input_handler) = state.input_handler.take() {
              drop(state);
+-            ime.dispatch(&mut input_handler);
 +            let accepted = match &ime {
 +                ImeInput::CommitMarkedText(_) | ImeInput::HasMarkedText => {
 +                    input_handler.query_accepts_text_input()
@@ -436,31 +422,20 @@
 +                ImeInput::InsertText(_) | ImeInput::SetMarkedText(..) => {
 +                    input_handler.query_accepts_text_input()
 +                }
-+                ImeInput::DeleteText | ImeInput::UnmarkText => true,
++                _ => true,
 +            };
-+            if !accepted {
-+                self.state.borrow_mut().input_handler = Some(input_handler);
-+                return false;
++            if accepted {
++                ime.dispatch(&mut input_handler);
 +            }
-             match ime {
--                ImeInput::InsertText(text) => {
-+                ImeInput::HasMarkedText => {}
-+                ImeInput::InsertText(text) | ImeInput::CommitMarkedText(text) => {
-                     input_handler.replace_text_in_range(None, &text);
-                 }
-                 ImeInput::SetMarkedText(text, new_selected_range) => {
-@@ -1523,7 +1540,9 @@
-                 }
-             }
              self.state.borrow_mut().input_handler = Some(input_handler);
 -        }
-+            return true;
++            return accepted;
 +        }
 +        false
      }
  
-     pub fn get_ime_area(&self) -> Option<Bounds<Pixels>> {
-@@ -2100,7 +2119,14 @@
+     pub(super) fn content_hint(&self) -> ContentHint {
+@@ -2114,7 +2128,14 @@
              let callback = state.surface.frame(&state.globals.qh, state.surface.id());
              state.pending_frame_callback = Some(callback);
          }
@@ -476,33 +451,33 @@
              state.presentation = PresentationState::Presented;
              self.0.frame_loop.set(FrameLoop::AwaitingCallback);
          } else {
---- a/src/linux.rs
-+++ b/src/linux.rs
-@@ -21,6 +21,7 @@
- pub(crate) use headless::*;
+--- a/crates/gpui_platform_linux/src/linux/x11/client.rs
++++ b/crates/gpui_platform_linux/src/linux/x11/client.rs
+@@ -1240,6 +1240,7 @@
+                 };
+                 drop(state);
+                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
++                    physical_key: None,
+                     keystroke,
+                     is_held: false,
+                     prefer_character_input: false,
+--- a/crates/gpui_platform_linux/src/linux.rs
++++ b/crates/gpui_platform_linux/src/linux.rs
+@@ -19,6 +19,7 @@
+ pub(crate) use display_connection::{Backend, DisplayConnection, select_backend};
  pub(crate) use keyboard::*;
  pub(crate) use platform::*;
 +pub use system_notifications::{NotificationSound, show_system_notification};
- #[cfg(any(feature = "wayland", feature = "x11"))]
+ #[cfg(feature = "text-system")]
  pub(crate) use text_system::*;
  #[cfg(feature = "wayland")]
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -39,6 +39,7 @@
-     "scap",
- ]
- test-support = ["gpui/test-support"]
+--- a/crates/gpui_platform_linux/Cargo.toml
++++ b/crates/gpui_platform_linux/Cargo.toml
+@@ -19,6 +19,7 @@
+ doctest = false
+ 
+ [features]
 +presentation-trace = ["wayland"]
- wayland = [
-     "dep:accesskit_unix",
-     "gpui_renderer_wgpu",
---- a/src/linux/x11/client.rs
-+++ b/src/linux/x11/client.rs
-@@ -1210,6 +1210,7 @@
-                 drop(state);
-                 window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
-                     keystroke,
-+                    physical_key: None,
-                     is_held: false,
-                     prefer_character_input: false,
-                 }));
+ default = ["keyring", "wayland", "x11"]
+ keyring = ["dep:oo7"]
+ test-support = ["gpui/test-support", "gpui_renderer_wgpu?/test-support"]

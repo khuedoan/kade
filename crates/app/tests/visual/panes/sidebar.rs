@@ -3,8 +3,8 @@
 use super::fixture::{Frame, Split};
 use anyhow::{Context as _, Result, ensure};
 use gpui::{
-    Bounds, HeadlessAppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    PlatformInput, Point, ScrollDelta, ScrollEvent, point, px,
+    Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
+    Point, ScrollDelta, ScrollEvent, TestAppContext, point, px,
 };
 use image::imageops::crop_imm;
 use kade_app::metrics;
@@ -16,7 +16,7 @@ const SESSION: usize = 1;
 const FIRST: usize = 2;
 const SECOND: usize = 3;
 
-pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
+pub(super) fn run(cx: &mut TestAppContext) -> Result<()> {
     program_icons(cx)?;
     let mut view = Split::try_new(cx)?;
     view.scale(1.);
@@ -29,7 +29,7 @@ pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
     scrolling(&mut view)
 }
 
-fn program_icons(cx: &mut HeadlessAppContext) -> Result<()> {
+fn program_icons(cx: &mut TestAppContext) -> Result<()> {
     let mut view = Split::try_new(cx)?;
     view.scale(1.);
     let pane = view.new_tab("Shell")?;
@@ -68,7 +68,7 @@ fn program_icons(cx: &mut HeadlessAppContext) -> Result<()> {
     Ok(())
 }
 
-fn row(view: &mut Split<'_>, index: usize) -> Result<Point<Pixels>> {
+fn row(view: &Split<'_>, index: usize) -> Result<Point<Pixels>> {
     view.cx
         .update(|cx| view.driver.sidebar_row(index, cx))
         .map(|bounds| bounds.center())

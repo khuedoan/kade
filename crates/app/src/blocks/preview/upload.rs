@@ -25,6 +25,16 @@ pub(crate) enum Upload {
     Image(gpui::Image),
 }
 
+fn image_extension(format: &gpui::ImageFormat) -> &'static str {
+    match format.mime_type() {
+        "image/svg+xml" => "svg",
+        "image/ico" => "ico",
+        mime => image::ImageFormat::from_mime_type(mime)
+            .and_then(|format| format.extensions_str().first().copied())
+            .unwrap_or("bin"),
+    }
+}
+
 impl Upload {
     pub(in crate::blocks) fn label(&self) -> String {
         match self {
@@ -42,7 +52,7 @@ impl Upload {
                 .to_string_lossy()
                 .into_owned(),
             Self::Remote(file) => file.name().to_owned(),
-            Self::Image(image) => format!("Clipboard.{}", image.format.extension()),
+            Self::Image(image) => format!("Clipboard.{}", image_extension(&image.format)),
         }
     }
 }
@@ -266,6 +276,7 @@ impl Desktop {
             return;
         };
         let picked = cx.prompt_for_paths(PathPromptOptions {
+            starting_directory: None,
             files: !folder,
             directories: folder,
             multiple: true,
@@ -314,7 +325,7 @@ impl Desktop {
         use gpui::AppContext as _;
 
         let copy = cx.background_spawn(async move {
-            let suffix = format!(".{}", image.format.extension());
+            let suffix = format!(".{}", image_extension(&image.format));
             content::temporary_copy("kade-clipboard-", &suffix, &image.bytes)
         });
 
@@ -443,7 +454,10 @@ impl InputState {
                 };
 
                 if !app.accepts_composition(pane) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(quoted));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        ClipboardItem::new_string(quoted),
+                    );
                     app.feedback.show("Copy complete. Paths copied.", cx);
                 } else if !app.replay_input(input, Some(quoted), cx) {
                     return;

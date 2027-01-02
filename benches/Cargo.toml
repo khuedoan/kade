@@ -21,12 +21,15 @@ kade-app = { path = "../crates/app", features = ["scene"] }
 kade-protocol = { path = "../crates/protocol" }
 
 [patch.crates-io]
-gpui = { path = "../.gpui/gpui" }
+# Share GPUI's scheduler dependency until WeakWaker ships on crates.io.
+async-task = { git = "https://github.com/Veykril/async-task", rev = "e91a66cfe9fbdbebe189d86a30d7957cececdc71" }
+gpui = { path = "../.gpui/crates/gpui" }
+gpui_platform = { path = "../.gpui/crates/gpui_platform" }
+gpui_renderer_wgpu = { path = "../.gpui/crates/gpui_renderer_wgpu" }
 gpui-mobile = { path = "../.gpui/gpui-mobile" }
-gpui_platform_ios = { path = "../.gpui/gpui_platform_ios" }
-gpui_platform_apple = { path = "../.gpui/gpui_platform_apple" }
-gpui_platform_linux = { path = "../.gpui/gpui_platform_linux" }
-gpui_platform_macos = { path = "../.gpui/gpui_platform_macos" }
+gpui_platform_ios = { path = "../.gpui/crates/gpui_platform_ios" }
+gpui_platform_linux = { path = "../.gpui/crates/gpui_platform_linux" }
+gpui_platform_macos = { path = "../.gpui/crates/gpui_platform_macos" }
 
 [profile.dev]
 debug = 0

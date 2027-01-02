@@ -3,9 +3,9 @@
 use anyhow::{Context as _, Result, ensure};
 use gpui::prelude::*;
 use gpui::{
-    App, HeadlessAppContext, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformAtlas, PlatformInput, PlatformTextSystem, Point, Window,
-    WindowHandle, px, size,
+    App, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformAtlas, PlatformInput, PlatformTextSystem, Point, TestAppContext, Window, WindowHandle,
+    px, size,
 };
 use image::RgbaImage;
 use kade_app::scene::{self, Builtin, Driver, HostEvent, Input, State, TerminalEvent, Workspace};
@@ -18,10 +18,10 @@ use std::time::Duration;
 pub(super) const REFRESH: Duration = Duration::from_nanos(4_166_667);
 
 pub(super) struct Desktop {
-    pub(super) cx: HeadlessAppContext,
+    pub(super) cx: TestAppContext,
     pub(super) driver: Driver,
     pub(super) scale: f32,
-    atlas: Arc<dyn PlatformAtlas>,
+    atlas: Rc<dyn PlatformAtlas>,
     window: WindowHandle<Workspace>,
 }
 
@@ -37,13 +37,16 @@ impl Desktop {
     pub(super) fn open(text: Arc<dyn PlatformTextSystem>, theme: &str, scale: f32) -> Result<Self> {
         let atlas = Rc::new(OnceCell::new());
         let target = Rc::clone(&atlas);
-        let mut cx =
-            HeadlessAppContext::with_platform(text, Arc::new(kade_app::Icons), move || {
+        let mut cx = TestAppContext::builder()
+            .with_text_system(text)
+            .with_assets(Arc::new(kade_app::Icons))
+            .with_renderer_factory(move || {
                 let renderer =
                     gpui_platform::current_headless_renderer()?.context("no platform renderer")?;
                 target.get_or_init(|| renderer.sprite_atlas());
                 Ok(Some(renderer))
-            });
+            })
+            .build();
 
         cx.update(scene::prepare);
         let config = format!(
@@ -55,15 +58,16 @@ impl Desktop {
         );
         cx.update(|cx| scene::configure(&config, cx))?;
 
-        let window = cx.open_window(size(px(1136.), px(536.)), |window, cx| {
+        let window = cx.open_headless_window(size(px(1136.), px(536.)), |window, cx| {
             cx.new(|cx| scene::new(window, cx))
         })?;
-        cx.simulate_window_scale_factor_change(window.into(), scale);
+        gpui::VisualTestContext::from_window(window.into(), &cx)
+            .simulate_scale_factor_change(scale);
         cx.update_window(window.into(), |_, w, _| w.activate_window())?;
         cx.run_until_parked();
 
         let driver = cx.update(|cx| window.read(cx).map(|root| root.driver(cx)))?;
-        let atlas = Arc::clone(atlas.get().context("window has no sprite atlas")?);
+        let atlas = Rc::clone(atlas.get().context("window has no sprite atlas")?);
         let mut desk = Self {
             cx,
             driver,
@@ -85,18 +89,18 @@ impl Desktop {
         self.state()?.focus.context("no focused terminal")
     }
 
-    pub(super) fn reply(&mut self, pane: PaneId, event: HostEvent) -> Result<()> {
+    pub(super) fn reply(&self, pane: PaneId, event: HostEvent) -> Result<()> {
         self.cx.update(|cx| self.driver.apply(pane, event, cx))
     }
 
-    pub(super) fn output(&mut self, pane: PaneId, text: &str) -> Result<()> {
+    pub(super) fn output(&self, pane: PaneId, text: &str) -> Result<()> {
         self.reply(
             pane,
             HostEvent::Terminal(TerminalEvent::Output(text.as_bytes().to_vec())),
         )
     }
 
-    pub(super) fn drain(&mut self, pane: PaneId) -> Result<Vec<Input>> {
+    pub(super) fn drain(&self, pane: PaneId) -> Result<Vec<Input>> {
         self.cx.update(|cx| self.driver.drain(pane, cx))
     }
 
@@ -146,8 +150,8 @@ impl Desktop {
     }
 
     pub(super) fn draw(&mut self) -> Result<RgbaImage> {
-        self.dispatch(|_, w, cx| w.draw(cx).clear(cx))?;
-        self.cx.capture_screenshot(self.window.into())
+        self.dispatch(|_, w, cx| w.draw(cx))?;
+        crate::screenshot(&mut self.cx, self.window.into())
     }
 
     pub(super) fn tick(&mut self, delay: Duration) -> Result<RgbaImage> {

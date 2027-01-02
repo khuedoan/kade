@@ -152,7 +152,10 @@ fn activating_a_scene_preserves_its_motion_preference(cx: &mut TestAppContext) {
 fn the_terminal_and_find_share_a_private_clipboard(cx: &mut TestAppContext) {
     let mut window = Window::open(cx);
     window.cx.update(|_, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string("outside".into()));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("outside".into()),
+        );
     });
 
     window.command(Builtin::CopyBlockId);
@@ -164,7 +167,7 @@ fn the_terminal_and_find_share_a_private_clipboard(cx: &mut TestAppContext) {
         Some(scene_process("main").block.to_string())
     );
     window.cx.update(|_, cx| {
-        let platform = cx.read_from_clipboard().unwrap();
+        let platform = cx.read_clipboard(gpui::ClipboardKind::Standard).unwrap();
         assert_eq!(platform.text().as_deref(), Some("outside"));
     });
 }

@@ -32,11 +32,14 @@ pub(crate) trait FieldOwner: Sized + 'static {
     fn edit(&mut self, field: Self::Field, edit: Edit<'_>, cx: &mut Context<Self>);
 
     fn copy(&self, text: String, cx: &App) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string(text),
+        );
     }
 
     fn paste(&self, cx: &App) -> Option<String> {
-        cx.read_from_clipboard()?.text()
+        cx.read_clipboard(gpui::ClipboardKind::Standard)?.text()
     }
 }
 

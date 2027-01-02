@@ -50,22 +50,18 @@ check-display:
     nix develop .#test --command cargo exact \
         linux::wayland::window::presentation_state_tests::failure_tracks_whether_the_surface_has_presented \
         linux::wayland::window::presentation_state_tests::only_retry_states_require_presentation \
-        --lib -p kade-app -p gpui_platform_linux \
-        --features kade-app/visual-tests,kade-app/frame-trace -- --test-threads=1
+        --manifest-path .gpui/Cargo.toml --target-dir target/gpui-tests --lib -p gpui_platform_linux \
+        --no-default-features --features wayland,presentation-trace,test-support -- --test-threads=1
 
 [macos]
 check-display: cli
     nix develop .#test --command cargo exact \
         display::tests::adaptive_display_reports_its_fastest_interval_even_with_a_zero_mode \
-        display::tests::no_primary_screen_during_display_loss \
         display::tests::selected_fixed_mode_retains_fractional_rates \
-        window::display_recovery::tests::a_reparented_view_requires_a_live_owner_and_a_fresh_link \
-        window::display_recovery::tests::scale_mode_and_wake_notifications_use_the_final_display \
-        window::display_recovery::tests::wake_without_a_screen_waits_for_reconnection \
-        window::tests::display_backing_scale_tracks_the_window_without_a_screen \
+        window::tests::ns_rect_bounds_round_trip_across_screen_origins \
         window::tests::display_id_for_screen_handles_missing_metadata \
-        --lib -p kade-app -p gpui_platform_macos \
-        --features kade-app/visual-tests,kade-app/frame-trace -- --test-threads=1
+        --manifest-path .gpui/Cargo.toml --target-dir target/gpui-tests --lib -p gpui_platform_macos \
+        --no-default-features --features font-kit,runtime_shaders,presentation-trace,test-support -- --test-threads=1
     nix develop .#test --command cargo test --locked -p kade-app --features frame-trace --test macos
     nix develop .#test --command cargo test --locked -p kade-app --features visual-tests --test physical_shortcuts
 
@@ -73,10 +69,9 @@ check-display: cli
 check-metal:
     nix develop .#test --command cargo exact \
         drawable_request::tests::drawable_lifecycle \
-        drawable_request::tests::rebind_waits_for_old_metal_call_without_claiming_its_result \
         drawable_request::tests::request_only_when_the_scene_needs_a_drawable \
-        --lib -p kade-app -p gpui_platform_macos \
-        --features kade-app/visual-tests,kade-app/frame-trace -- --test-threads=1
+        --manifest-path .gpui/Cargo.toml --target-dir target/gpui-tests --lib -p gpui_platform_macos \
+        --no-default-features --features font-kit,runtime_shaders,presentation-trace,test-support -- --test-threads=1
 
 check-interactions: check-display
     nix develop .#test --command cargo test --locked -p kade-app --lib --bins --test interactions --features visual-tests

@@ -3,8 +3,8 @@
 use anyhow::{Result, ensure};
 use gpui::prelude::*;
 use gpui::{
-    App, HeadlessAppContext, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window, WindowHandle, point, px, size,
+    App, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PlatformInput, ScrollDelta, ScrollEvent, TestAppContext, Window, WindowHandle, point, px, size,
 };
 use image::RgbaImage;
 use kade_app::scene::{self, Builtin, Driver, HostEvent, TerminalEvent, Workspace};
@@ -21,16 +21,16 @@ pub(super) struct Tab {
 }
 
 pub(super) struct Overview<'app> {
-    pub(super) cx: &'app mut HeadlessAppContext,
+    pub(super) cx: &'app mut TestAppContext,
     window: WindowHandle<Workspace>,
     pub(super) driver: Driver,
     pub(super) tabs: Vec<Tab>,
 }
 
 impl<'app> Overview<'app> {
-    pub(super) fn try_new(cx: &'app mut HeadlessAppContext) -> Result<Self> {
+    pub(super) fn try_new(cx: &'app mut TestAppContext) -> Result<Self> {
         cx.update(|cx| scene::configure("return { theme = { mode = 'dark' } }", cx))?;
-        let window = cx.open_window(size(px(1320.), px(840.)), |window, cx| {
+        let window = cx.open_headless_window(size(px(1320.), px(840.)), |window, cx| {
             cx.new(|cx| scene::new(window, cx))
         })?;
         cx.run_until_parked();
@@ -101,7 +101,7 @@ impl<'app> Overview<'app> {
         })?
     }
 
-    pub(super) fn populate(&mut self, tab: Tab, i: usize) -> Result<()> {
+    pub(super) fn populate(&self, tab: Tab, i: usize) -> Result<()> {
         self.cx
             .update(|cx| self.driver.apply(tab.pane, HostEvent::Ready, cx))?;
         let line = format!("Tab {i:02}  \x1b[32mPASS\x1b[0m  waiting for events\r\n");
@@ -116,7 +116,7 @@ impl<'app> Overview<'app> {
         self.output(tab, rows.as_bytes())
     }
 
-    pub(super) fn output(&mut self, tab: Tab, bytes: &[u8]) -> Result<()> {
+    pub(super) fn output(&self, tab: Tab, bytes: &[u8]) -> Result<()> {
         let event = HostEvent::Terminal(TerminalEvent::Output(bytes.to_vec()));
         self.cx.update(|cx| self.driver.apply(tab.pane, event, cx))
     }
@@ -125,8 +125,8 @@ impl<'app> Overview<'app> {
         let viewport = size(px(width), px(height));
         self.in_window(|_, win, _| win.resize(viewport))?;
         // TestWindow::resize changes the bounds. Use its platform callback to deliver them.
-        self.cx
-            .simulate_window_scale_factor_change(self.window.into(), scale);
+        gpui::VisualTestContext::from_window(self.window.into(), self.cx)
+            .simulate_scale_factor_change(scale);
         self.cx.run_until_parked();
         ensure!(
             self.in_window(|_, win, _| win.viewport_size())? == viewport,
@@ -191,7 +191,7 @@ impl<'app> Overview<'app> {
 
     pub(super) fn draw(&mut self) -> Result<BTreeMap<WindowId, u64>> {
         self.cx.run_until_parked();
-        self.in_window(|_, win, cx| win.draw(cx).clear(cx))?;
+        self.in_window(|_, win, cx| win.draw(cx))?;
         self.cx.update(|cx| {
             self.window
                 .read(cx)
@@ -201,7 +201,7 @@ impl<'app> Overview<'app> {
 
     pub(super) fn frame(&mut self, name: &str) -> Result<Frame> {
         let paints = self.draw()?;
-        let image = self.cx.capture_screenshot(self.window.into())?;
+        let image = crate::screenshot(self.cx, self.window.into())?;
         if let Some(folder) = env::var_os("KADE_OVERVIEW_IMAGES") {
             image.save(PathBuf::from(folder).join(format!("{name}.png")))?;
         }
@@ -223,7 +223,7 @@ impl<'app> Overview<'app> {
             win.refresh();
         })?;
         let fresh = self.draw()?;
-        let reference = self.cx.capture_screenshot(self.window.into())?;
+        let reference = crate::screenshot(self.cx, self.window.into())?;
         ensure!(
             image == reference,
             "{name} differs from a full repaint with independent line layers"

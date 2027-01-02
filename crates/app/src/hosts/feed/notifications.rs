@@ -85,13 +85,13 @@ fn a_question_and_an_error_arrive_just_after_another_program_finishes(cx: &mut T
     let host = background_host(cx);
     report(cx, &host, vec![row("main", Working), row("job", Working)]);
     report(cx, &host, vec![row("main", Done), row("job", Working)]);
-    assert_eq!(cx.shown_system_notifications().len(), 1);
+    assert_eq!(cx.platform().shown_system_notifications().len(), 1);
 
-    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.advance_clock(Duration::from_secs(5));
     report(cx, &host, vec![row("main", Done), row("job", Blocked)]);
     report(cx, &host, vec![row("main", Done), row("job", Error)]);
 
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     let bodies: Vec<_> = shown.iter().map(|notice| notice.body.as_str()).collect();
     assert_eq!(
         bodies,
@@ -110,12 +110,12 @@ fn a_single_report_delivers_both_urgent_changes_and_limits_each_repeat(cx: &mut 
     let host = background_host(cx);
     report(cx, &host, vec![]);
     report(cx, &host, vec![row("main", Blocked), row("job", Error)]);
-    assert_eq!(cx.shown_system_notifications().len(), 2);
+    assert_eq!(cx.platform().shown_system_notifications().len(), 2);
     report(cx, &host, vec![row("main", Blocked), row("job", Blocked)]);
     report(cx, &host, vec![row("main", Working), row("job", Working)]);
     report(cx, &host, vec![row("main", Blocked), row("job", Error)]);
 
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     assert_eq!(shown.len(), 3);
     assert_eq!(shown[0].body, "Program needs attention");
     assert_eq!(shown[1].body, "Program reported an error");
@@ -129,11 +129,11 @@ fn ordinary_changes_in_a_single_report_share_the_host_limit(cx: &mut TestAppCont
     let host = background_host(cx);
     report(cx, &host, vec![row("main", Working), row("job", Working)]);
     report(cx, &host, vec![row("main", Done), row("job", Done)]);
-    assert_eq!(cx.shown_system_notifications().len(), 1);
-    cx.executor().advance_clock(Duration::from_secs(11));
+    assert_eq!(cx.platform().shown_system_notifications().len(), 1);
+    cx.advance_clock(Duration::from_secs(11));
     report(cx, &host, vec![row("main", Working), row("job", Working)]);
     report(cx, &host, vec![row("main", Done), row("job", Blocked)]);
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     assert_eq!(shown.len(), 2);
     assert_eq!(shown[1].body, "Program needs attention");
 }
@@ -152,23 +152,23 @@ fn a_terminal_notice_and_an_error_limit_ordinary_alerts_on_the_host(cx: &mut Tes
     report(cx, &host, vec![]);
     terminal(cx);
     report(cx, &host, vec![row("job", Done)]);
-    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.advance_clock(Duration::from_secs(5));
     report(cx, &host, vec![row("job", Error)]);
-    cx.executor().advance_clock(Duration::from_millis(9_999));
+    cx.advance_clock(Duration::from_millis(9_999));
     terminal(cx);
     report(cx, &host, vec![row("job", Done)]);
     report(cx, &host, vec![row("job", Error)]);
-    assert_eq!(cx.shown_system_notifications().len(), 2);
-    cx.executor().advance_clock(Duration::from_millis(1));
+    assert_eq!(cx.platform().shown_system_notifications().len(), 2);
+    cx.advance_clock(Duration::from_millis(1));
     terminal(cx);
 
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     let bodies: Vec<_> = shown.iter().map(|notice| notice.body.as_str()).collect();
     assert_eq!(bodies, ["Hello", "Program reported an error", "Hello"]);
 
     report(cx, &host, vec![row("job", Working)]);
     report(cx, &host, vec![row("job", Error)]);
-    assert_eq!(cx.shown_system_notifications().len(), 4);
+    assert_eq!(cx.platform().shown_system_notifications().len(), 4);
 }
 
 #[gpui::test]
@@ -193,12 +193,12 @@ fn quiet_changes_stay_quiet_when_notifications_resume(cx: &mut TestAppContext) {
     host.update(cx, |app, _| app.workspace.toggle_tabs_mute(&[MAIN_WINDOW]));
     report(cx, &host, vec![row("main", Error)]);
     assert_eq!(
-        cx.shown_system_notifications(),
+        cx.platform().shown_system_notifications(),
         [] as [SystemNotification; 0]
     );
 
     report(cx, &host, vec![row("main", Blocked)]);
-    assert_eq!(cx.shown_system_notifications().len(), 1);
+    assert_eq!(cx.platform().shown_system_notifications().len(), 1);
 }
 
 #[gpui::test]
@@ -206,9 +206,9 @@ fn dismissal_and_reconnect_do_not_replay_old_alerts(cx: &mut TestAppContext) {
     let host = background_host(cx);
     report(cx, &host, vec![]);
     report(cx, &host, vec![row("job", Blocked)]);
-    let tag = cx.shown_system_notifications()[0].tag.clone();
+    let tag = cx.platform().shown_system_notifications()[0].tag.clone();
     cx.update(|cx| cx.dismiss_system_notification(&tag).detach());
-    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.advance_clock(Duration::from_secs(10));
     let mut question = row("job", Blocked);
     question.summary = "A new detail".into();
     report(cx, &host, vec![question]);
@@ -219,15 +219,15 @@ fn dismissal_and_reconnect_do_not_replay_old_alerts(cx: &mut TestAppContext) {
     });
     report(cx, &host, vec![row("main", Error)]);
     report(cx, &host, vec![row("main", Error), row("job", Blocked)]);
-    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.advance_clock(Duration::from_secs(10));
     assert_eq!(
-        cx.delivered_system_notifications(),
+        cx.platform().delivered_system_notifications(),
         [] as [SystemNotification; 0]
     );
-    assert_eq!(cx.shown_system_notifications().len(), 1);
+    assert_eq!(cx.platform().shown_system_notifications().len(), 1);
 
     report(cx, &host, vec![row("main", Blocked)]);
-    assert_eq!(cx.shown_system_notifications().len(), 2);
+    assert_eq!(cx.platform().shown_system_notifications().len(), 2);
 }
 
 #[gpui::test]
@@ -238,7 +238,7 @@ fn an_exited_pane_cannot_hide_a_live_error_before_the_catalog_catches_up(cx: &mu
         app.remove_exited_pane(app.workspace.focused_pane().unwrap(), cx);
     });
     report(cx, &host, vec![row("main", Blocked), row("job", Error)]);
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].body, "Program reported an error");
 }
@@ -260,7 +260,7 @@ fn a_new_process_in_the_same_pane_has_its_own_limit(cx: &mut TestAppContext) {
     });
     report(cx, &host, vec![row("job", Error)]);
     report(cx, &host, vec![replacement]);
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     assert_eq!(shown.len(), 2);
     assert_ne!(shown[0].tag, shown[1].tag);
     assert_eq!(shown[1].body, "Program needs attention");
@@ -277,22 +277,22 @@ fn the_next_host_owner_keeps_the_tag_and_repeat_limits(cx: &mut TestAppContext) 
         report(cx, host, vec![]);
         report(cx, host, vec![row("main", Blocked)]);
     }
-    assert_eq!(cx.shown_system_notifications().len(), 1);
+    assert_eq!(cx.platform().shown_system_notifications().len(), 1);
 
     owner.update(cx, |app, cx| app.transfer_host_events(next.clone(), cx));
     cx.run_until_parked();
     report(cx, &next, vec![row("main", Working)]);
     report(cx, &next, vec![row("main", Blocked)]);
     report(cx, &next, vec![row("main", Error)]);
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     assert_eq!(shown.len(), 2);
     assert_eq!(shown[0].tag, shown[1].tag);
     assert_eq!(shown[1].body, "Program reported an error");
 
     window.update(|w, _| w.activate_window());
-    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.advance_clock(Duration::from_secs(10));
     report(cx, &next, vec![row("main", Blocked)]);
     window.deactivate_window();
     report(cx, &next, vec![row("main", Blocked)]);
-    assert_eq!(cx.shown_system_notifications().len(), 2);
+    assert_eq!(cx.platform().shown_system_notifications().len(), 2);
 }

@@ -114,7 +114,7 @@ fn windows(cx: &mut TestAppContext) -> Windows {
 #[cfg(debug_assertions)]
 fn labels(window: &mut VisualTestContext) -> BTreeMap<String, String> {
     window.update(|w, cx| {
-        w.draw(cx).clear(cx);
+        w.draw(cx);
         let json = w.debug_a11y_tree_json().expect("active accessibility tree");
         let tree: serde_json::Value = serde_json::from_str(&json).expect("accessibility tree JSON");
         tree["nodes"]
@@ -250,15 +250,15 @@ fn the_alert_owner_honors_mute_before_it_opens_the_tab(cx: &mut TestAppContext) 
     owner.update(cx, |app, cx| app.show_host_terminal_notice(&notice, cx));
     report(cx, &owner, vec![row("job", Blocked)]);
     assert!(
-        cx.shown_system_notifications().is_empty(),
+        cx.platform().shown_system_notifications().is_empty(),
         "{:?}",
-        cx.shown_system_notifications()
+        cx.platform().shown_system_notifications()
     );
 
     assert!(run(cx, &second, Builtin::UnmuteTab));
     owner.update(cx, |app, cx| app.show_host_terminal_notice(&notice, cx));
     report(cx, &owner, vec![row("job", Error)]);
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     assert_eq!(
         shown.iter().map(|n| n.body.as_str()).collect::<Vec<_>>(),
         ["Build", "Program reported an error"]
@@ -268,7 +268,7 @@ fn the_alert_owner_honors_mute_before_it_opens_the_tab(cx: &mut TestAppContext) 
 fn job_alert(cx: &mut TestAppContext, owner: &Entity<Desktop>) -> gpui::SharedString {
     report(cx, owner, vec![row("job", Working)]);
     report(cx, owner, vec![row("job", Blocked)]);
-    let shown = cx.shown_system_notifications();
+    let shown = cx.platform().shown_system_notifications();
     assert_eq!(shown.len(), 1, "one alert for the blocked job");
     shown[0].tag.clone()
 }
@@ -294,7 +294,7 @@ fn click_job_alert(cx: &TestAppContext, tag: &str, expected: &Entity<Desktop>) {
 #[gpui::test]
 fn an_alert_opens_the_window_already_showing_the_reporting_pane(cx: &mut TestAppContext) {
     let Windows { owner, second, .. } = windows(cx);
-    window(cx, &second).update(|w, cx| w.draw(cx).clear(cx));
+    window(cx, &second).update(gpui::Window::draw);
     let tag = job_alert(cx, &owner);
     window(cx, &owner).update(|w, _| w.activate_window());
     cx.run_until_parked();
@@ -313,7 +313,7 @@ fn an_alert_prefers_the_front_window_when_both_show_the_pane(cx: &mut TestAppCon
     assert!(run(cx, &owner, Command::OpenTab(test_tab("job"))));
     for view in [&owner, &second] {
         window(cx, view).update(|w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
             w.activate_window();
         });
         cx.run_until_parked();
@@ -331,7 +331,7 @@ fn an_alert_skips_an_unrelated_host_feed_with_the_same_ids(cx: &mut TestAppConte
     let tag = job_alert(cx, &owner);
     let unrelated = windows(cx);
     window(cx, &unrelated.second).update(|w, cx| {
-        w.draw(cx).clear(cx);
+        w.draw(cx);
         w.activate_window();
     });
     click_job_alert(cx, &tag, &second);
@@ -340,7 +340,7 @@ fn an_alert_skips_an_unrelated_host_feed_with_the_same_ids(cx: &mut TestAppConte
 #[gpui::test]
 fn an_alert_uses_the_front_window_if_no_view_shows_the_pane(cx: &mut TestAppContext) {
     let Windows { owner, second, .. } = windows(cx);
-    window(cx, &second).update(|w, cx| w.draw(cx).clear(cx));
+    window(cx, &second).update(gpui::Window::draw);
     let tag = job_alert(cx, &owner);
     assert!(run(cx, &second, Command::OpenTab(MAIN_WINDOW)));
     window(cx, &second).update(|w, _| w.activate_window());
@@ -375,7 +375,7 @@ fn an_alert_uses_the_owner_after_the_other_window_closes(cx: &mut TestAppContext
 #[gpui::test]
 fn a_stale_alert_cannot_activate_a_window_still_showing_the_old_process(cx: &mut TestAppContext) {
     let Windows { owner, second, .. } = windows(cx);
-    window(cx, &second).update(|w, cx| w.draw(cx).clear(cx));
+    window(cx, &second).update(gpui::Window::draw);
     let tag = job_alert(cx, &owner);
     change_terminals(cx, &owner, |terminals| {
         let job = terminals

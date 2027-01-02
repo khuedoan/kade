@@ -47,7 +47,7 @@ mod appkit {
         cx.run_until_parked();
         let driver = window.update(&mut cx, |workspace, _, cx| workspace.driver(cx))?;
         let view = cx.update_window(window.into(), |_, window, cx| -> Result<_> {
-            window.draw(cx).clear(cx);
+            window.draw(cx);
             let handle = window.window_handle().ok().context("Fixture handle")?;
             let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
                 anyhow::bail!("Expected an AppKit window")
@@ -130,7 +130,7 @@ mod appkit {
         })?;
         cx.run_until_parked();
         cx.update_window(window, |_, w, cx| {
-            w.draw(cx).clear(cx);
+            w.draw(cx);
             ensure!(
                 w.focused(cx).is_some(),
                 "Fixture window needs keyboard focus"
@@ -150,7 +150,7 @@ mod appkit {
             cx.run_until_parked();
             cx.update_window(window, |_, w, cx| {
                 w.refresh();
-                w.draw(cx).clear(cx);
+                w.draw(cx);
                 driver.state(w, cx).find
             })
         };

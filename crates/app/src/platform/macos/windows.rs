@@ -3,7 +3,7 @@ use crate::actions::shortcuts::Shortcuts;
 use crate::connection::Host;
 use crate::hosts::{self, HostDeck, RemoteConnections, WindowSpec};
 use crate::scene;
-use gpui::{App, OwnedMenuItem, TestAppContext, VisualTestContext, WindowHandle, px, size};
+use gpui::{App, MenuItem, TestAppContext, VisualTestContext, WindowHandle, px, size};
 use kade_client::connection::{Access, ClientPool};
 use std::cell::Cell;
 use std::process::Command;
@@ -21,10 +21,7 @@ fn local() -> Host {
 
 fn open(cx: &mut TestAppContext, requests: Vec<WindowSpec>) -> Workspace {
     let task = cx.update(|cx| HostDeck::open_windows(cx, requests));
-    let root = cx
-        .foreground_executor()
-        .block_test(task)
-        .expect("open workspaces");
+    let root = cx.driver().block_on(task).expect("open workspaces");
     root.update(cx, |_, w, _| w.activate_window())
         .expect("focus workspace");
     cx.run_until_parked();
@@ -68,7 +65,7 @@ fn choose(label: &str, cx: &mut App) {
         .into_iter()
         .flat_map(|m| m.items)
         .find_map(|item| match item {
-            OwnedMenuItem::Action { name, action, .. } if name == label => Some(action),
+            MenuItem::Action { name, action, .. } if name == label => Some(action),
             _ => None,
         })
         .expect("a registered menu action");
@@ -82,7 +79,7 @@ fn choose(label: &str, cx: &mut App) {
 fn restore_group(cx: &mut TestAppContext) {
     let root = open(cx, vec![WindowSpec::new(vec![(local(), None)])]);
     let expected = size(px(918.), px(561.));
-    cx.simulate_window_resize(root.into(), expected);
+    VisualTestContext::from_window(root.into(), cx).simulate_resize(expected);
     cx.simulate_keystrokes(root.into(), "cmd-shift-n");
     cx.run_until_parked();
     let both = windows(cx);
@@ -94,7 +91,7 @@ fn restore_group(cx: &mut TestAppContext) {
     other
         .update(cx, |_, w, _| w.toggle_fullscreen())
         .expect("enter full screen");
-    cx.simulate_window_resize(other.into(), size(px(831.), px(517.)));
+    VisualTestContext::from_window(other.into(), cx).simulate_resize(size(px(831.), px(517.)));
     cx.run_until_parked();
     let snapshot = saved();
     assert_eq!(snapshot.len(), 2, "save both open windows");
@@ -174,7 +171,7 @@ fn workspace_windows(cx: &mut TestAppContext) {
         return;
     };
     assert_eq!(env::current_dir().unwrap().as_os_str(), home);
-    cx.executor().allow_parking();
+    cx.scheduler().allow_parking();
     cx.update(|cx| {
         scene::prepare(cx);
         cx.set_global(RemoteConnections::new(

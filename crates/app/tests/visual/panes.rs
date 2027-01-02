@@ -7,15 +7,15 @@ mod sidebar;
 use anyhow::{Context as _, Result, ensure};
 use fixture::Split;
 use gpui::{
-    HeadlessAppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
-    ScrollDelta, ScrollEvent, point, px,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
+    ScrollEvent, TestAppContext, point, px,
 };
 use kade_app::scene::{self, Builtin, HostEvent, TerminalEvent};
 use kade_config::commands::Direction;
 use kade_protocol::api::window::SplitDirection;
 use std::time::Duration;
 
-pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
+pub(super) fn run(cx: &mut TestAppContext) -> Result<()> {
     focused_preview(cx)?;
     let mut view = Split::try_new(cx)?;
     updates(&mut view)?;
@@ -29,7 +29,7 @@ pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
     picker::run(cx)
 }
 
-fn focused_preview(cx: &mut HeadlessAppContext) -> Result<()> {
+fn focused_preview(cx: &mut TestAppContext) -> Result<()> {
     let mut view = Split::try_new(cx)?;
     view.command(Builtin::TabOverview)?;
     let initial = view.observe("overview-split")?.image;

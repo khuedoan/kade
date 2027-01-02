@@ -4,7 +4,7 @@ use super::{Builtin, REFRESH, Workspace, file_panes};
 use crate::actions::Page;
 use crate::actions::shortcuts::Shortcuts;
 use crate::platform::macos;
-use gpui::{OwnedMenuItem, TestAppContext};
+use gpui::{MenuItem, TestAppContext};
 use kade_protocol::api::client::prompt::{ClientPrompt, PromptAnswer};
 
 fn with_menus(cx: &mut TestAppContext) -> Workspace {
@@ -29,7 +29,7 @@ pub(super) fn choose(desk: &mut Workspace, label: &str) {
             .into_iter()
             .flat_map(|menu| menu.items)
             .find_map(|item| match item {
-                OwnedMenuItem::Action { name, action, .. } if name == label => Some(action),
+                MenuItem::Action { name, action, .. } if name == label => Some(action),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("missing menu item {label}"));

@@ -139,7 +139,7 @@ impl Sidebar {
                 return None;
             }
         }
-        let delta = event.delta.pixel_delta(px(1.));
+        let delta = event.delta.pixel_delta(px(1.), gpui::Size::default());
         if delta.y.abs() >= delta.x.abs() && delta.y != px(0.) {
             self.compact_pan = None;
             return None;
@@ -164,7 +164,7 @@ impl Sidebar {
             self.cancel_swipe();
         }
 
-        let delta = event.delta.pixel_delta(px(18.));
+        let delta = event.delta.pixel_delta(px(18.), gpui::Size::default());
         if event.touch_phase == TouchPhase::Cancelled
             || event.shift
             || delta.x.abs() <= delta.y.abs() * 1.5

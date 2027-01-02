@@ -16,7 +16,7 @@ pub(crate) fn input(cx: &mut VisualTestContext) -> Box<dyn InputHandler> {
     cx.update(|window, cx| {
         cx.set_global(Capture::default());
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         cx.remove_global::<Capture>()
             .0
             .into_inner()

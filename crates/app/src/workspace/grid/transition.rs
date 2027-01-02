@@ -123,7 +123,6 @@ mod tests {
         use crate::workspace::grid::PaneClock;
 
         let clock = cx.update(PaneClock::new);
-        let executor = cx.executor();
         let workspace = PaneBounds::new(1120, 720);
 
         for reply in [19, 20, 21] {
@@ -144,7 +143,7 @@ mod tests {
                 let waiting = frame.waiting(&zoom, now, |id| id == editor && elapsed < reply);
                 assert_eq!(waiting, elapsed < reply.min(20));
 
-                executor.advance_clock(Duration::from_millis(1));
+                cx.advance_clock(Duration::from_millis(1));
             }
         }
     }

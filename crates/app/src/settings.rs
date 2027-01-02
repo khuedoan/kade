@@ -14,7 +14,6 @@ use kade_config::commands::Invocation;
 use kade_config::theme::{MAX_FONT_SIZE, MIN_FONT_SIZE, TerminalColors, Theme};
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::Result;
 use gpui::{App, Context, FontFallbacks, FontFeatures, Global, Window};
@@ -335,11 +334,10 @@ fn metrics_at_size(terminal: &kade_config::Terminal, zoom: Option<i32>) -> compo
     }
 
     if let Some(enabled) = terminal.ligatures {
-        let features = ["calt", "liga", "clig"]
-            .into_iter()
-            .map(|tag| (tag.to_owned(), u32::from(enabled)))
-            .collect();
-        metrics.font.features = FontFeatures(Arc::new(features));
+        metrics.font.features = FontFeatures::new(
+            [*b"calt", *b"liga", *b"clig"]
+                .map(|tag| (gpui::FontFeatureTag::expect_valid(tag), u32::from(enabled))),
+        );
     }
 
     let scaled = |value: f32| (value * scale).clamp(1., 120.);

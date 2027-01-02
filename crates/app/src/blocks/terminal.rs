@@ -220,7 +220,13 @@ impl Emulator {
         }
 
         let height = self.metrics.line_height;
-        let delta = event.delta.pixel_delta(px(height));
+        let delta = event.delta.pixel_delta(
+            px(height),
+            input_bounds.map_or_else(
+                || self.last_frame().grid_pixels(&self.metrics),
+                |bounds| bounds.size,
+            ),
+        );
         if matches!(
             event.touch_phase,
             TouchPhase::Started | TouchPhase::Cancelled
@@ -241,7 +247,7 @@ impl Emulator {
             && let Some(mode) = self.wheel_mode()?
         {
             let lines = match event.delta {
-                ScrollDelta::Pixels(_) => {
+                ScrollDelta::Pixels(_) | ScrollDelta::Pages(_) => {
                     let total = self
                         .wheel_remainder
                         .filter(|(previous, rest)| {

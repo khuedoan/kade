@@ -86,7 +86,7 @@ mod tests {
         let _observer = cx.update(|app| app.observe(&wake, move |_, _| count.set(count.get() + 1)));
 
         for (seconds, expected) in [(59, 0), (1, 1), (1, 1)] {
-            clock.advance_clock(Duration::from_secs(seconds));
+            cx.advance_clock(Duration::from_secs(seconds));
             cx.run_until_parked();
             assert_eq!(notifications.get(), expected);
         }

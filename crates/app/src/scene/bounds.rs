@@ -64,9 +64,9 @@ impl Workspace {
     }
 
     fn refresh(&mut self, delay: Duration) {
-        self.cx.executor().advance_clock(delay);
+        self.cx.advance_clock(delay);
         self.cx.run_until_parked();
-        self.cx.update(|window, cx| window.draw(cx).clear(cx));
+        self.cx.update(gpui::Window::draw);
     }
 
     fn state(&mut self) -> State {
@@ -441,10 +441,10 @@ fn the_tab_list_replays_until_accessibility_is_active(cx: &mut TestAppContext) {
         drop(root.read(cx).take_surface_paints(cx));
 
         window.refresh();
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert!(root.read(cx).take_surface_paints(cx).tab_lists > 0);
 
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         assert_eq!(root.read(cx).take_surface_paints(cx).tab_lists, 0);
     });
 }
@@ -455,7 +455,7 @@ fn accessible_nodes(desk: &mut Workspace, repaint: bool) -> serde_json::Value {
             window.refresh();
         }
 
-        window.draw(cx).clear(cx);
+        window.draw(cx);
         window
             .debug_a11y_tree_json()
             .expect("accessibility enabled")

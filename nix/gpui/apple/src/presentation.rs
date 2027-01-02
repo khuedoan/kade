@@ -109,7 +109,7 @@ pub(crate) fn reads_pixels() -> bool {
         .is_some_and(|r| r.options.marker.is_some() || r.options.probe.is_some())
 }
 
-pub(crate) fn refresh(link: &CADisplayLink) {
+pub fn refresh(link: &CADisplayLink) {
     if let Some(recorder) = TRACE.get() {
         let callback = Instant::now();
         let clock = HostClock::sample();

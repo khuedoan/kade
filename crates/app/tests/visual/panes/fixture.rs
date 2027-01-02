@@ -3,7 +3,7 @@
 use anyhow::{Context as _, Result, ensure};
 use gpui::prelude::*;
 use gpui::{
-    App, HeadlessAppContext, KeyUpEvent, Keystroke, PlatformInput, Window, WindowHandle, px, size,
+    App, KeyUpEvent, Keystroke, PlatformInput, TestAppContext, Window, WindowHandle, px, size,
 };
 use image::RgbaImage;
 use kade_app::scene::{
@@ -16,7 +16,7 @@ use std::env;
 use std::path::PathBuf;
 
 pub(super) struct Split<'app> {
-    pub(super) cx: &'app mut HeadlessAppContext,
+    pub(super) cx: &'app mut TestAppContext,
     window: WindowHandle<Workspace>,
     pub(super) driver: Driver,
     pub(super) left: PaneId,
@@ -24,11 +24,11 @@ pub(super) struct Split<'app> {
 }
 
 impl<'app> Split<'app> {
-    pub(super) fn try_new(cx: &'app mut HeadlessAppContext) -> Result<Self> {
+    pub(super) fn try_new(cx: &'app mut TestAppContext) -> Result<Self> {
         use std::fmt::Write as _;
 
         cx.update(|cx| scene::configure("return { theme = { mode = 'dark' } }", cx))?;
-        let window = cx.open_window(size(px(1250.), px(708.)), |window, cx| {
+        let window = cx.open_headless_window(size(px(1250.), px(708.)), |window, cx| {
             cx.new(|cx| scene::new(window, cx))
         })?;
         cx.run_until_parked();
@@ -118,9 +118,9 @@ impl<'app> Split<'app> {
         self.in_window(|driver, window, cx| driver.command(action, window, cx))
     }
 
-    pub(super) fn scale(&mut self, scale: f32) {
-        self.cx
-            .simulate_window_scale_factor_change(self.window.into(), scale);
+    pub(super) fn scale(&self, scale: f32) {
+        gpui::VisualTestContext::from_window(self.window.into(), self.cx)
+            .simulate_scale_factor_change(scale);
     }
 
     pub(super) fn mark(&mut self, text: &str) -> Result<()> {
@@ -168,18 +168,18 @@ impl<'app> Split<'app> {
         self.output(self.right, key.as_bytes())
     }
 
-    pub(super) fn send(&mut self, pane: PaneId, event: TerminalEvent) -> Result<()> {
+    pub(super) fn send(&self, pane: PaneId, event: TerminalEvent) -> Result<()> {
         self.cx
             .update(|cx| self.driver.apply(pane, HostEvent::Terminal(event), cx))
     }
 
-    pub(super) fn output(&mut self, pane: PaneId, bytes: &[u8]) -> Result<()> {
+    pub(super) fn output(&self, pane: PaneId, bytes: &[u8]) -> Result<()> {
         self.send(pane, TerminalEvent::Output(bytes.to_vec()))
     }
 
     fn draw(&mut self) -> Result<SurfacePaints> {
         self.cx.run_until_parked();
-        self.in_window(|_, win, cx| win.draw(cx).clear(cx))?;
+        self.in_window(|_, win, cx| win.draw(cx))?;
         self.cx.update(|cx| {
             self.window
                 .read(cx)
@@ -191,7 +191,7 @@ impl<'app> Split<'app> {
     // under the pointer between MouseDown and MouseUp. Observe without resetting.
     pub(super) fn observe(&mut self, name: &str) -> Result<Frame> {
         let paints = self.draw()?;
-        let image = self.cx.capture_screenshot(self.window.into())?;
+        let image = crate::screenshot(self.cx, self.window.into())?;
         if let Some(folder) = env::var_os("KADE_SURFACE_IMAGES") {
             image.save(PathBuf::from(folder).join(format!("{name}.png")))?;
         }
@@ -207,7 +207,7 @@ impl<'app> Split<'app> {
             win.refresh();
         })?;
         let fresh = self.draw()?;
-        let reference = self.cx.capture_screenshot(self.window.into())?;
+        let reference = crate::screenshot(self.cx, self.window.into())?;
         ensure!(frame.image == reference, "{name} differs from a fresh draw");
         ensure!(!fresh.panes.is_empty(), "{name} rendered no panes");
         if frame.paints.tab_lists > 0 {

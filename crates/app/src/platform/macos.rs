@@ -417,7 +417,7 @@ mod tests {
         let mut missing = Vec::new();
 
         for item in menus.into_iter().flat_map(|menu| menu.items) {
-            let gpui::OwnedMenuItem::Action { name, action, .. } = item else {
+            let MenuItem::Action { name, action, .. } = item else {
                 continue;
             };
             let Some(MenuCommand(command)) = action.as_any().downcast_ref() else {

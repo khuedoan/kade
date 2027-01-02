@@ -1,15 +1,5 @@
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -139,6 +139,7 @@
-     "UIGeometry",
-     "UIGestureRecognizer",
-     "UIPanGestureRecognizer",
-+    "UIPinchGestureRecognizer",
-     "UIScreenEdgePanGestureRecognizer",
-     "UIInterface",
-     "UIOpenURLContext",
---- a/src/ios/text_input.rs
-+++ b/src/ios/text_input.rs
+--- a/crates/gpui_platform_ios/src/ios/text_input.rs
++++ b/crates/gpui_platform_ios/src/ios/text_input.rs
 @@ -136,6 +136,38 @@
      unsafe impl NSObjectProtocol for TextInputView {}
  
@@ -173,9 +163,9 @@
          let old_start = view.beginningOfDocument();
          let old_range = view.new_range(1..3);
          assert_eq!(view.validated_range(&old_range), Some(1..3));
---- a/src/ios/window.rs
-+++ b/src/ios/window.rs
-@@ -40,7 +40,8 @@
+--- a/crates/gpui_platform_ios/src/ios/window.rs
++++ b/crates/gpui_platform_ios/src/ios/window.rs
+@@ -38,7 +38,8 @@
  };
  use objc2_ui_kit::{
      UICornerConfiguration, UICornerRadius, UIEvent, UIGestureRecognizer,
@@ -185,10 +175,12 @@
      UIScreenEdgePanGestureRecognizer, UIScrollTypeMask, UITouch, UITraitCollection,
      UITraitEnvironment, UIUserInterfaceLayoutDirection, UIUserInterfaceStyle, UIView,
      UIViewAutoresizing, UIViewController, UIWindow, UIWindowScene,
-@@ -193,6 +194,35 @@
+@@ -188,6 +189,35 @@
+         fn handle_scroll(&self, recognizer: &UIPanGestureRecognizer) {
+             self.ivars()
                  .with_window(|window| window.handle_scroll(recognizer));
-         }
- 
++        }
++
 +        #[unsafe(method(handlePinch:))]
 +        fn handle_pinch(&self, recognizer: &UIPinchGestureRecognizer) {
 +            let phase = match recognizer.state() {
@@ -216,36 +208,20 @@
 +                };
 +                window.input_callback.with(|callback| callback(PlatformInput::Pinch(event)));
 +            });
-+        }
-+
-         #[unsafe(method(handleBackGesture:))]
-         fn handle_back_gesture(&self, recognizer: &UIScreenEdgePanGestureRecognizer) {
-             self.ivars()
-@@ -201,9 +231,12 @@
-     }
+         }
  
-     unsafe impl UIGestureRecognizerDelegate for MetalView {
--        // Only the back-gesture recognizer uses this view as its delegate.
-+        // UIKit also calls this selector on the hosting UIView for other recognizers.
-         #[unsafe(method(gestureRecognizerShouldBegin:))]
-         fn gesture_recognizer_should_begin(&self, recognizer: &UIGestureRecognizer) -> bool {
-+            if !recognizer.isKindOfClass(UIScreenEdgePanGestureRecognizer::class()) {
-+                return unsafe { msg_send![super(self), gestureRecognizerShouldBegin: recognizer] };
-+            }
-             self.ivars()
-                 .with_window(|window| window.begin_back_gesture(recognizer))
-                 .unwrap_or(false)
-@@ -283,7 +316,9 @@
-     keyboard_dismiss_touch: Cell<Option<KeyboardDismissTouch>>,
-     /// Where the back gesture an element claimed started, while it runs.
-     back_gesture_start: Cell<Option<Point<Pixels>>>,
+         #[unsafe(method(handleBackGesture:))]
+@@ -284,7 +314,9 @@
+     /// The window's back-gesture recognizer. The view answers for every recognizer attached
+     /// to it, so this identifies the one whose begin depends on an element's claim.
+     back_recognizer: Retained<UIScreenEdgePanGestureRecognizer>,
 +    pinch_center: Cell<Point<Pixels>>,
      keyboard_height: Cell<f32>,
 +    accessory_height: Cell<f32>,
      /// Current mouse position (from touch)
      mouse_position: Cell<Point<Pixels>>,
      /// Current modifiers
-@@ -374,6 +409,16 @@
+@@ -375,6 +407,16 @@
          scroll_recognizer.setAllowedTouchTypes(&NSArray::new());
          scroll_recognizer.setCancelsTouchesInView(false);
          view.addGestureRecognizer(&scroll_recognizer);
@@ -262,17 +238,17 @@
  
          // The leading-edge swipe is iOS's back gesture. The delegate lets it
          // begin only when an element claims it; it then cancels the touches it
-@@ -443,7 +488,9 @@
-             insets_changed_callback: CallbackSlot::default(),
+@@ -445,7 +487,9 @@
              keyboard_dismiss_touch: Cell::new(None),
              back_gesture_start: Cell::new(None),
+             back_recognizer,
 +            pinch_center: Cell::default(),
              keyboard_height: Cell::new(0.),
 +            accessory_height: Cell::new(0.),
              mouse_position: Cell::new(Point::default()),
              modifiers: Cell::new(Modifiers::default()),
              renderer: Mutex::new(renderer),
-@@ -671,7 +718,11 @@
+@@ -693,7 +737,11 @@
                  left: px(left),
              },
              ime: Edges {
@@ -285,9 +261,9 @@
                  ..Default::default()
              },
              corner_radii: self.display_corner_radii(),
-@@ -718,6 +769,23 @@
+@@ -755,6 +803,23 @@
  
-     pub fn hide_keyboard(&self) {
+     fn hide_keyboard(&self) {
          self.text_input_view.set_keyboard_visible(false);
 +    }
 +
@@ -309,3 +285,14 @@
      }
  
      pub(super) fn with_input_handler<R>(
+--- a/crates/gpui_platform_ios/Cargo.toml
++++ b/crates/gpui_platform_ios/Cargo.toml
+@@ -50,7 +50,7 @@
+ log.workspace = true
+ objc2.workspace = true
+ objc2-foundation = { workspace = true, features = ["NSThread", "NSOperation", "NSUserActivity", "block2"] }
+-objc2-ui-kit.workspace = true
++objc2-ui-kit = { workspace = true, features = ["UIPinchGestureRecognizer"] }
+ objc2-quartz-core = { workspace = true, features = ["CADisplayLink", "CAFrameRateRange", "CAMetalLayer"] }
+ objc2-core-foundation = { workspace = true, default-features = true }
+ parking_lot.workspace = true

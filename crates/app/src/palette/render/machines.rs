@@ -7,8 +7,8 @@ use crate::theme::Ui;
 use crate::workspace::WorkspaceView;
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, Div, RenderImage, Role, Transformation, Window, div, img,
-    percentage, px, rgb,
+    Animation, AnimationExt as _, Div, RenderImage, Role, Transformation, Window, div, img, px,
+    rgb, turns,
 };
 use kade_client::connection::hosts::HostKey;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ fn spinner(color: u32) -> impl IntoElement {
         Animation::new(Duration::from_millis(900))
             .repeat()
             .with_max_fps(30.),
-        |icon, turn| icon.with_transformation(Transformation::rotate(percentage(turn))),
+        |icon, turn| icon.with_transformation(Transformation::rotate(turns(turn))),
     )
 }
 

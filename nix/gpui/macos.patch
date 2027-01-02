@@ -1,51 +1,6 @@
---- a/src/display.rs
-+++ b/src/display.rs
-@@ -8,7 +8,7 @@
- use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, point, px, refresh_interval_from_hz, size};
- use objc2::{msg_send, rc::Retained, sel};
- use objc2_app_kit::NSScreen;
--use objc2_foundation::{NSObjectProtocol, ns_string};
-+use objc2_foundation::{NSArray, NSObjectProtocol, ns_string};
- use std::time::Duration;
- use uuid::Uuid;
- 
-@@ -25,23 +25,20 @@
- 
-     /// Get the primary screen - the one with the menu bar, and whose bottom left
-     /// corner is at the origin of the AppKit coordinate system.
--    pub fn primary() -> Self {
--        // Instead of iterating through all active systems displays via `all()` we use the first
--        // NSScreen and gets its CGDirectDisplayID, because we can't be sure that `CGGetActiveDisplayList`
--        // will always return a list of active displays (machine might be sleeping).
--        //
--        // The following is what Chromium does too:
--        //
--        // https://chromium.googlesource.com/chromium/src/+/66.0.3359.158/ui/display/mac/screen_mac.mm#56
-+    pub fn primary() -> Option<Self> {
-         let main_thread = main_thread_marker().expect("displays require the main thread");
--        let screens = NSScreen::screens(main_thread);
--        let screen = screens.firstObject().expect("no primary screen");
--        let screen_number = screen
-+        Self::primary_in(&NSScreen::screens(main_thread))
-+    }
-+
-+    fn primary_in(screens: &NSArray<NSScreen>) -> Option<Self> {
-+        // AppKit lists the primary screen first, even if Core Graphics has
-+        // not repopulated its active list. Both can be empty during sleep.
-+        let screen = screens.firstObject()?;
-+        let number = screen
-             .deviceDescription()
--            .objectForKey(ns_string!("NSScreenNumber"))
--            .map(|number| unsafe { msg_send![&*number, unsignedIntValue] })
--            .unwrap_or_default();
--        Self(screen_number)
-+            .objectForKey(ns_string!("NSScreenNumber"))?;
-+        // SAFETY: AppKit stores the display ID as an NSNumber.
-+        Some(Self(unsafe { msg_send![&*number, unsignedIntValue] }))
-     }
- 
-     /// Obtains an iterator over all currently active system displays.
-@@ -150,17 +147,42 @@
+--- a/crates/gpui_platform_macos/src/display.rs
++++ b/crates/gpui_platform_macos/src/display.rs
+@@ -152,17 +152,42 @@
      }
  
      fn refresh_interval(&self) -> Option<Duration> {
@@ -98,21 +53,15 @@
      }
  }
  
-@@ -180,3 +202,41 @@
+@@ -182,3 +207,35 @@
          })
      }
  }
 +
 +#[cfg(test)]
 +mod tests {
-+    use super::{MacDisplay, RefreshLimits, refresh_interval};
-+    use objc2_foundation::NSArray;
++    use super::{RefreshLimits, refresh_interval};
 +    use std::time::Duration;
-+
-+    #[test]
-+    fn no_primary_screen_during_display_loss() {
-+        assert!(MacDisplay::primary_in(&NSArray::new()).is_none());
-+    }
 +
 +    #[test]
 +    fn selected_fixed_mode_retains_fractional_rates() {
@@ -140,659 +89,111 @@
 +        assert_eq!(refresh_interval(Some(0.), None), None);
 +    }
 +}
---- a/src/gpui_platform_macos.rs
-+++ b/src/gpui_platform_macos.rs
-@@ -6,6 +6,7 @@
+--- a/crates/gpui_platform_macos/src/drawable_request.rs
++++ b/crates/gpui_platform_macos/src/drawable_request.rs
+@@ -88,7 +88,11 @@
  
- mod display;
- mod display_link;
-+mod drawable_request;
- mod events;
- mod keyboard;
- mod pasteboard;
-@@ -43,6 +44,8 @@
- pub(crate) use platform::*;
- pub(crate) use window::*;
- 
-+#[cfg(feature = "presentation-trace")]
-+pub use gpui_platform_apple::presentation;
- pub use platform::MacPlatform;
- 
- trait BoolExt {
---- a/src/platform.rs
-+++ b/src/platform.rs
-@@ -36,7 +36,7 @@
-     NSApplicationOcclusionState, NSControlStateValueOn, NSCursor, NSDocumentController,
-     NSEventModifierFlags, NSMenu, NSMenuItem, NSModalResponse, NSModalResponseOK, NSOpenPanel,
-     NSSavePanel, NSScroller, NSScrollerStyle, NSWorkspace, NSWorkspaceDidWakeNotification,
--    NSWorkspaceWillSleepNotification,
-+    NSWorkspaceScreensDidWakeNotification, NSWorkspaceWillSleepNotification,
- };
- use objc2_foundation::{
-     NSActivityOptions, NSArray, NSBundle, NSError, NSInteger, NSProcessInfo, NSString, NSURL,
-@@ -707,7 +707,7 @@
-     }
- 
-     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
--        Some(Rc::new(MacDisplay::primary()))
-+        Some(Rc::new(MacDisplay::primary()?))
-     }
- 
-     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
-@@ -1396,12 +1396,11 @@
-     }
- }
- 
--/// `observer` must be the app delegate, whose class declares `onSystemSleep:`
--/// and `onSystemWake:` (see `build_classes`).
-+/// The app delegate handles both system power and display wake notifications.
- fn register_system_power_observers(observer: &AnyObject) {
-     let center = NSWorkspace::sharedWorkspace().notificationCenter();
--    // SAFETY: both selectors are declared on the delegate class with the
--    // notification-handler signature these observers are invoked with.
-+    // SAFETY: build_classes declares all three notification selectors on
-+    // the app delegate with the signature NSNotificationCenter invokes.
-     unsafe {
-         center.addObserver_selector_name_object(
-             observer,
-@@ -1415,6 +1414,13 @@
-             Some(NSWorkspaceDidWakeNotification),
-             None,
-         );
-+        // Screens can wake while the machine itself stayed awake.
-+        center.addObserver_selector_name_object(
-+            observer,
-+            objc2::sel!(onScreenParametersChange:),
-+            Some(NSWorkspaceScreensDidWakeNotification),
-+            None,
-+        );
-     }
- }
- 
-@@ -1474,6 +1480,7 @@
- 
-     extern "C" fn on_screen_parameters_change(context: *mut c_void) {
-         let platform = unsafe { &*(context as *const MacPlatform) };
-+        MacWindow::displays_changed(platform.1);
-         let callback = platform.0.lock().on_displays_changed.take();
-         if let Some(mut callback) = callback {
-             callback();
-@@ -1522,6 +1529,7 @@
-     extern "C" fn on_system_wake(context: *mut c_void) {
-         // SAFETY: context is the MacPlatform pointer queued above.
-         let platform = unsafe { &*(context as *const MacPlatform) };
-+        MacWindow::displays_changed(platform.1);
-         let mut lock = platform.0.lock();
-         if let Some(mut callback) = lock.on_system_wake.take() {
-             drop(lock);
-@@ -1670,7 +1678,8 @@
-         actualStringLength: *mut usize,
-         unicodeString: *mut u16,
-     ) -> u32;
--    pub(super) fn LMGetKbdType() -> u16;
-+    pub(super) fn LMGetKbdType() -> u8;
-+    pub(super) fn KBGetLayoutType(keyboard_type: i16) -> u32;
-     pub(super) static kTISPropertyUnicodeKeyLayoutData: CFStringRef;
-     pub(super) static kTISPropertyInputSourceID: CFStringRef;
-     pub(super) static kTISPropertyLocalizedName: CFStringRef;
---- a/src/window.rs
-+++ b/src/window.rs
-@@ -1,3 +1,4 @@
-+use crate::drawable_request::{Acquired, DrawableRequest};
- use crate::{
-     BoolExt, MacDisplay, NSRange, NSStringExt, TISCopyCurrentKeyboardInputSource,
-     TISGetInputSourceProperty, WindowFrameSource, events::platform_input_from_native,
-@@ -10,7 +11,7 @@
- use gpui::{
-     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
-     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent,
--    KeybindingKeystroke, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-+    KeybindingKeystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-     MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay, PlatformFrameSignal,
-     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
-     RequestFrameOptions, SharedString, Size, SystemWindowTab, WindowAppearance,
-@@ -74,6 +75,7 @@
-     time::Duration,
- };
- 
-+mod display_recovery;
- mod native_views;
- 
- const WINDOW_STATE_IVAR: &CStr = c"windowState";
-@@ -199,6 +201,10 @@
- 
-             decl.add_protocol(AnyProtocol::get(c"CALayerDelegate").unwrap());
-             decl.add_method(
-+                sel!(viewDidMoveToWindow),
-+                display_recovery::moved_to_window as extern "C" fn(_, Sel),
-+            );
-+            decl.add_method(
-                 sel!(viewDidChangeBackingProperties),
-                 view_did_change_backing_properties as extern "C" fn(_, Sel),
-             );
-@@ -669,6 +675,9 @@
-     cursor_visible: Arc<AtomicBool>,
-     frame_source: FrameSource,
-     renderer: renderer::Renderer,
-+    drawer: Option<DrawableRequest>,
-+    binding: display_recovery::Binding,
-+    needs_presentation: bool,
-     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
-     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
-     activate_callback: Option<Box<dyn FnMut(bool)>>,
-@@ -692,7 +701,7 @@
-     pre_fullscreen_traffic_light_frames: Option<TrafficLightFrames>,
-     transparent_titlebar: bool,
-     previous_modifiers_changed_event: Option<PlatformInput>,
--    keystroke_for_do_command: Option<Keystroke>,
-+    key_down_for_do_command: Option<KeyDownEvent>,
-     do_command_handled: Option<bool>,
-     external_files_dragged: bool,
-     // Whether the next left-mouse click is also the focusing click.
-@@ -880,12 +889,22 @@
-         }
-     }
- 
-+    fn can_run_display_link(&self) -> bool {
-+        self.binding == display_recovery::Binding::Ready
-+            && !self.closed.load(Ordering::Acquire)
-+            && self.native_window().screen().is_some()
-+            && visibility(self) == WindowVisibility::Visible
-+    }
-+
-+    fn retire_display_link(&mut self) {
-+        if let Some(drawer) = &self.drawer {
-+            drawer.retire();
-+        }
-+        self.pause_display_link();
-+    }
-+
-     fn start_display_link(&mut self) {
--        if !self
--            .native_window()
--            .occlusionState()
--            .contains(NSWindowOcclusionState::Visible)
--        {
-+        if !self.can_run_display_link() {
-             self.stop_display_link();
-             return;
-         }
-@@ -910,6 +929,13 @@
-     }
- 
-     fn stop_display_link(&mut self) {
-+        if let Some(drawer) = &self.drawer {
-+            drawer.discard();
-+        }
-+        self.pause_display_link();
-+    }
-+
-+    fn pause_display_link(&mut self) {
-         match &mut self.frame_source {
-             FrameSource::View(link) => link.stop(),
-             FrameSource::DisplayLink(Some(frame_source)) => frame_source.stop(),
-@@ -1041,6 +1067,10 @@
-         marker: MainThreadMarker,
-     ) -> Result<Self> {
-         autoreleasepool(|_| unsafe {
-+            let display = display_id
-+                .and_then(MacDisplay::find_by_id)
-+                .or_else(MacDisplay::primary)
-+                .ok_or_else(|| anyhow::anyhow!("No display is available for this window"))?;
-             let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
-             let allows_automatic_window_tabbing = tabbing_identifier.is_some();
-             if allows_automatic_window_tabbing {
-@@ -1082,10 +1112,6 @@
-                     msg_send![PANEL_CLASS, alloc]
-                 }
-             };
--
--            let display = display_id
--                .and_then(MacDisplay::find_by_id)
--                .unwrap_or_else(MacDisplay::primary);
- 
-             let mut target_screen = None;
-             let screens = NSScreen::screens(marker);
-@@ -1173,6 +1199,13 @@
-                     Some(frames) => FrameSource::View(frames.clone()),
-                     None => FrameSource::DisplayLink(None),
-                 };
-+                #[cfg(feature = "presentation-trace")]
-+                if let Some(frames) = &frames {
-+                    frames.observe_refreshes(|target, selector| {
-+                        native_view_ptr.cast::<NSView>().as_ref()
-+                            .displayLinkWithTarget_selector(target, selector)
-+                    });
-+                }
-                 view_link = frames;
-                 Mutex::new(MacWindowState {
-                     handle,
-@@ -1186,6 +1219,9 @@
-                     cursor_visible,
-                     frame_source,
-                     renderer,
-+                    drawer: view_link.as_ref().and_then(|_| DrawableRequest::for_window()),
-+                    binding: display_recovery::Binding::default(),
-+                    needs_presentation: false,
-                     request_frame_callback: None,
-                     event_callback: None,
-                     activate_callback: None,
-@@ -1211,7 +1247,7 @@
-                         .as_ref()
-                         .is_none_or(|titlebar| titlebar.appears_transparent),
-                     previous_modifiers_changed_event: None,
--                    keystroke_for_do_command: None,
-+                    key_down_for_do_command: None,
-                     do_command_handled: None,
-                     external_files_dragged: false,
-                     first_mouse: false,
-@@ -1462,6 +1498,56 @@
-     }
- }
- 
-+enum DrawOutcome {
-+    Submitted(native_views::Layout),
-+    Deferred,
-+    Discarded,
-+}
-+
-+impl MacWindowState {
-+    fn submit_scene(&mut self, scene: &gpui::Scene) -> DrawOutcome {
-+        #[cfg(feature = "presentation-trace")]
-+        let mut trace = crate::presentation::Attempt::begin();
-+        // A pending screen change owns the next presentation. The old
-+        // drawable size and display link can both be invalid in this turn.
-+        if self.binding != display_recovery::Binding::Ready {
+     impl Acquisition {
+         pub(super) fn run(mut self) {
+-            self.result = self.layer.0.nextDrawable().map(AcquiredDrawable);
 +            #[cfg(feature = "presentation-trace")]
-+            trace.defer();
-+            return DrawOutcome::Deferred;
-+        }
-+        let acquired = match &self.drawer {
-+            Some(drawer) => drawer.for_draw(&self.renderer, &self.background_executor),
-+            None => Acquired::Synchronous,
-+        };
-+        let drawable = match acquired {
-+            Acquired::Drawable(drawable) => Some(drawable),
-+            Acquired::Synchronous => None,
-+            Acquired::Pending => {
-+                #[cfg(feature = "presentation-trace")]
-+                trace.defer();
-+                return DrawOutcome::Deferred;
-+            }
-+            Acquired::Failed => {
-+                log::error!("failed to retrieve next drawable");
-+                return DrawOutcome::Discarded;
-+            }
-+        };
++            let drawable = crate::presentation::acquire(&self.layer.0, true);
++            #[cfg(not(feature = "presentation-trace"))]
++            let drawable = self.layer.0.nextDrawable();
++            self.result = drawable.map(AcquiredDrawable);
+         }
+ 
+         #[cfg(test)]
+@@ -259,12 +263,35 @@
+ use mailbox::Mailbox;
+ 
+ #[derive(Default)]
++enum Schedule {
++    Synchronous,
++    #[default]
++    OnDemand,
++    Background,
++}
 +
-+        let native_view_layout = native_views::plan_layout(self, scene);
-+        native_views::update_background(self, scene);
-+        native_views::scene_drawn(self, scene);
-+        #[cfg(feature = "presentation-trace")]
-+        let submitted = self.renderer.draw_with_attempt(scene, drawable, &mut trace);
-+        #[cfg(not(feature = "presentation-trace"))]
-+        let submitted = self.renderer.draw_with_drawable(scene, drawable);
-+        if !submitted {
-+            return DrawOutcome::Discarded;
++impl Schedule {
++    fn configured() -> Self {
++        match std::env::var("GPUI_METAL_ACQUISITION").as_deref() {
++            Ok("synchronous") => Self::Synchronous,
++            Ok("background") => Self::Background,
++            _ => Self::OnDemand,
 +        }
-+
-+        DrawOutcome::Submitted(native_view_layout)
 +    }
 +}
 +
- impl Drop for MacWindow {
-     fn drop(&mut self) {
-         let mut this = self.0.lock();
-@@ -1473,7 +1559,11 @@
-         // a cycle the delegate/`frame_source` teardown below cannot break. Drop
-         // the adapter here so the native view, its `CAMetalLayer` and the
-         // renderer's command queue are actually released with the window.
-+        this.binding = display_recovery::Binding::Closed;
-         drop(this.accesskit_adapter.take());
-+        if let Some(drawer) = this.drawer.take() {
-+            drawer.discard();
-+        }
-         this.renderer.destroy();
-         let window = this.native_window;
-         let sheet_parent = this.sheet_parent.take();
-@@ -2250,16 +2340,32 @@
++#[derive(Default)]
+ pub(crate) struct DrawableRequest {
++    schedule: Schedule,
+     worker: OnceCell<DedicatedExecutor>,
+     mailbox: Arc<Mailbox>,
+ }
+ 
+ impl DrawableRequest {
++    pub(crate) fn for_window() -> Self {
++        Self { schedule: Schedule::configured(), ..Self::default() }
++    }
++
+     fn spawn_worker(&self, executor: &BackgroundExecutor) {
+         let worker = self.worker.get_or_init(|| {
+             executor
+@@ -287,6 +314,9 @@
      }
  
-     fn draw(&self, scene: &gpui::Scene) {
--        if let Some(view_link) = &self.2 {
--            view_link.did_present();
--        }
--        let mut this = self.0.lock();
--        let native_view_layout = native_views::plan_layout(&this, scene);
--        native_views::update_background(&mut this, scene);
--        native_views::scene_drawn(&mut this, scene);
--        this.renderer.draw(scene);
--        drop(this);
--        native_views::apply_layout(&self.0, native_view_layout);
-+        // The 0.3 PlatformWindow trait has no return value. Preserve the
-+        // deferred outcome until the display link presents this scene or a
-+        // newer one. No extra layout or new input is required.
-+        let outcome = {
-+            let mut state = self.0.lock();
-+            let outcome = state.submit_scene(scene);
-+            state.needs_presentation = matches!(outcome, DrawOutcome::Deferred);
-+            outcome
-+        };
-+
-+        match outcome {
-+            DrawOutcome::Submitted(layout) => {
-+                if let Some(link) = &self.2 {
-+                    link.did_present();
-+                }
-+                // AppKit may reenter the window. Publish the outcome and
-+                // release the window lock before calling native code.
-+                native_views::apply_layout(&self.0, layout);
-+            }
-+            DrawOutcome::Deferred => {
-+                if let Some(link) = &self.2 {
-+                    link.wake();
-+                }
-+            }
-+            DrawOutcome::Discarded => {}
+     pub(crate) fn prefetch(&self, layer: &CAMetalLayer, executor: &BackgroundExecutor) {
++        if !matches!(self.schedule, Schedule::Background) {
++            return;
 +        }
+         self.mailbox
+             .queue_if_idle(layer, || self.spawn_worker(executor));
      }
- 
-     unsafe fn attach_native_view(
-@@ -2676,21 +2782,15 @@
- }
- 
- fn get_scale_factor(native_window: *mut AnyObject) -> f32 {
--    let factor = unsafe {
--        let screen: *mut AnyObject = msg_send![native_window, screen];
--        if screen.is_null() {
--            return 2.0;
--        }
--        (&*screen.cast::<NSScreen>()).backingScaleFactor() as f32
--    };
--
--    // We are not certain what triggers this, but it seems that sometimes
--    // this method would return 0 (https://github.com/zed-industries/zed/issues/6412)
--    // It seems most likely that this would happen if the window has no screen
--    // (if it is off-screen), though we'd expect to see viewDidChangeBackingProperties before
--    // it was rendered for real.
--    // Regardless, attempt to avoid the issue here.
--    if factor == 0.0 { 2. } else { factor }
-+    // The window still has a backing store while its screen is temporarily
-+    // nil. Asking the screen would switch a 1x pane to 2x and back.
-+    // SAFETY: MacWindowState owns an NSWindow or NSPanel on the main thread.
-+    let factor: f64 = unsafe { msg_send![native_window, backingScaleFactor] };
-+    if factor.is_finite() && factor > 0.0 {
-+        factor as f32
-+    } else {
-+        2.0
-+    }
- }
- 
- /// Returns whether `window` is one of GPUI's managed windows.
-@@ -3061,7 +3161,7 @@
-             {
-                 {
-                     let mut lock = window_state.as_ref().lock();
--                    lock.keystroke_for_do_command = Some(key_down_event.keystroke.clone());
-+                    lock.key_down_for_do_command = Some(key_down_event.clone());
-                     lock.do_command_handled.take();
-                     drop(lock);
-                 }
-@@ -3074,7 +3174,7 @@
-                         msg_send![input_context, handleEvent: native_event]
-                     }
-                 };
--                window_state.as_ref().lock().keystroke_for_do_command.take();
-+                window_state.as_ref().lock().key_down_for_do_command.take();
-                 if let Some(handled) = window_state.as_ref().lock().do_command_handled.take() {
-                     return handled.to_objc();
-                 } else if handled == Bool::YES {
-@@ -3353,50 +3453,18 @@
- 
- extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-     let window_state = unsafe { get_window_state(this) };
--    let mut lock = window_state.lock();
--    if lock
--        .native_window()
--        .occlusionState()
--        .contains(NSWindowOcclusionState::Visible)
--    {
--        if let FrameSource::View(frames) = &lock.frame_source {
--            let frames = frames.clone();
--            let native_view = lock.native_view.cast::<NSView>();
--            // AppKit may call back into the view while creating the link.
--            drop(lock);
--            rebuild_view_display_link(&frames, native_view);
--            lock = window_state.lock();
--        }
--        lock.move_traffic_light();
--        lock.start_display_link();
-+    let mut window = window_state.lock();
-+    if visibility(&window) == WindowVisibility::Visible {
-+        window.move_traffic_light();
-+        drop(window);
-+        display_recovery::schedule(&window_state);
-     } else {
--        lock.stop_display_link();
--    }
--    drop(lock);
-+        window.retire_display_link();
-+        drop(window);
-+    }
-     // The only visibility source: AppKit posts this for covering, minimizing,
-     // hiding, Space switches, and display sleep alike.
-     report_visibility(&window_state);
--}
--
--/// Replaces the view's `CADisplayLink` when its window becomes visible.
--///
--/// Works around a macOS bug: when a display wakes or reconnects and keeps its
--/// `CGDirectDisplayID`, AppKit's view display link can stay bound to the display
--/// object macOS discarded, so it reports itself unpaused but never fires again.
--/// AppKit only rebinds the link when the window's display ID changes, which is
--/// why moving the window to another display revived it. macOS occludes windows
--/// while their display sleeps or reconnects and marks them visible once it is
--/// ready, so a link created then binds to the live display.
--fn rebuild_view_display_link(frames: &DisplayLinkFrames, native_view: NonNull<NSView>) {
--    frames.rebuild(|target, selector| {
--        // The window is visible, so its `GPUIView` is alive, and `DisplayLink`
--        // supplies a target implementing `selector`.
--        unsafe {
--            native_view
--                .as_ref()
--                .displayLinkWithTarget_selector(target, selector)
--        }
--    });
- }
- 
- extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-@@ -3505,13 +3573,7 @@
- 
- extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObject) {
-     let window_state = unsafe { get_window_state(this) };
--    let mut lock = window_state.as_ref().lock();
--    if matches!(lock.frame_source, FrameSource::DisplayLink(_)) {
--        lock.start_display_link();
--    }
--    drop(lock);
--    update_window_scale_factor(&window_state);
--    report_display_change(&window_state);
-+    display_recovery::schedule(&window_state);
- }
- 
- fn report_display_change(window_state: &Rc<Mutex<MacWindowState>>) {
-@@ -3668,8 +3730,10 @@
- }
- 
- extern "C" fn view_did_change_backing_properties(this: &AnyObject, _: Sel) {
--    let window_state = unsafe { get_window_state(this) };
--    update_window_scale_factor(&window_state);
-+    // SAFETY: AppKit can notify a GPUIView during construction or teardown.
-+    if let Some(state) = unsafe { window_state_if_set(this) } {
-+        display_recovery::schedule(&state);
-+    }
- }
- 
- extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
-@@ -3747,9 +3811,11 @@
-             (None, FrameRequestSource::NativeCallback),
-             |(at, source)| (Some(at), source),
-         );
-+        let require_presentation = lock.needs_presentation;
-         drop(lock);
-         callback(RequestFrameOptions {
-             signal_at,
-+            require_presentation,
-             signal_source,
-             ..Default::default()
-         });
-@@ -3764,18 +3830,45 @@
-     let FrameSource::View(frames) = &lock.frame_source else {
-         return;
-     };
-+    if !frames.is_active() {
-+        return;
-+    }
-     let frames = frames.clone();
-     let Some(mut callback) = lock.request_frame_callback.take() else {
-         return;
-     };
-+    let require_presentation = lock.needs_presentation;
-     drop(lock);
-     frames.begin_frame();
-     callback(RequestFrameOptions {
-         signal_at,
-+        require_presentation,
-         signal_source: FrameRequestSource::NativeCallback,
-         ..Default::default()
-     });
--    window_state.lock().request_frame_callback = Some(callback);
-+
-+    let mut lock = window_state.lock();
-+    lock.request_frame_callback = Some(callback);
-+
-+    // GPUI can hide, detach or close the view during the callback. A stopped
-+    // link must not prefetch a drawable from the retired display.
-+    if !frames.is_active() {
-+        return;
-+    }
-+    if lock.needs_presentation {
-+        frames.wake();
-+    }
-+    // An idle window must return its spare drawable. Kade normally has
-+    // just two of them, including the one still visible on screen.
-+    if let Some(drawer) = &lock.drawer {
-+        if frames.has_pending_wake() {
-+            let layer = lock.renderer.layer().expect("window renderer has a layer");
-+            drawer.prefetch(layer, &lock.background_executor);
-+        } else {
-+            drawer.discard();
+@@ -300,6 +330,9 @@
+         renderer: &MetalRenderer,
+         executor: &BackgroundExecutor,
+     ) -> Acquired {
++        if matches!(self.schedule, Schedule::Synchronous) {
++            return Acquired::Synchronous;
 +        }
-+    }
-+    drop(lock);
-     frames.end_frame();
-     native_views::check_pointer_after_frame(window_state);
- }
-@@ -3962,16 +4055,12 @@
- extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, _: Sel) {
-     let state = unsafe { get_window_state(this) };
-     let mut lock = state.as_ref().lock();
--    let keystroke = lock.keystroke_for_do_command.take();
-+    let key_down = lock.key_down_for_do_command.take();
-     let mut event_callback = lock.event_callback.take();
-     drop(lock);
+         let layer = renderer.layer().expect("window renderer has a layer");
+         let cold_budget = (!executor.is_test()).then_some(COLD_BUDGET);
+         self.mailbox.take_for_draw(
+@@ -320,12 +353,29 @@
+     use objc2_metal::MTLTexture;
  
--    if let Some((keystroke, callback)) = keystroke.zip(event_callback.as_mut()) {
--        let handled = (callback)(PlatformInput::KeyDown(KeyDownEvent {
--            keystroke,
--            is_held: false,
--            prefer_character_input: false,
--        }));
-+    if let Some((key_down, callback)) = key_down.zip(event_callback.as_mut()) {
-+        let handled = (callback)(PlatformInput::KeyDown(key_down));
-         state.as_ref().lock().do_command_handled = Some(!handled.propagate);
-     }
- 
-@@ -4449,6 +4538,45 @@
-     use super::*;
- 
-     #[test]
-+    fn display_backing_scale_tracks_the_window_without_a_screen() {
-+        extern "C" fn backing_scale(window: &AnyObject, _: Sel) -> f64 {
-+            // SAFETY: the test class stores one f64 under this name.
-+            unsafe {
-+                *window
-+                    .class()
-+                    .instance_variable(c"scale")
-+                    .expect("scale ivar")
-+                    .load::<f64>(window)
-+            }
-+        }
-+
-+        // SAFETY: the mock responds to the backing scale getter with its
-+        // documented type. No live NSWindow or display is required.
-+        autoreleasepool(|_| unsafe {
-+            let mut builder = ClassBuilder::new(c"GPUIBackingScaleWindow", class!(NSObject))
-+                .expect("test window class");
-+            builder.add_ivar::<f64>(c"scale");
-+            builder.add_method(
-+                sel!(backingScaleFactor),
-+                backing_scale as extern "C" fn(_, Sel) -> f64,
-+            );
-+            let window: Retained<AnyObject> = msg_send![builder.register(), new];
-+            let scale = window
-+                .class()
-+                .instance_variable(c"scale")
-+                .expect("scale ivar")
-+                .load_ptr::<f64>(&window);
-+            for (value, expected) in [(1., 1.), (2., 2.), (1., 1.), (0., 2.)] {
-+                scale.write(value);
-+                assert_eq!(
-+                    get_scale_factor(Retained::as_ptr(&window).cast_mut()),
-+                    expected
-+                );
-+            }
-+        });
+     #[gpui::test]
++    fn request_only_when_the_scene_needs_a_drawable(cx: &mut TestAppContext) {
++        let mut renderer = MetalRenderer::new(Default::default(), false, false).unwrap();
++        renderer.update_drawable_size(size(DevicePixels(64), DevicePixels(64)));
++        let layer = renderer.layer().unwrap();
++        layer.setMaximumDrawableCount(2);
++        let executor = cx.background_executor();
++        let request = DrawableRequest::default();
++        request.prefetch(layer, executor);
++        assert!(request.mailbox.is_idle());
++        assert!(request.worker.get().is_none());
++        assert!(matches!(request.for_draw(&renderer, executor), Acquired::Pending));
++        cx.run_until_parked();
++        assert!(matches!(request.for_draw(&renderer, executor), Acquired::Drawable(_)));
++        assert!(request.mailbox.is_idle());
 +    }
 +
-+    #[test]
-     fn display_id_for_screen_handles_missing_metadata() {
-         assert_eq!(display_id_for_screen(ptr::null_mut::<AnyObject>()), None);
-         autoreleasepool(|_| unsafe {
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -27,6 +27,7 @@
- resolver = "2"
- 
- [features]
-+presentation-trace = ["gpui_platform_apple/presentation-trace"]
- bench-support = [
-     "gpui/bench-support",
-     "gpui_platform_apple/bench-support",
-@@ -271,7 +272,20 @@
- ]
- default-features = false
- 
-+[target.'cfg(target_os = "macos")'.dependencies.libc]
-+version = "0.2"
-+
-+[target.'cfg(target_os = "macos")'.dependencies.objc2-metal]
-+version = "0.3.2"
-+features = ["MTLTexture"]
-+default-features = false
-+
-+[target.'cfg(target_os = "macos")'.dependencies.objc2-quartz-core]
-+version = "=0.3.2"
-+features = ["CAMetalLayer", "objc2-core-foundation", "objc2-metal"]
-+default-features = false
-+
- [target.'cfg(target_os = "macos")'.dependencies.parking_lot]
- version = "0.12.1"
- 
- [target.'cfg(target_os = "macos")'.dependencies.raw-window-handle]
---- a/src/events.rs
-+++ b/src/events.rs
-@@ -98,6 +98,21 @@
++    #[gpui::test]
+     fn drawable_lifecycle(cx: &mut TestAppContext) {
+         let mut renderer = MetalRenderer::new(Default::default(), false, false).unwrap();
+         renderer.update_drawable_size(size(DevicePixels(64), DevicePixels(64)));
+         let layer = renderer.layer().unwrap().retain();
+         let executor = cx.background_executor();
+-        let request = DrawableRequest::default();
++        let request = DrawableRequest { schedule: Schedule::Background, ..Default::default() };
+         let prefetch = || request.prefetch(&layer, executor);
+         let draw = |renderer: &MetalRenderer| request.for_draw(renderer, executor);
+         let resize = |width| layer.setDrawableSize(NSSize::new(width, 64.));
+--- a/crates/gpui_platform_macos/src/events.rs
++++ b/crates/gpui_platform_macos/src/events.rs
+@@ -100,6 +100,21 @@
      Cow::Owned(String::from_utf16(&[code as u16]).unwrap())
  }
  
@@ -802,7 +203,7 @@
 +    // AppKit exchanges these two virtual key codes on an ISO keyboard.
 +    let code = if matches!(code, SECTION | GRAVE)
 +        // SAFETY: AppKit delivers key events on the main thread.
-+        && unsafe { crate::KBGetLayoutType(i16::from(LMGetKbdType())) } == u32::from_be_bytes(*b"ISO ")
++        && unsafe { crate::platform::KBGetLayoutType(i16::from(LMGetKbdType())) } == u32::from_be_bytes(*b"ISO ")
 +    {
 +        if code == SECTION { GRAVE } else { SECTION }
 +    } else {
@@ -814,7 +215,7 @@
  fn read_modifiers(native_event: &NSEvent) -> Modifiers {
      let modifiers = native_event.modifierFlags();
      let control = modifiers.contains(NSEventModifierFlags::Control);
-@@ -145,6 +160,10 @@
+@@ -147,6 +162,10 @@
              }
              NSEventType::KeyDown => Some(PlatformInput::KeyDown(KeyDownEvent {
                  keystroke: parse_keystroke(native_event),
@@ -825,9 +226,7 @@
                  is_held: native_event.isARepeat(),
                  prefer_character_input: false,
              })),
---- a/src/events.rs
-+++ b/src/events.rs
-@@ -507,7 +507,19 @@
+@@ -504,7 +523,19 @@
          }
      };
  
@@ -847,3 +246,175 @@
          modifiers: Modifiers {
              control,
              alt,
+--- a/crates/gpui_platform_macos/src/gpui_platform_macos.rs
++++ b/crates/gpui_platform_macos/src/gpui_platform_macos.rs
+@@ -128,3 +128,6 @@
+ fn ns_string(string: &str) -> *mut AnyObject {
+     Retained::autorelease_ptr(NSString::from_str(string)).cast()
+ }
++
++#[cfg(feature = "presentation-trace")]
++pub use gpui_renderer_metal::presentation;
+--- a/crates/gpui_platform_macos/src/platform.rs
++++ b/crates/gpui_platform_macos/src/platform.rs
+@@ -1795,7 +1795,8 @@
+         actualStringLength: *mut usize,
+         unicodeString: *mut u16,
+     ) -> u32;
+-    pub(super) fn LMGetKbdType() -> u16;
++    pub(super) fn LMGetKbdType() -> u8;
++    pub(super) fn KBGetLayoutType(keyboard_type: i16) -> u32;
+     pub(super) static kTISPropertyUnicodeKeyLayoutData: CFStringRef;
+     pub(super) static kTISPropertyInputSourceID: CFStringRef;
+     pub(super) static kTISPropertyLocalizedName: CFStringRef;
+--- a/crates/gpui_platform_macos/src/window.rs
++++ b/crates/gpui_platform_macos/src/window.rs
+@@ -708,7 +708,7 @@
+     pre_fullscreen_traffic_light_frames: Option<TrafficLightFrames>,
+     transparent_titlebar: bool,
+     previous_modifiers_changed_event: Option<PlatformInput>,
+-    keystroke_for_do_command: Option<Keystroke>,
++    key_down_for_do_command: Option<KeyDownEvent>,
+     do_command_handled: Option<bool>,
+     external_files_dragged: bool,
+     // Whether the next left-mouse click is also the focusing click.
+@@ -1200,6 +1200,13 @@
+                     Some(frames) => FrameSource::View(frames.clone()),
+                     None => FrameSource::DisplayLink(None),
+                 };
++                #[cfg(feature = "presentation-trace")]
++                if let Some(frames) = &frames {
++                    frames.observe_refreshes(|target, selector| {
++                        native_view_ptr.cast::<NSView>().as_ref()
++                            .displayLinkWithTarget_selector(target, selector)
++                    });
++                }
+                 view_link = frames;
+                 Mutex::new(MacWindowState {
+                     handle,
+@@ -1212,7 +1219,7 @@
+                     cursor_visible,
+                     frame_source,
+                     renderer,
+-                    drawable: DrawableRequest::default(),
++                    drawable: DrawableRequest::for_window(),
+                     request_frame_callback: None,
+                     event_callback: None,
+                     activate_callback: None,
+@@ -1240,7 +1247,7 @@
+                         .as_ref()
+                         .is_none_or(|titlebar| titlebar.appears_transparent),
+                     previous_modifiers_changed_event: None,
+-                    keystroke_for_do_command: None,
++                    key_down_for_do_command: None,
+                     do_command_handled: None,
+                     external_files_dragged: false,
+                     first_mouse: false,
+@@ -2364,6 +2371,8 @@
+ 
+     fn draw(&self, scene: &gpui::Scene) -> gpui::DrawOutcome {
+         let mut this = self.0.lock();
++        #[cfg(feature = "presentation-trace")]
++        let mut trace = crate::presentation::Attempt::begin();
+         let acquired = if let Some(view_link) = &self.2 {
+             let result = this.drawable.for_draw(
+                 &this.renderer,
+@@ -2371,6 +2380,8 @@
+             );
+             if matches!(result, Acquired::Pending) {
+                 drop(this);
++                #[cfg(feature = "presentation-trace")]
++                trace.defer();
+                 log::trace!("no drawable ready, deferring presentation");
+                 return gpui::DrawOutcome::Deferred;
+             }
+@@ -2385,8 +2396,18 @@
+         native_views::update_background(&mut this, scene);
+         native_views::scene_drawn(&mut this, scene);
+         match acquired {
+-            Acquired::Drawable(drawable) => this.renderer.draw_with_drawable(scene, Some(drawable)),
+-            Acquired::Synchronous => this.renderer.draw(scene),
++            Acquired::Drawable(_) | Acquired::Synchronous => {
++                let drawable = match acquired {
++                    Acquired::Drawable(drawable) => Some(drawable),
++                    _ => None,
++                };
++                this.renderer.encode_scene(
++                    scene,
++                    drawable,
++                    #[cfg(feature = "presentation-trace")]
++                    &mut trace,
++                );
++            }
+             Acquired::Failed => log::error!("failed to retrieve next drawable"),
+             Acquired::Pending => unreachable!("deferred above"),
+         }
+@@ -3234,7 +3255,7 @@
+                 // If the IME calls doCommandBySelector:, that callback does the key dispatch.
+                 {
+                     let mut lock = window_state.as_ref().lock();
+-                    lock.keystroke_for_do_command = Some(key_down_event.keystroke.clone());
++                    lock.key_down_for_do_command = Some(key_down_event.clone());
+                     lock.do_command_handled.take();
+                     drop(lock);
+                 }
+@@ -3247,7 +3268,7 @@
+                         msg_send![input_context, handleEvent: native_event]
+                     }
+                 };
+-                window_state.as_ref().lock().keystroke_for_do_command.take();
++                window_state.as_ref().lock().key_down_for_do_command.take();
+                 if let Some(handled) = window_state.as_ref().lock().do_command_handled.take() {
+                     return handled.to_objc();
+                 } else if handled == Bool::YES {
+@@ -3598,7 +3619,7 @@
+ /// while their display sleeps or reconnects and marks them visible once it is
+ /// ready, so a link created then binds to the live display.
+ fn rebuild_view_display_link(frames: &DisplayLinkFrames, native_view: NonNull<NSView>) {
+-    frames.rebuild(|target, selector| {
++    let create = |target: &AnyObject, selector: Sel| {
+         // The window is visible, so its `GPUIView` is alive, and `DisplayLink`
+         // supplies a target implementing `selector`.
+         unsafe {
+@@ -3606,7 +3627,10 @@
+                 .as_ref()
+                 .displayLinkWithTarget_selector(target, selector)
+         }
+-    });
++    };
++    frames.rebuild(create);
++    #[cfg(feature = "presentation-trace")]
++    frames.observe_refreshes(create);
+ }
+ 
+ extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+@@ -4196,16 +4220,12 @@
+ extern "C" fn do_command_by_selector(this: &AnyObject, _: Sel, _: Sel) {
+     let state = unsafe { get_window_state(this) };
+     let mut lock = state.as_ref().lock();
+-    let keystroke = lock.keystroke_for_do_command.take();
++    let key_down = lock.key_down_for_do_command.take();
+     let mut event_callback = lock.event_callback.take();
+     drop(lock);
+ 
+-    if let Some((keystroke, callback)) = keystroke.zip(event_callback.as_mut()) {
+-        let handled = (callback)(PlatformInput::KeyDown(KeyDownEvent {
+-            keystroke,
+-            is_held: false,
+-            prefer_character_input: false,
+-        }));
++    if let Some((key_down, callback)) = key_down.zip(event_callback.as_mut()) {
++        let handled = (callback)(PlatformInput::KeyDown(key_down));
+         state.as_ref().lock().do_command_handled = Some(!handled.propagate);
+     }
+ 
+--- a/crates/gpui_platform_macos/Cargo.toml
++++ b/crates/gpui_platform_macos/Cargo.toml
+@@ -24,6 +24,7 @@
+ harness = false
+ 
+ [features]
++presentation-trace = ["gpui_platform_apple/presentation-trace"]
+ default = ["gpui/default"]
+ bench-support = ["gpui/bench-support", "headless-renderer", "gpui_renderer_metal/bench-support"]
+ test-support = ["gpui/test-support", "headless-renderer", "gpui_renderer_metal/test-support"]

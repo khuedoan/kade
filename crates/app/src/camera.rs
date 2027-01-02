@@ -71,9 +71,10 @@ fn preview(id: i64, pixels: Vec<u8>) {
     if let Ok(stream) = STREAM.lock()
         && let Some(stream) = &*stream
         && stream.id == id
-        && let Some(image) = image::RgbaImage::from_raw(WIDTH as u32, HEIGHT as u32, pixels)
+        && let Ok(image) =
+            gpui::ImageFrame::from_bgra(WIDTH as u32, HEIGHT as u32, pixels, Duration::ZERO)
     {
-        let frame = Arc::new(RenderImage::new([image::Frame::new(image)]));
+        let frame = Arc::new(RenderImage::from_frames([image]));
         drop(stream.updates.force_send(frame));
     }
 }

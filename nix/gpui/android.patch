@@ -1,19 +1,348 @@
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -58,5 +58,5 @@
- anyhow       = "1"
- log          = { version = "0.4", features = ["kv_unstable_serde", "serde"] }
--parking_lot  = "0.13"
-+parking_lot  = "0.12"
- futures      = "0.3"
- raw-window-handle = "0.6"
+@@ -111,10 +111,7 @@
+ # activity's content view. `embedded-dex` carries its one Java class
+ # (dev.accesskit.android.Delegate) inside the crate, so no Java source or
+ # Gradle change is needed. It uses jni 0.21 (re-exported), not 0.22 above.
+-# Pinned to 0.7.5: it needs accesskit ^0.24.1, which fits the accesskit 0.24
+-# that gpui 0.3.0 depends on (0.9 needs accesskit 0.25, so the two would not
+-# share one `TreeUpdate` type).
+-accesskit_android = { version = "=0.7.5", features = ["embedded-dex"] }
++accesskit_android = { version = "0.9", features = ["embedded-dex"] }
+ 
+ # Activity glue layer
+ android-activity = { version = "0.6.1", features = ["native-activity"] }
+--- a/src/android/dispatcher.rs
++++ b/src/android/dispatcher.rs
+@@ -364,27 +364,17 @@
+         }));
+     }
+ 
+-    fn dispatch_on_main_thread(&self, runnable: RunnableVariant, _priority: Priority) {
+-        self.push_main_task(Box::new(move || {
+-            runnable.run();
+-        }));
+-    }
+-
+     fn dispatch_after(&self, duration: Duration, runnable: RunnableVariant) {
+         AndroidDispatcher::dispatch_after(self, duration, move || {
+             runnable.run();
+         });
+     }
+ 
+-    fn spawn_realtime(&self, f: Box<dyn FnOnce() + Send>) {
+-        // Spawn a dedicated thread for realtime (audio) tasks, matching the
+-        // behaviour of the Linux dispatcher.
+-        std::thread::Builder::new()
+-            .name("gpui-realtime".to_string())
+-            .spawn(move || {
+-                f();
+-            })
+-            .expect("failed to spawn realtime thread");
++    fn spawn_dedicated_thread(
++        &self, name: String, _priority: gpui::ThreadPriority, body: Box<dyn FnOnce() + Send>,
++    ) -> anyhow::Result<()> {
++        std::thread::Builder::new().name(name).spawn(body)?;
++        Ok(())
+     }
+ }
+ 
+--- a/src/android/platform.rs
++++ b/src/android/platform.rs
+@@ -35,17 +35,16 @@
+ use anyhow::Result;
+ use futures::channel::oneshot;
+ use gpui::{
+-    Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
+-    ForegroundExecutor, GestureTuning, KeybindingKeystroke, Keymap, Keystroke, Menu, MenuItem,
++    Action, ActivityGuard, AnyWindowHandle, ClipboardItem, CursorStyle,
++    ForegroundExecutor, GestureTuning, Keymap, MenuItem,
+     OperatingSystem, PathPromptOptions, Platform, PlatformDisplay, PlatformGestures, PlatformInfo,
+-    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTarget, PlatformTextSystem,
++    PlatformKeyboardLayout, PlatformTarget, PlatformTextSystem,
+     PlatformWindow, ScrollPhysics, Task, ThermalState, WindowAppearance, WindowParams,
+ };
+ use gpui_wgpu::CosmicTextSystem;
+ use parking_lot::Mutex;
+ use std::{
+     cell::RefCell,
+-    collections::HashMap,
+     path::{Path, PathBuf},
+     rc::Rc,
+     sync::{
+@@ -1182,14 +1181,20 @@
+         Some(Rc::new(AndroidGestures))
+     }
+ 
+-    fn background_executor(&self) -> BackgroundExecutor {
+-        let dispatcher: Arc<dyn gpui::PlatformDispatcher> = self.state.lock().dispatcher.clone();
+-        BackgroundExecutor::new(dispatcher)
+-    }
+ 
+     fn foreground_executor(&self) -> ForegroundExecutor {
+-        let dispatcher: Arc<dyn gpui::PlatformDispatcher> = self.state.lock().dispatcher.clone();
+-        ForegroundExecutor::new(dispatcher)
++        // The render thread owns the Android looper and all foreground futures.
++        thread_local! {
++            static SESSION: std::cell::OnceCell<gpui::ForegroundSession> = const { std::cell::OnceCell::new() };
++        }
++        SESSION.with(|session| session.get_or_init(|| {
++            let dispatcher = self.state.lock().dispatcher.clone();
++            gpui::ForegroundSession::new(dispatcher.clone(), move |_| {
++                dispatcher.dispatch_on_main_thread(|| {
++                    SESSION.with(|session| { session.get().unwrap().turn(); });
++                });
++            })
++        }).executor())
+     }
+ 
+     fn text_system(&self) -> Arc<dyn PlatformTextSystem> {
+@@ -1208,6 +1213,12 @@
+         self.run(send_callback);
+     }
+ 
++    fn quits_after_last_window_by_default(&self) -> bool { false }
++
++    fn prevent_app_nap(&self, _: &str) -> gpui::ActivityGuard {
++        gpui::ActivityGuard::noop()
++    }
++
+     fn quit(&self) {
+         AndroidPlatform::quit(self);
+     }
+@@ -1220,17 +1231,8 @@
+         self.state.lock().is_active = true;
+     }
+ 
+-    fn hide(&self) {
+-        // No-op: Android apps don't "hide" in the macOS sense.
+-    }
+-
+-    fn hide_other_apps(&self) {
+-        // No-op: not applicable on Android.
+-    }
+-
+-    fn unhide_other_apps(&self) {
+-        // No-op: not applicable on Android.
+-    }
++
++
+ 
+     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
+         let state = self.state.lock();
+@@ -1370,9 +1372,6 @@
+         });
+     }
+ 
+-    fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {
+-        // No-op: Android doesn't have macOS-style menus.
+-    }
+ 
+     fn set_dock_menu(&self, _menu: Vec<MenuItem>, _keymap: &Keymap) {
+         // No-op: Android doesn't have a dock.
+@@ -1386,7 +1385,7 @@
+         // No-op.
+     }
+ 
+-    fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn Action) -> bool>) {
++    fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn Action) -> Option<gpui::MenuCommandState>>) {
+         // No-op.
+     }
+ 
+@@ -1429,11 +1428,11 @@
+         true
+     }
+ 
+-    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
++    fn read_clipboard(&self, _kind: gpui::ClipboardKind) -> Option<ClipboardItem> {
+         AndroidPlatform::read_from_clipboard(self).map(ClipboardItem::new_string)
+     }
+ 
+-    fn write_to_clipboard(&self, item: ClipboardItem) {
++    fn write_clipboard(&self, _kind: gpui::ClipboardKind, item: ClipboardItem) {
+         // Only text reaches the system clipboard; an image-only item would
+         // otherwise replace whatever the user copied with an empty string.
+         match item.text() {
+@@ -1463,36 +1462,11 @@
+         ))
+     }
+ 
+-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
+-        Rc::new(AndroidKeyboardMapper)
+-    }
+ 
+     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
+         self.state.lock().keyboard_layout_callback = Some(unsafe {
+             std::mem::transmute::<Box<dyn FnMut()>, Box<dyn FnMut() + Send>>(callback)
+         });
+-    }
+-}
+-
+-// ── Android keyboard mapper (stub) ───────────────────────────────────────────
+-
+-/// Minimal `PlatformKeyboardMapper` for Android.
+-///
+-/// On Android there are no macOS-style key equivalents; we pass keystrokes
+-/// through unchanged.
+-struct AndroidKeyboardMapper;
+-
+-impl PlatformKeyboardMapper for AndroidKeyboardMapper {
+-    fn map_key_equivalent(
+-        &self,
+-        keystroke: Keystroke,
+-        _use_key_equivalents: bool,
+-    ) -> KeybindingKeystroke {
+-        KeybindingKeystroke::from_keystroke(keystroke)
+-    }
+-
+-    fn get_key_equivalents(&self) -> Option<&HashMap<char, char, rustc_hash::FxBuildHasher>> {
+-        None
+     }
+ }
+ 
+@@ -1538,9 +1512,6 @@
+     fn gestures(&self) -> Option<Rc<dyn PlatformGestures>> {
+         <AndroidPlatform as Platform>::gestures(&self.0)
+     }
+-    fn background_executor(&self) -> BackgroundExecutor {
+-        <AndroidPlatform as Platform>::background_executor(&self.0)
+-    }
+     fn foreground_executor(&self) -> ForegroundExecutor {
+         <AndroidPlatform as Platform>::foreground_executor(&self.0)
+     }
+@@ -1550,6 +1521,12 @@
+     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
+         <AndroidPlatform as Platform>::run(&self.0, on_finish_launching)
+     }
++    fn quits_after_last_window_by_default(&self) -> bool { false }
++
++    fn prevent_app_nap(&self, _: &str) -> gpui::ActivityGuard {
++        gpui::ActivityGuard::noop()
++    }
++
+     fn quit(&self) {
+         <AndroidPlatform as Platform>::quit(&self.0)
+     }
+@@ -1558,15 +1535,6 @@
+     }
+     fn activate(&self, ignoring_other_apps: bool) {
+         <AndroidPlatform as Platform>::activate(&self.0, ignoring_other_apps)
+-    }
+-    fn hide(&self) {
+-        <AndroidPlatform as Platform>::hide(&self.0)
+-    }
+-    fn hide_other_apps(&self) {
+-        <AndroidPlatform as Platform>::hide_other_apps(&self.0)
+-    }
+-    fn unhide_other_apps(&self) {
+-        <AndroidPlatform as Platform>::unhide_other_apps(&self.0)
+     }
+     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
+         <AndroidPlatform as Platform>::displays(&self.0)
+@@ -1636,9 +1604,6 @@
+     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
+         <AndroidPlatform as Platform>::on_reopen(&self.0, callback)
+     }
+-    fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap) {
+-        <AndroidPlatform as Platform>::set_menus(&self.0, menus, keymap)
+-    }
+     fn set_dock_menu(&self, menu: Vec<MenuItem>, keymap: &Keymap) {
+         <AndroidPlatform as Platform>::set_dock_menu(&self.0, menu, keymap)
+     }
+@@ -1648,7 +1613,7 @@
+     fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>) {
+         <AndroidPlatform as Platform>::on_will_open_app_menu(&self.0, callback)
+     }
+-    fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>) {
++    fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> Option<gpui::MenuCommandState>>) {
+         <AndroidPlatform as Platform>::on_validate_app_menu_command(&self.0, callback)
+     }
+     fn thermal_state(&self) -> ThermalState {
+@@ -1672,11 +1637,11 @@
+     fn should_auto_hide_scrollbars(&self) -> bool {
+         <AndroidPlatform as Platform>::should_auto_hide_scrollbars(&self.0)
+     }
+-    fn write_to_clipboard(&self, item: ClipboardItem) {
+-        <AndroidPlatform as Platform>::write_to_clipboard(&self.0, item)
+-    }
+-    fn read_from_clipboard(&self) -> Option<ClipboardItem> {
+-        <AndroidPlatform as Platform>::read_from_clipboard(&self.0)
++    fn write_clipboard(&self, _kind: gpui::ClipboardKind, item: ClipboardItem) {
++        <AndroidPlatform as Platform>::write_clipboard(&self.0, _kind, item)
++    }
++    fn read_clipboard(&self, _kind: gpui::ClipboardKind) -> Option<ClipboardItem> {
++        <AndroidPlatform as Platform>::read_clipboard(&self.0, _kind)
+     }
+     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+         <AndroidPlatform as Platform>::write_credentials(&self.0, url, username, password)
+@@ -1689,9 +1654,6 @@
+     }
+     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
+         <AndroidPlatform as Platform>::keyboard_layout(&self.0)
+-    }
+-    fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
+-        <AndroidPlatform as Platform>::keyboard_mapper(&self.0)
+     }
+     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
+         <AndroidPlatform as Platform>::on_keyboard_layout_change(&self.0, callback)
 --- a/src/android/window.rs
 +++ b/src/android/window.rs
-@@ -1545,6 +1545,14 @@
-             // The root node needs the window's bounds (see `with_root_bounds`).
-             adapter.update_if_active(|| super::a11y::with_root_bounds(tree_update));
+@@ -793,14 +793,14 @@
+     ///   and the next frame callback produces an empty scene.
+     /// - Intermittently during fast scrolling if the layout pass
+     ///   hasn't produced new content yet.
+-    pub fn draw(&self, scene: &gpui::Scene) {
++    pub fn draw(&self, scene: &gpui::Scene) -> gpui::DrawOutcome {
+         // Skip only truly empty scenes. Text and images are emitted as sprite
+         // primitives, not quads, so checking `scene.quads` alone can drop
+         // valid text-only frames during scroll or cache refresh and produce
+         // the flicker we were trying to avoid.
+         if Self::scene_is_empty(scene) {
+             log::trace!("AndroidWindow::draw — skipping empty scene");
+-            return;
++            return gpui::DrawOutcome::Deferred;
          }
-+    }
+ 
+         // Take the renderer out of state so we can draw WITHOUT holding
+@@ -813,15 +813,16 @@
+             let mut state = self.state.lock();
+             match state.renderer.take() {
+                 Some(r) => r,
+-                None => return,
++                None => return gpui::DrawOutcome::Deferred,
+             }
+         };
+ 
+-        renderer.draw(scene);
++        let submitted = renderer.draw(scene);
+ 
+         // Put the renderer back.
+         let mut state = self.state.lock();
+         state.renderer = Some(renderer);
++        if submitted { gpui::DrawOutcome::Presented } else { gpui::DrawOutcome::Deferred }
+     }
+ 
+     /// Invoke the `request_frame_callback` if one is registered.
+@@ -1159,12 +1160,12 @@
+     }
+ 
+     /// Returns the sprite atlas from the renderer, if available.
+-    pub fn sprite_atlas(&self) -> Option<Arc<dyn PlatformAtlas>> {
++    pub fn sprite_atlas(&self) -> Option<std::rc::Rc<dyn PlatformAtlas>> {
+         let state = self.state.lock();
+         state
+             .renderer
+             .as_ref()
+-            .map(|r| r.sprite_atlas().clone() as Arc<dyn PlatformAtlas>)
++            .map(|r| r.sprite_atlas().clone() as std::rc::Rc<dyn PlatformAtlas>)
+     }
+ 
+     /// Returns GPU specs from the renderer, if available.
+@@ -1547,6 +1548,16 @@
+         }
+     }
+ 
++    fn set_text_input_configuration(&mut self, _: gpui::TextInputConfiguration) {}
 +
 +    fn show_soft_keyboard(&self) {
 +        super::jni::show_keyboard_android(crate::KeyboardType::Default);
@@ -21,10 +350,28 @@
 +
 +    fn hide_soft_keyboard(&self) {
 +        super::jni::hide_keyboard_android();
-     }
- 
++    }
++
      fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
-@@ -1834,6 +1842,7 @@
+         match change {
+             gpui::TextInputStateChange::FocusGained => {
+@@ -1642,6 +1653,7 @@
+             let (signal_at, signal_source) = super::frame_source::take_vsync_signal();
+             let mut cb = send_callback.lock();
+             cb(RequestFrameOptions {
++                bypass_inactive_throttling: false,
+                 require_presentation: false,
+                 force_render: text_dirty || surface_new,
+                 signal_at,
+@@ -1737,6 +1749,7 @@
+                 };
+                 let scale = window.scale_factor();
+                 let event = gpui::TouchEvent {
++                    timestamp: None,
+                     id,
+                     phase,
+                     position: gpui::point(gpui::px(touch.x / scale), gpui::px(touch.y / scale)),
+@@ -1834,6 +1847,7 @@
                  let event = if key_event.action == AKEY_EVENT_ACTION_DOWN {
                      gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
                          keystroke,
@@ -32,6 +379,43 @@
                          is_held: false,
                          prefer_character_input: key_event.unicode_char != 0,
                      })
+@@ -1909,7 +1923,7 @@
+         // Android app lifecycle is managed by the system.
+     }
+ 
+-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
++    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut(gpui::Point<gpui::Pixels>) -> Option<WindowControlArea>>) {
+         // No window controls on Android.
+     }
+ 
+@@ -1969,7 +1983,7 @@
+         super::frame_source::schedule_frame();
+     }
+ 
+-    fn draw(&self, scene: &gpui::Scene) {
++    fn draw(&self, scene: &gpui::Scene) -> gpui::DrawOutcome {
+         // gpui_wgpu::WgpuRenderer natively consumes gpui::Scene — no bridging needed.
+         log::trace!(
+             "AndroidPlatformWindow::draw — {} quads, {} shadows",
+@@ -1977,13 +1991,13 @@
+             scene.shadows.len(),
+         );
+ 
+-        self.window.draw(scene);
+-    }
+-
+-    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
++        self.window.draw(scene)
++    }
++
++    fn sprite_atlas(&self) -> std::rc::Rc<dyn PlatformAtlas> {
+         self.window
+             .sprite_atlas()
+-            .unwrap_or_else(|| Arc::new(FallbackAtlas::new()))
++            .unwrap_or_else(|| std::rc::Rc::new(FallbackAtlas::new()))
+     }
+ 
+     fn is_subpixel_rendering_supported(&self) -> bool {
 --- a/src/android/text_input.rs
 +++ b/src/android/text_input.rs
 @@ -46,11 +46,20 @@
@@ -57,3 +441,13 @@
                      key_char: None,
                      modifiers: Modifiers::default(),
                  },
+--- a/src/fling_guard.rs
++++ b/src/fling_guard.rs
+@@ -96,6 +96,7 @@
+                     let id = next_id();
+                     for phase in [TouchPhase::Started, TouchPhase::Cancelled] {
+                         emit(TouchEvent {
++                            timestamp: event.timestamp,
+                             id,
+                             phase,
+                             position: event.position,

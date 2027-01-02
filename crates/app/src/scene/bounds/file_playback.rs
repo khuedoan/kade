@@ -20,6 +20,7 @@ fn animated_preview(desk: &mut Workspace) {
     desk.refresh(REFRESH);
 }
 
+#[track_caller]
 fn check_wake(desk: &mut Workspace, expected: bool) {
     desk.refresh(Duration::from_millis(25));
 
@@ -28,7 +29,7 @@ fn check_wake(desk: &mut Workspace, expected: bool) {
     let _watch = desk
         .cx
         .update(|_, cx| cx.observe(&desk.driver.desktop, move |_, _| flag.set(true)));
-    desk.cx.executor().advance_clock(Duration::from_millis(45));
+    desk.cx.advance_clock(Duration::from_millis(45));
     desk.cx.run_until_parked();
     assert_eq!(woke.get(), expected, "unexpected desktop wake");
     desk.refresh(Duration::ZERO);
@@ -62,6 +63,12 @@ fn only_visible_file_surfaces_schedule_animation(cx: &mut TestAppContext) {
     check_wake(&mut desk, true);
 
     desk.act(Builtin::NewTab);
+    let second = desk.state().focus.expect("second shell");
+    desk.reply(second, HostEvent::Ready);
+    desk.reply(
+        second,
+        HostEvent::Terminal(TerminalEvent::Output(b"\x1b[?25l".to_vec())),
+    );
     check_wake(&mut desk, false);
     desk.act(Builtin::PreviousTab);
     check_wake(&mut desk, true);

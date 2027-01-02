@@ -284,7 +284,7 @@ fn shortcut_hints_follow_the_desktop_and_preserve_the_bound_sequence(cx: &mut Te
             ["Ctrl+B → T", "Alt+; → P → N", "Super+Shift+Left"],
         ),
     ] {
-        cx.set_platform_info(PlatformInfo {
+        cx.platform().set_platform_info(PlatformInfo {
             os,
             target: PlatformTarget::Native,
         });

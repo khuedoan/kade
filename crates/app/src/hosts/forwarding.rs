@@ -371,7 +371,10 @@ impl Overlay {
             }
             ForwardAction::Copy(target) => {
                 if let Some(forward) = feed.read(cx).forwards.get(&target) {
-                    cx.write_to_clipboard(ClipboardItem::new_string(forward.address.clone()));
+                    cx.write_clipboard(
+                        gpui::ClipboardKind::Standard,
+                        ClipboardItem::new_string(forward.address.clone()),
+                    );
                 }
                 return;
             }

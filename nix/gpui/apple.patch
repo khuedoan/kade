@@ -1,5 +1,5 @@
---- a/src/display_link.rs
-+++ b/src/display_link.rs
+--- a/crates/gpui_platform_apple/src/display_link.rs
++++ b/crates/gpui_platform_apple/src/display_link.rs
 @@ -9,7 +9,7 @@
  use std::cell::{Cell, RefCell};
  
@@ -93,11 +93,11 @@
 +        &self,
 +        create: impl FnOnce(&AnyObject, Sel) -> Retained<CADisplayLink>,
 +    ) {
-+        if !crate::presentation::observe_refresh() || self.link.borrow().is_invalidated() {
++        if !gpui_renderer_metal::presentation::observe_refresh() || self.link.borrow().is_invalidated() {
 +            return;
 +        }
 +        let marker = self.link.borrow()._main_thread;
-+        let observer = DisplayLink::build(marker, true, create, crate::presentation::refresh);
++        let observer = DisplayLink::build(marker, true, create, gpui_renderer_metal::presentation::refresh);
 +        if !self.link.borrow().is_invalidated() {
 +            observer.set_paused(!self.is_active());
 +            self.observer.replace(Some(observer));
@@ -227,23 +227,39 @@
          assert!(
              demand.can_draw_early(),
              "stopping resets the presented flag"
---- a/src/gpui_platform_apple.rs
-+++ b/src/gpui_platform_apple.rs
-@@ -10,6 +10,8 @@
- pub mod keychain;
- mod metal_atlas;
- pub mod metal_renderer;
+--- a/crates/gpui_platform_apple/Cargo.toml
++++ b/crates/gpui_platform_apple/Cargo.toml
+@@ -24,6 +24,7 @@
+ harness = false
+ 
+ [features]
++presentation-trace = ["dep:gpui_renderer_metal"]
+ default = []
+ test-support = ["gpui/test-support"]
+ font-kit = ["dep:font-kit", "dep:core-text", "dep:memmap2", "dep:objc2-core-text", "dep:pathfinder_geometry"]
+@@ -43,6 +44,7 @@
+ # WARNING: If you change this, you must also publish a new version of zed-font-kit to crates.io
+ font-kit = { workspace = true, optional = true, features = ["source"] }
+ gpui_util.workspace = true
++gpui_renderer_metal = { workspace = true, optional = true, features = ["presentation-trace"] }
+ libc.workspace = true
+ log.workspace = true
+ mach2.workspace = true
+--- a/crates/gpui_renderer_metal/src/gpui_renderer_metal.rs
++++ b/crates/gpui_renderer_metal/src/gpui_renderer_metal.rs
+@@ -5,3 +5,6 @@
+ mod metal_renderer;
+ 
+ pub use metal_renderer::*;
++
 +#[cfg(feature = "presentation-trace")]
 +pub mod presentation;
- pub mod process_info;
- 
- #[cfg(feature = "font-kit")]
---- a/src/metal_renderer.rs
-+++ b/src/metal_renderer.rs
-@@ -202,6 +202,10 @@
-         // presentation cost, even when `test-support` is compiled in.
-         #[cfg(all(feature = "test-support", debug_assertions))]
-         layer.setFramebufferOnly(false);
+--- a/crates/gpui_renderer_metal/src/metal_renderer.rs
++++ b/crates/gpui_renderer_metal/src/metal_renderer.rs
+@@ -197,6 +197,10 @@
+         // https://developer.apple.com/documentation/metal/managing-your-game-window-for-metal-in-macos
+         layer.setOpaque(!transparent);
+         layer.setMaximumDrawableCount(3);
 +        #[cfg(feature = "presentation-trace")]
 +        if crate::presentation::reads_pixels() {
 +            layer.setFramebufferOnly(false);
@@ -251,68 +267,32 @@
          layer.setNeedsDisplayOnBoundsChange(true);
          // UIKit sizes a view's backing layer itself; only AppKit-hosted
          // layers need to track their superlayer's bounds.
-@@ -459,13 +463,49 @@
-     }
- 
-     pub fn draw(&mut self, scene: &Scene) {
-+        self.draw_with_drawable(scene, None);
-+    }
-+
-+    /// Return whether Metal accepted a frame. A prefetched drawable must come
-+    /// from this renderer's own layer and match the current drawable size.
-+    pub fn draw_with_drawable(
-+        &mut self,
-+        scene: &Scene,
-+        acquired: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>,
-+    ) -> bool {
+@@ -473,6 +477,20 @@
+         scene: &Scene,
+         acquired: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>,
+     ) {
 +        self.encode_scene(
 +            scene,
 +            acquired,
 +            #[cfg(feature = "presentation-trace")]
 +            &mut crate::presentation::Attempt::begin(),
-+        )
++        );
 +    }
 +
-+    /// Start timing in the window, before it requests a drawable. Keep the
-+    /// normal entry point compatible with other consumers of this crate.
-+    #[cfg(feature = "presentation-trace")]
-+    pub fn draw_with_attempt(
-+        &mut self,
-+        scene: &Scene,
-+        acquired: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>,
-+        trace: &mut crate::presentation::Attempt,
-+    ) -> bool {
-+        self.encode_scene(scene, acquired, trace)
-+    }
-+
-+    fn encode_scene(
++    pub fn encode_scene(
 +        &mut self,
 +        scene: &Scene,
 +        acquired: Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>,
 +        #[cfg(feature = "presentation-trace")] trace: &mut crate::presentation::Attempt,
-+    ) -> bool {
++    ) {
          let layer = match &self.layer {
              Some(l) => l.clone(),
              None => {
-                 log::error!(
-                     "draw() called on headless renderer - use render_scene_to_image() instead"
-                 );
--                return;
-+                return false;
-             }
-         };
-         // Native views sit beneath the layer, so it can only be opaque, and
-@@ -475,13 +515,25 @@
-             self.shows_native_views = shows_native_views;
-             layer.setOpaque(self.opaque && !shows_native_views);
-         }
--        let Some(drawable) = layer.nextDrawable() else {
-+        debug_assert!(
-+            acquired.as_ref().is_none_or(|drawable|
-+                std::ptr::eq(&*drawable.layer(), &*layer)
-+            ),
-+            "drawable must come from this renderer's layer"
-+        );
+@@ -504,7 +522,11 @@
+                 .is_none_or(|drawable| std::ptr::eq(&*drawable.layer(), &*layer)),
+             "drawable must come from this renderer's layer"
+         );
+-        let Some(drawable) = acquired.or_else(|| layer.nextDrawable()) else {
 +        #[cfg(feature = "presentation-trace")]
 +        let next = || crate::presentation::acquire(&layer, false);
 +        #[cfg(not(feature = "presentation-trace"))]
@@ -321,53 +301,34 @@
              log::error!(
                  "failed to retrieve next drawable, drawable size: {:?}",
                  layer.drawableSize()
-             );
--            return;
-+            return false;
+@@ -513,6 +535,8 @@
          };
-+        #[cfg(feature = "presentation-trace")]
-+        trace.ready();
          // The drawable was sized when the layer handed it out, which can be
          // before a resize the layer has since taken.
++        #[cfg(feature = "presentation-trace")]
++        trace.ready();
          let texture = drawable.texture();
-@@ -494,18 +546,24 @@
-             Ok(command_buffer) => command_buffer,
-             Err(error) => {
-                 log::error!("failed to render: {error:#}");
--                return;
-+                return false;
+         let viewport_size: Size<DevicePixels> = size(
+             (texture.width() as i32).into(),
+@@ -527,6 +551,11 @@
              }
          };
  
 +        #[cfg(feature = "presentation-trace")]
-+        trace.observe(&self.device, &drawable, &texture, &command_buffer);
-+        if !self.presents_with_transaction {
-+            command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
++        {
++            trace.observe(&self.device, &drawable, &texture, &command_buffer);
++            trace.committing(&drawable);
 +        }
-+
-+        #[cfg(feature = "presentation-trace")]
-+        trace.committing(&drawable);
-+        command_buffer.commit();
          if self.presents_with_transaction {
--            command_buffer.commit();
+             command_buffer.commit();
              command_buffer.waitUntilScheduled();
-             drawable.present();
--        } else {
--            command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
--            command_buffer.commit();
--        }
-+        }
-+        true
-     }
- 
-     fn render_frame(
---- a/Cargo.toml
-+++ b/Cargo.toml
-@@ -27,6 +27,7 @@
- resolver = "2"
+--- a/crates/gpui_renderer_metal/Cargo.toml
++++ b/crates/gpui_renderer_metal/Cargo.toml
+@@ -19,6 +19,7 @@
+ doctest = false
  
  [features]
-+presentation-trace = ["objc2-quartz-core/CABase"]
- bench-support = ["gpui/bench-support"]
- default = []
- font-kit = [
++presentation-trace = ["objc2-quartz-core/CABase", "objc2-quartz-core/CADisplayLink"]
+ bench-support = ["gpui/bench-support", "headless-renderer"]
+ test-support = ["gpui/test-support", "headless-renderer"]
+ headless-renderer = ["gpui/headless-renderer"]

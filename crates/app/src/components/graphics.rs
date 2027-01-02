@@ -5,6 +5,7 @@ use kade_terminal::{CellSize, Emulator};
 use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::{Arc, Once};
+use std::time::Duration;
 
 /// A terminal frame and the image textures needed to paint it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -48,7 +49,7 @@ impl Screen {
             } else if let Some((width, height, pixels)) = terminal.image_bgra(key)
                 && let Some(buffer) = texture_pixels(width, height, &pixels)
             {
-                let texture = RenderImage::new([image::Frame::new(buffer)]);
+                let texture = RenderImage::from_frames([buffer]);
                 textures.insert(key, Arc::new(texture));
             }
         }
@@ -117,7 +118,7 @@ pub(super) fn paint_image(
 
 // GPUI uses bilinear sampling in a shared atlas. Repeat the outer texels so
 // enlarged images do not blend with empty space or a neighboring tile.
-fn texture_pixels(width: u32, height: u32, pixels: &[u8]) -> Option<image::RgbaImage> {
+fn texture_pixels(width: u32, height: u32, pixels: &[u8]) -> Option<gpui::ImageFrame> {
     let stride = width as usize * 4;
     let outer = stride + 8;
     let mut padded = Vec::with_capacity(outer * (height as usize + 2));
@@ -132,7 +133,7 @@ fn texture_pixels(width: u32, height: u32, pixels: &[u8]) -> Option<image::RgbaI
     padded.copy_within(outer..2 * outer, 0);
     padded.extend_from_within(padded.len() - outer..);
 
-    image::RgbaImage::from_raw(width + 2, height + 2, padded)
+    gpui::ImageFrame::from_bgra(width + 2, height + 2, padded, Duration::ZERO).ok()
 }
 
 fn image_bounds(

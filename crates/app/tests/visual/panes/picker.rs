@@ -2,11 +2,11 @@
 
 use super::fixture::Split;
 use anyhow::{Result, ensure};
-use gpui::HeadlessAppContext;
+use gpui::TestAppContext;
 use kade_app::scene::Builtin;
 use kade_protocol::terminal::ProgramStatus;
 
-pub(super) fn run(cx: &mut HeadlessAppContext) -> Result<()> {
+pub(super) fn run(cx: &mut TestAppContext) -> Result<()> {
     let mut view = Split::try_new(cx)?;
     let status =
         serde_json::from_str(r#"{"state":"blocked","title":"Review","msg":"Select a target"}"#)?;

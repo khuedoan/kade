@@ -67,9 +67,9 @@ fn resize(desk: &mut Desktop, report: &mut Report, pane: PaneId, delay: u64) -> 
 
     let held = desk.draw()?;
     let name = format!("resize-{delay}");
-    let start = desk.cx.background_executor.now();
+    let start = desk.cx.background_executor().now();
     for at in [19, 20, 21].into_iter().take_while(|&at| at <= delay) {
-        let elapsed = desk.cx.background_executor.now() - start;
+        let elapsed = desk.cx.background_executor().now() - start;
         let target = Duration::from_millis(at);
         ensure!(elapsed < target, "{name} missed the {at} ms checkpoint");
         report.hold(desk, &name, &held, elapsed..target)?;
@@ -111,7 +111,7 @@ fn round_trip(
     delay: Duration,
 ) -> Result<()> {
     let label = format!("{mode:?}-{}", delay.as_millis());
-    let start = desk.cx.background_executor.now();
+    let start = desk.cx.background_executor().now();
     desk.key("x")?;
     ensure!(
         desk.drain(pane)?
@@ -149,7 +149,7 @@ fn round_trip(
         delay..delay * 2,
     )?;
 
-    let elapsed = desk.cx.background_executor.now() - start;
+    let elapsed = desk.cx.background_executor().now() - start;
     ensure!(
         elapsed == delay * 2,
         "{label} expected symmetric one-way delays, measured {elapsed:?}"

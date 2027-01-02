@@ -203,6 +203,7 @@ in
 }
 // {
   android = pkgs.mkShellNoCC {
+    KADE_GPUI_SOURCE = toolchain.gpui;
     RUSTLS_ANDROID = pkgs.fetchurl {
       url = "https://raw.githubusercontent.com/rustls/rustls-platform-verifier/maven-archive/android-release-support/maven/org/rustls/rustls-platform-verifier/0.2.0/rustls-platform-verifier-0.2.0.aar";
       hash = "sha256-qgIXlCMPvC8L41WZniz2c5jdVj3gZqLhcAH/vQtpEBs=";

@@ -4,8 +4,8 @@ use super::fixture::{self, Fixture, History};
 use gpui::{
     App, BenchAppContext, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, Window, point,
 };
-use kade_client::PaneId;
 use kade_app::scene::{Builtin, Driver, Workspace};
+use kade_client::PaneId;
 use std::fmt;
 use std::sync::Arc;
 

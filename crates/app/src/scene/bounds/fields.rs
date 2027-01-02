@@ -3,11 +3,12 @@ use super::{Builtin, REFRESH, Workspace, accessible_nodes};
 use crate::actions::{NameEntry, Page};
 use crate::components::query_field::probe::input;
 use gpui::{Keystroke, Modifiers, TestAppContext};
+use kade_protocol::terminal::{Input, KeyAction};
 
 #[gpui::test]
 fn mac_control_a_and_e_move_without_replacing_the_line(cx: &mut TestAppContext) {
     let mut desk = Workspace::open(cx);
-    cx.set_platform_info(gpui::PlatformInfo {
+    cx.platform().set_platform_info(gpui::PlatformInfo {
         os: gpui::OperatingSystem::Mac,
         target: gpui::PlatformTarget::Native,
     });
@@ -25,11 +26,25 @@ fn mac_control_a_and_e_move_without_replacing_the_line(cx: &mut TestAppContext) 
     assert!(terminal_writes(&mut desk, pane).is_empty());
     desk.cx.simulate_keystrokes("escape ctrl-a ctrl-e");
     let writes = terminal_writes(&mut desk, pane);
-    let keys: Vec<_> = writes
+    assert_eq!(
+        key_events(&writes),
+        [
+            ("a", KeyAction::Press),
+            ("a", KeyAction::Release),
+            ("e", KeyAction::Press),
+            ("e", KeyAction::Release)
+        ]
+    );
+}
+
+fn key_events(writes: &[Input]) -> Vec<(&str, KeyAction)> {
+    writes
         .iter()
-        .filter_map(|input| input.key_event())
-        .collect();
-    assert!(matches!(keys.as_slice(), [a, e] if a.key == "a" && e.key == "e"));
+        .map(|input| {
+            let key = input.key_event().expect("terminal key event");
+            (key.key.as_str(), key.action)
+        })
+        .collect()
 }
 
 #[gpui::test]
@@ -37,7 +52,7 @@ fn linux_keeps_control_shortcuts_in_fields(cx: &mut TestAppContext) {
     use gpui::{OperatingSystem, PlatformInfo, PlatformTarget};
 
     let mut desk = Workspace::open(cx);
-    cx.set_platform_info(PlatformInfo {
+    cx.platform().set_platform_info(PlatformInfo {
         os: OperatingSystem::Linux,
         target: PlatformTarget::Native,
     });
@@ -324,8 +339,9 @@ fn cancel_restores_the_selection_and_late_input_cannot_follow_focus(cx: &mut Tes
     assert!(terminal_writes(&mut desk, pane).is_empty());
     desk.cx.simulate_keystrokes("z");
     let writes = terminal_writes(&mut desk, pane);
-    assert!(
-        matches!(writes.as_slice(), [event] if event.key_event().is_some_and(|key| key.key == "z"))
+    assert_eq!(
+        key_events(&writes),
+        [("z", KeyAction::Press), ("z", KeyAction::Release)]
     );
 }
 
@@ -485,7 +501,7 @@ fn word_right_uses_the_host_keyboard_convention(cx: &mut TestAppContext) {
         (OperatingSystem::Mac, "alt-shift-right", 3),
         (OperatingSystem::Linux, "ctrl-shift-right", 5),
     ] {
-        cx.set_platform_info(PlatformInfo {
+        cx.platform().set_platform_info(PlatformInfo {
             os,
             target: PlatformTarget::Native,
         });

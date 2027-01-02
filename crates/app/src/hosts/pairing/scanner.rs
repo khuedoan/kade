@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use async_channel::Sender;
 use gpui::{Context, RenderImage};
 #[cfg(not(target_os = "ios"))]
-use image::{Frame, GrayImage};
+use image::GrayImage;
 use kade_client::connection::Destination;
 use quircs::Quirc;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -135,7 +135,12 @@ fn decode_frames(
             let image = GrayImage::from_raw(width.try_into()?, height.try_into()?, pixels)
                 .expect("complete camera frame");
             let rgba = image::DynamicImage::ImageLuma8(image).into_rgba8();
-            let frame = Arc::new(RenderImage::new([Frame::new(rgba)]));
+            let frame = Arc::new(RenderImage::from_frames([gpui::ImageFrame::from_bgra(
+                rgba.width(),
+                rgba.height(),
+                rgba.into_raw(),
+                Duration::ZERO,
+            )?]));
             drop(updates.force_send(frame));
         }
     }

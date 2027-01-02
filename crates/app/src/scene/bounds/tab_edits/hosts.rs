@@ -1307,7 +1307,7 @@ fn a_drag_cannot_cross_machines_even_when_tab_ids_match(cx: &mut TestAppContext)
 
 #[gpui::test]
 fn the_picker_menu_stays_in_front_and_mutes_the_other_machines_tab(cx: &mut TestAppContext) {
-    cx.set_platform_info(gpui::PlatformInfo {
+    cx.platform().set_platform_info(gpui::PlatformInfo {
         os: gpui::OperatingSystem::Linux,
         target: gpui::PlatformTarget::Native,
     });

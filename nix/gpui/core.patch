@@ -1,6 +1,64 @@
---- a/src/interactive.rs
-+++ b/src/interactive.rs
-@@ -20,11 +20,32 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -53,7 +53,7 @@
+ refineable = { path = "crates/refineable", package = "gpui_refineable", version = "=0.3.0" }
+ sum_tree = { path = "crates/sum_tree", package = "gpui_sum_tree", version = "=0.3.0" }
+ 
+-font-kit = { git = "https://github.com/zed-industries/font-kit", rev = "94b0f28166665e8fd2f53ff6d268a14955c82269", package = "zed-font-kit", version = "0.14.1-zed", default-features = false }
++font-kit = { package = "zed-font-kit", version = "=0.3.0", default-features = false }
+ wasm_thread = { git = "https://github.com/zed-industries/wasm_thread", rev = "0cf96c7708dfb97ccf3da50347e25edcf75d6937", features = ["es_modules"] }
+ 
+ accesskit = { version = "0.25.2", features = ["enumn"] }
+--- a/crates/gpui/src/app/test_input.rs
++++ b/crates/gpui/src/app/test_input.rs
+@@ -46,6 +46,8 @@
+     input.chars().map(|character| {
+         let key = character.to_string();
+         Keystroke {
++            #[cfg(target_os = "macos")]
++            alt_side: None,
+             modifiers: Modifiers::default(),
+             key_char: Some(key.clone()),
+             key,
+--- a/crates/gpui/src/elements/interactivity.rs
++++ b/crates/gpui/src/elements/interactivity.rs
+@@ -6034,6 +6034,7 @@
+         cx.update_window(window, |_, window, cx| {
+             window.dispatch_event(
+                 KeyDownEvent {
++                    physical_key: None,
+                     keystroke,
+                     is_held,
+                     prefer_character_input: false,
+@@ -6077,6 +6078,7 @@
+                 );
+                 window.dispatch_event(
+                     KeyDownEvent {
++                        physical_key: None,
+                         keystroke: Keystroke::parse("a").expect("valid keystroke"),
+                         is_held,
+                         prefer_character_input: false,
+--- a/crates/gpui/src/gpui.rs
++++ b/crates/gpui/src/gpui.rs
+@@ -220,7 +220,7 @@
+ pub use interactive::ScrollWheelEvent;
+ pub use interactive::{
+     BackGestureEvent, BackGesturePhase, ClickEvent, ExternalDragPayload, ExternalPaths,
+-    FileDragPaths, FileDropEvent, GestureEvent, InputEvent, KeyDownEvent, KeyEvent, KeyUpEvent,
++    FileDragPaths, FileDropEvent, GestureEvent, InputEvent, KeyDownEvent, NativeKeyCode, PhysicalKey, KeyEvent, KeyUpEvent,
+     KeyboardButton, KeyboardClickEvent, LongPressEvent, ModifiersChangedEvent, MouseButton,
+     MouseClickEvent, MouseDownEvent, MouseEvent, MouseExitEvent, MouseMoveEvent,
+     MousePressureEvent, MouseUpEvent, NavigationDirection, PinchEvent, PlatformInput,
+@@ -572,3 +572,6 @@
+     /// Driver version information, or the OS version for Metal.
+     pub driver_info: String,
+ }
++
++#[cfg(target_os = "macos")]
++pub use platform::AltSide;
+--- a/crates/gpui/src/interactive.rs
++++ b/crates/gpui/src/interactive.rs
+@@ -19,11 +19,32 @@
  /// A gesture event from the platform.
  pub trait GestureEvent: InputEvent {}
  
@@ -33,64 +91,26 @@
  
      /// Whether the key is currently held down.
      pub is_held: bool,
---- a/src/elements/div.rs
-+++ b/src/elements/div.rs
-@@ -5697,6 +5697,7 @@
-             window.dispatch_event(
-                 KeyDownEvent {
-                     keystroke,
-+                    physical_key: None,
-                     is_held: false,
-                     prefer_character_input: false,
-                 }
---- a/src/key_dispatch.rs
-+++ b/src/key_dispatch.rs
-@@ -943,6 +943,7 @@
-                         key_char: Some("ą".into()),
-                         ..Keystroke::parse("ctrl-alt-a").expect("valid keystroke")
-                     },
-+                    physical_key: None,
-                     is_held: false,
-                     prefer_character_input,
-                 }),
---- a/src/window.rs
-+++ b/src/window.rs
-@@ -6565,6 +6565,7 @@
-         let result = self.dispatch_event(
-             PlatformInput::KeyDown(KeyDownEvent {
-                 keystroke: keystroke.clone(),
-+                physical_key: None,
-                 is_held: false,
-                 prefer_character_input: false,
-             }),
-@@ -7463,6 +7464,7 @@
-         'replay: for replay in replays {
-             let event = KeyDownEvent {
-                 keystroke: replay.keystroke.clone(),
-+                physical_key: None,
-                 is_held: false,
-                 prefer_character_input: true,
-             };
-@@ -10533,6 +10535,7 @@
+--- a/crates/gpui/src/key_dispatch.rs
++++ b/crates/gpui/src/key_dispatch.rs
+@@ -1177,6 +1177,7 @@
+         cx.update(|window, cx| {
              window.dispatch_event(
                  PlatformInput::KeyDown(KeyDownEvent {
-                     keystroke: Keystroke::parse("down").expect("valid keystroke"),
 +                    physical_key: None,
-                     is_held: false,
-                     prefer_character_input: false,
-                 }),
---- a/src/window/native_view.rs
-+++ b/src/window/native_view.rs
-@@ -481,6 +481,7 @@
-         cx.run_until_parked();
-         let press = |keystroke: &'static str| KeyDownEvent {
-             keystroke: Keystroke::parse(keystroke).unwrap(),
-+            physical_key: None,
-             is_held: false,
-             prefer_character_input: false,
-         };
---- a/src/platform/keystroke.rs
-+++ b/src/platform/keystroke.rs
+                     keystroke: Keystroke {
+                         key_char: Some("ą".into()),
+                         ..Keystroke::parse("ctrl-alt-a").expect("valid keystroke")
+@@ -2733,6 +2734,7 @@
+             if !ime_first {
+                 assert!(
+                     platform.simulate_input(PlatformInput::KeyDown(KeyDownEvent {
++                        physical_key: None,
+                         keystroke,
+                         is_held: false,
+                         prefer_character_input: false,
+--- a/crates/gpui/src/platform/keystroke.rs
++++ b/crates/gpui/src/platform/keystroke.rs
 @@ -13,11 +13,28 @@
      fn as_keystroke(&self) -> &Keystroke;
  }
@@ -120,34 +140,107 @@
  
      /// key is the character printed on the key that was pressed
      /// e.g. for option-s, key is "s"
-@@ -232,6 +249,8 @@
+@@ -219,6 +236,8 @@
+         })?;
  
          Ok(Keystroke {
-             modifiers,
 +            #[cfg(target_os = "macos")]
 +            alt_side: None,
+             modifiers,
              key,
              key_char,
-         })
---- a/src/window.rs
-+++ b/src/window.rs
-@@ -7055,6 +7055,8 @@
-                 };
-                 if let Some(key) = key {
-                     keystroke = Some(Keystroke {
-+                        #[cfg(target_os = "macos")]
-+                        alt_side: None,
-                         key: key.to_string(),
-                         key_char: None,
-                         modifiers: Modifiers::default(),
---- a/src/app/visual_test_context.rs
-+++ b/src/app/visual_test_context.rs
-@@ -245,6 +245,8 @@
-         for char in input.chars() {
-             let key = char.to_string();
-             let keystroke = Keystroke {
-+                #[cfg(target_os = "macos")]
-+                alt_side: None,
-                 modifiers: Modifiers::default(),
-                 key: key.clone(),
-                 key_char: Some(key),
+--- a/crates/gpui/src/randomized_element_tree.rs
++++ b/crates/gpui/src/randomized_element_tree.rs
+@@ -853,6 +853,7 @@
+                 return;
+             }
+             7 => PlatformInput::KeyDown(crate::KeyDownEvent {
++                physical_key: None,
+                 keystroke: crate::Keystroke::parse("tab").unwrap(),
+                 is_held: false,
+                 prefer_character_input: false,
+--- a/crates/gpui/src/window/hover.rs
++++ b/crates/gpui/src/window/hover.rs
+@@ -387,6 +387,7 @@
+     fn a_key_press_or_pointer_exit_ends_hover_in_one_frame(cx: &mut TestAppContext) {
+         let position = point(px(10.), px(10.));
+         let key_down = PlatformInput::KeyDown(KeyDownEvent {
++            physical_key: None,
+             keystroke: Keystroke::parse("a").unwrap(),
+             is_held: false,
+             prefer_character_input: false,
+--- a/crates/gpui/src/window/native_view.rs
++++ b/crates/gpui/src/window/native_view.rs
+@@ -453,6 +453,7 @@
+             .unwrap();
+         cx.run_until_parked();
+         let press = |keystroke: &'static str| KeyDownEvent {
++            physical_key: None,
+             keystroke: Keystroke::parse(keystroke).unwrap(),
+             is_held: false,
+             prefer_character_input: false,
+--- a/crates/gpui/src/window.rs
++++ b/crates/gpui/src/window.rs
+@@ -6438,6 +6438,7 @@
+         let keystroke = keystroke.with_simulated_ime();
+         let result = self.dispatch_event(
+             PlatformInput::KeyDown(KeyDownEvent {
++                physical_key: None,
+                 keystroke: keystroke.clone(),
+                 is_held: false,
+                 prefer_character_input: false,
+@@ -7039,6 +7040,8 @@
+                     };
+                     if let Some(key) = key {
+                         keystroke = Some(Keystroke {
++                            #[cfg(target_os = "macos")]
++                            alt_side: None,
+                             key: key.to_string(),
+                             key_char: None,
+                             modifiers: Modifiers::default(),
+@@ -7449,6 +7452,7 @@
+ 
+         'replay: for replay in replays {
+             let event = KeyDownEvent {
++                physical_key: None,
+                 keystroke: replay.keystroke.clone(),
+                 is_held: false,
+                 prefer_character_input: true,
+@@ -10973,6 +10977,7 @@
+             window.draw(cx);
+             window.dispatch_event(
+                 PlatformInput::KeyDown(KeyDownEvent {
++                    physical_key: None,
+                     keystroke: Keystroke::parse("down").expect("valid keystroke"),
+                     is_held: false,
+                     prefer_character_input: false,
+@@ -11191,6 +11196,7 @@
+             window.draw(cx);
+             window.dispatch_event(
+                 PlatformInput::KeyDown(KeyDownEvent {
++                    physical_key: None,
+                     keystroke: Keystroke::parse("down").expect("valid keystroke"),
+                     is_held: false,
+                     prefer_character_input: false,
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2316,6 +2316,7 @@
+  "futures",
+  "gpui",
+  "gpui_platform_apple",
++ "gpui_renderer_metal",
+  "gpui_util",
+  "libc",
+  "libtest-mimic",
+@@ -7027,8 +7028,9 @@
+ 
+ [[package]]
+ name = "zed-font-kit"
+-version = "0.14.1-zed"
+-source = "git+https://github.com/zed-industries/font-kit?rev=94b0f28166665e8fd2f53ff6d268a14955c82269#94b0f28166665e8fd2f53ff6d268a14955c82269"
++version = "0.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "45d338313a83b800bcf8a90080799024d0dcab5785127b2f2c28e5863c908c74"
+ dependencies = [
+  "bitflags",
+  "byteorder",
