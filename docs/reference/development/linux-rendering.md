@@ -1,8 +1,7 @@
 # GPUI Linux backend
 
-Nix patches the published `gpui_platform_linux` 0.3.0 crate under Apache 2.0. Kade applies these Wayland fixes.
+The [pinned GPUI workspace](build.md#physical-shortcut-events) handles missing keymaps and modifier events before the first keymap. Kade keeps these Wayland changes.
 
-- Ignore key and modifier events until GPUI has a keymap. See [GPUI issue 159](https://github.com/zed-industries/gpui/issues/159).
 - Report pointer movement when an external file drag enters a window. Otherwise GPUI can suppress the drop target after keyboard input.
 - Clear the XKB Compose sequence when the input handler loses its marked text. A pane can close while the Wayland window keeps keyboard focus.
 - Read copied files as paths when the clipboard offers both a file list and text. Fall back to text if the file list is invalid.

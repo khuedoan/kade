@@ -1,8 +1,10 @@
 # Build and test commands
 
-The flake pins the build tools, Ghostty archives and GPUI crates.
+The flake pins the build tools, Ghostty archives and the GPUI source revision.
 Run the Nix commands from the repository root. The Rust shells link `.gpui` to the patched crates in the Nix store. Run `nix develop .#desktop` before using Cargo directly on a fresh checkout.
-Keep backend changes in `nix/gpui`. Each patch changes existing upstream files. The matching platform directory supplies new files.
+Update the GPUI commit and archive hash in `nix/gpui.nix` together. The app and benchmarks use the same upstream workspace. Keep Android's `gpui-mobile` pin separate until GPUI includes an Android backend.
+
+Keep changes to upstream files in `nix/gpui/*.patch`. The Apple and Linux directories supply the extra presentation trace modules. On each update, remove fixes that upstream now provides and run the display tests against GPUI's own workspace.
 
 If you use `direnv`, review `.envrc` and run `direnv allow` to enter the default desktop shell automatically.
 After a workspace request changes, run `just api-reference`. This updates the required and optional fields in the [operation list](../api.md#operation-list). For a new operation, add a row with its name and reply first. The CLI schema test checks the table.
@@ -50,7 +52,7 @@ Run `kade tty main` to attach directly to the hosted terminal.
 
 ## Physical shortcut events
 
-Nix patches [GPUI 0.3.0](https://github.com/zed-industries/gpui/tree/531fd5df2f7fb9c6f8406f885c5254dfa5755ba9)
+Nix patches [GPUI e7aeb80](https://github.com/zed-industries/gpui/tree/e7aeb804605e8b220d0213e47617e23a5c258b3b)
 so a `KeyDownEvent` can carry a native position and the modifiers before layout
 translation. The desktop converts these positions to the evdev codes used in
 [shortcut bindings](../terminal-input.md#bind-logical-and-physical-keys).
