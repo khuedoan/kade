@@ -27,7 +27,7 @@ inspect, assign, or remove the listener. Session close hides it until you
 select Undo. The Undo deadline removes it. Kade reserves the port while it
 keeps the listener. The host tries to bind the same port at the next restart.
 
-Kade can read a version 8 layout with embedded tunnels. The next save moves the tunnels to the separate table. The host rejects other layout versions. After a restart, recreate filesystem and executable provider blocks and any blocks that a remote device opened.
+Kade rejects other layout versions, including version 8 with embedded tunnels. It leaves the saved data unchanged. After a restart, recreate filesystem and executable provider blocks and any blocks that a remote device opened.
 
 If the host cannot read or restore its saved layout, it stops and keeps the saved layout for the next start. Check the host log and correct the cause. To start a temporary workspace without changing that layout, set `KADE_RESUME=0` for that run. A saved program command is single use, even if a later step of the restore fails.
 

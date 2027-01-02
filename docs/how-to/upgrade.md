@@ -4,6 +4,8 @@ You can update the CLI while a protocol 23, 26, or 27 host continues to run.
 Check the host with `kade server check`. The state `compatible` identifies an
 older host that supports a limited command set. See [Host compatibility](../reference/api.md#host-compatibility).
 
+If your saved layout uses version 8 with embedded tunnels, first open and save it with a release that supports that format. The current host rejects version 8.
+
 Schedule the update with everyone who uses the workspace. A server restart stops the running programs,
 disconnects clients and clears Undo.
 

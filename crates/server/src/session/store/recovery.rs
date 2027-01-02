@@ -21,13 +21,13 @@ use kade_protocol::api::window::{
 use kade_protocol::names::valid_pane_label;
 use kade_protocol::terminal::valid_name;
 use kade_session::{BlockId, SessionId, WindowId};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-use std::{mem, result, thread};
+use std::{mem, thread};
 
 #[derive(Clone, Copy)]
 pub(super) enum SaveReason {
@@ -42,8 +42,8 @@ struct SavedWorkspace {
     shells: Vec<SavedShell>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     file_windows: Vec<FileWindow>,
-    #[serde(default, deserialize_with = "read_tunnels", skip_serializing)]
-    tunnels: Option<Vec<SavedTunnel>>,
+    #[serde(skip)]
+    tunnels: Vec<SavedTunnel>,
     windows: Vec<WindowView>,
     sessions: Vec<SessionView>,
 }
@@ -54,12 +54,6 @@ struct SavedTunnel {
     block_id: BlockId,
     session: Option<SessionId>,
     tunnel: RestartableTunnel,
-}
-
-fn read_tunnels<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> result::Result<Option<Vec<SavedTunnel>>, D::Error> {
-    Vec::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -94,7 +88,7 @@ impl SavedWorkspace {
         });
         let mut saved = Self {
             version: record::LAYOUT_VERSION,
-            tunnels: Some(tunnels.collect()),
+            tunnels: tunnels.collect(),
             sessions: state.directory.sessions().cloned().collect(),
             ..Self::default()
         };
@@ -214,7 +208,7 @@ impl SavedWorkspace {
         validate_windows(&self.sessions, &self.windows, |id| blocks.contains(id))?;
         validate_focus(&self.windows)?;
         validate_file_windows(&self.file_windows, &self.windows, |id| {
-            blocks.contains(id) || self.tunnels.iter().flatten().any(|t| t.block_id == *id)
+            blocks.contains(id) || self.tunnels.iter().any(|t| t.block_id == *id)
         })?;
         if self
             .file_windows
@@ -233,7 +227,7 @@ impl SavedWorkspace {
             }
         }
 
-        let tunnels = self.tunnels.as_deref().unwrap_or_default();
+        let tunnels = &self.tunnels;
         if tunnels.len() > MAX_SERVICES {
             return Err(Error::Saved("Too many saved tunnels"));
         }
@@ -280,7 +274,7 @@ impl Sessions {
         saved.validate()?;
 
         let mut recovered = Workspace::new(self.epoch, Arc::clone(&self.read().settings));
-        for tunnel in saved.tunnels.as_deref().unwrap_or_default() {
+        for tunnel in &saved.tunnels {
             let service = tunnel.tunnel.restore(tunnel.block_id);
             recovered
                 .blocks

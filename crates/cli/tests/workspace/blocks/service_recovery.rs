@@ -495,39 +495,25 @@ fn version_seven_workspaces_still_restore() {
 }
 
 #[test]
-fn inline_tunnels_migrate_without_changing_the_listener_or_the_layout() {
+fn obsolete_inline_tunnels_leave_the_saved_workspace_untouched() {
     let runtime = fixture::private_runtime();
     let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
     fixture::run(&socket, &["session", "new", "Work"]);
-    let listener = listen(&socket, Some("Work"));
-    let port = endpoint(&socket, listener.block);
+    listen(&socket, Some("Work"));
     host.stop();
 
     let db = database(runtime.path());
-    let layout: Value = serde_json::from_str(&snapshot(&db)).unwrap();
-    let tunnels = saved_tunnels(&db);
-    let mut inline = layout.clone();
+    let mut inline: Value = serde_json::from_str(&snapshot(&db)).unwrap();
     inline["version"] = json!(8);
-    inline["tunnels"] = tunnels["tunnels"].clone();
     write_snapshot(&db, &inline);
     let error = failed_start(&socket);
-    assert!(error.contains("Invalid saved tunnel list"), "{error}");
+    assert!(error.contains("Unsupported workspace version 8"), "{error}");
+    inline["tunnels"] = saved_tunnels(&db)["tunnels"].clone();
+    write_snapshot(&db, &inline);
     db.execute("DELETE FROM workspace_tunnels", []).unwrap();
-
-    let mut stale = inline.clone();
-    stale["tunnels"][0]["session"] = json!("11111111111111111111111111111111");
-    write_snapshot(&db, &stale);
     let error = failed_start(&socket);
-    assert!(error.contains("Invalid saved tunnel owner"), "{error}");
-    assert_eq!(snapshot(&db), stale.to_string());
-
-    write_snapshot(&db, &inline);
-    let (mut host, socket) = fixture::spawn_host(runtime.path(), true);
-    assert_eq!(endpoint(&socket, listener.block), port);
-    host.stop();
-    let restored: Value = serde_json::from_str(&snapshot(&db)).unwrap();
-    assert_eq!(restored, layout);
-    assert_eq!(saved_tunnels(&db), tunnels);
+    assert!(error.contains("Cannot read the saved workspace"), "{error}");
+    assert_eq!(snapshot(&db), inline.to_string());
 }
 
 #[test]
