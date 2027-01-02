@@ -2,7 +2,7 @@ use super::{ActivityFeed, Change, Event, ServerEngine};
 use crate::Connection;
 use kade_protocol::api::activity::ActivityUpdate;
 use kade_protocol::api::catalog::WorkspaceSnapshot;
-use kade_protocol::api::discovery::{ProtocolPolicy, WORKSPACE_PROTOCOL};
+use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;
@@ -356,7 +356,6 @@ fn a_rejected_bootstrap_retires_its_stream_before_the_next_update() {
         || true,
         || {
             Ok(Subscription::open(
-                ProtocolPolicy::Exact,
                 || false,
                 |_| Ok(crate::Stream::new(Cursor::new(wire.clone()), Vec::new())),
             )

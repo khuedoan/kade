@@ -4,7 +4,6 @@ use super::Host;
 use crate::Stream;
 use crate::api::WorkspaceReply;
 use async_channel::{Receiver, Sender};
-use kade_protocol::api::discovery::ProtocolPolicy;
 use kade_protocol::api::request::{ApiRequest, FilesystemRequest};
 use kade_protocol::filesystem::{MAX_WATCH_PATHS, host_path};
 use kade_protocol::frame;
@@ -123,7 +122,7 @@ impl Host {
                 drop(state);
             }
             match self
-                .streaming_request(&command, ProtocolPolicy::Exact)
+                .streaming_request(&command)
                 .and_then(WorkspaceReply::into_stream)
             {
                 Ok(stream) => {

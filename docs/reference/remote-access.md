@@ -194,7 +194,6 @@ copy between two remote hosts, name at least one.
 
 Machine copies require compatible file services on each publisher. If the
 copy reports a protocol mismatch, update Kade on the host named in the error.
-Workspace commands such as `kade list` can still work with an older host.
 
 Use `studio:project/file` or `studio:~/project/file` for a path relative to
 the publisher's home directory. Use `studio:/srv/project/file` for an

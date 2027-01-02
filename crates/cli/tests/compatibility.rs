@@ -111,40 +111,42 @@ fn scripted_host(args: &[&str], reply: &(u8, Vec<u8>), expected_command: Option<
 
 #[test]
 fn incompatible_catalog_stops_cli_before_publishing_a_record() {
-    let catalog = catalog(WORKSPACE_PROTOCOL + 1, SECRET, 1);
+    for protocol in [23, 26, 27, WORKSPACE_PROTOCOL + 1] {
+        let catalog = catalog(protocol, SECRET, 1);
 
-    for (args, scope) in [
-        (&["api", "catalog"][..], WORKSPACE_CATALOG),
-        (&["api", "watch"][..], WORKSPACE_CATALOG),
-        (
-            &["focus", "next", "-s", "11111111111111111111111111111111"][..],
-            WORKSPACE_CATALOG,
-        ),
-        (
-            &[
-                "block", "move", "main", "1", "1", "left", "--anchor", "logs",
-            ][..],
-            WORKSPACE_CATALOG,
-        ),
-    ] {
-        let output = observe_client(args, |listener| {
-            let mut stream = support::accept(listener);
-            assert_eq!(
-                frame::read_frame(&mut stream).unwrap(),
-                (CATALOG_SUBSCRIBE, scope.to_vec())
+        for (args, scope) in [
+            (&["api", "catalog"][..], WORKSPACE_CATALOG),
+            (&["api", "watch"][..], WORKSPACE_CATALOG),
+            (
+                &["focus", "next", "-s", "11111111111111111111111111111111"][..],
+                WORKSPACE_CATALOG,
+            ),
+            (
+                &[
+                    "block", "move", "main", "1", "1", "left", "--anchor", "logs",
+                ][..],
+                WORKSPACE_CATALOG,
+            ),
+        ] {
+            let output = observe_client(args, |listener| {
+                let mut stream = support::accept(listener);
+                assert_eq!(
+                    frame::read_frame(&mut stream).unwrap(),
+                    (CATALOG_SUBSCRIBE, scope.to_vec())
+                );
+                frame::write_frame(&mut stream, b'm', &catalog).unwrap();
+                support::expect_eof(&mut stream);
+            });
+
+            assert!(!output.status.success(), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains("Incompatible workspace protocol"),
+                "{args:?}: {error}"
             );
-            frame::write_frame(&mut stream, b'm', &catalog).unwrap();
-            support::expect_eof(&mut stream);
-        });
-
-        assert!(!output.status.success(), "{args:?}");
-        assert!(output.stdout.is_empty(), "{args:?}");
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            error.contains("Incompatible workspace protocol"),
-            "{args:?}: {error}"
-        );
-        assert!(!error.contains(SECRET), "{args:?}");
+            assert!(!error.contains(SECRET), "{args:?}");
+        }
     }
 }
 
@@ -153,8 +155,6 @@ fn catalog_exits_after_one_update_and_watch_follows() {
     for (protocol, args, snapshots) in [
         (WORKSPACE_PROTOCOL, ["api", "catalog"], 1_u8),
         (WORKSPACE_PROTOCOL, ["api", "watch"], 2),
-        (26, ["api", "watch"], 2),
-        (23, ["api", "watch"], 2),
     ] {
         let output = observe_client(&args, |listener| {
             let mut stream = support::accept(listener);
@@ -226,62 +226,13 @@ fn compatibility_matches_lean() {
 
         let permitted = writes == "1";
         let args = ["api", "request", command];
-        let output = match (discovery, permitted) {
-            ("23" | "26" | "27", true) => observe_client(&args, |listener| {
-                let mut first = support::accept_probe(listener);
-                frame::write_frame(&mut first, reply.0, &reply.1).unwrap();
-                support::expect_eof(&mut first);
-
-                let mut confirmed = accept_old_probe(listener, discovery.parse().unwrap());
-                frame::write_frame(&mut confirmed, reply.0, &reply.1).unwrap();
-                let (kind, actual) = frame::read_frame(&mut confirmed).unwrap();
-                assert_eq!(kind, COMMAND);
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&actual).unwrap(),
-                    serde_json::from_str::<Value>(command).unwrap(),
-                );
-                frame::write_frame(&mut confirmed, b'x', &[]).unwrap();
-                support::expect_eof(&mut confirmed);
-            }),
-            _ => scripted_host(&args, &reply, permitted.then_some(operation)),
-        };
+        let output = scripted_host(&args, &reply, permitted.then_some(operation));
         assert_eq!(output.status.success(), permitted, "{line}");
     }
 }
 
-fn accept_old_probe(listener: &UnixListener, protocol: u16) -> UnixStream {
-    let mut stream = support::accept(listener);
-    assert_eq!(
-        frame::read_frame(&mut stream).unwrap(),
-        (PROBE, protocol.to_be_bytes().to_vec())
-    );
-    stream
-}
-
 #[test]
-fn legacy_commands_require_the_same_protocol_and_run_on_the_command_stream() {
-    let (_, legacy) = advertised(26);
-    let (_, current) = advertised(WORKSPACE_PROTOCOL);
-    let mut restarted: Value = serde_json::from_slice(&legacy).unwrap();
-    restarted["epoch"] = json!("02".repeat(16));
-    for confirmed in [current, serde_json::to_vec(&restarted).unwrap()] {
-        let output = observe_client(&["list"], |listener| {
-            let mut first = support::accept_probe(listener);
-            frame::write_frame(&mut first, PROBE, &legacy).unwrap();
-            support::expect_eof(&mut first);
-
-            let mut second = accept_old_probe(listener, 26);
-            frame::write_frame(&mut second, PROBE, &confirmed).unwrap();
-            support::expect_eof(&mut second);
-        });
-        assert!(!output.status.success());
-        assert_eq!(output.stdout, b"");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("host restarted"));
-    }
-}
-
-#[test]
-fn block_swap_requires_protocol_27_before_writing_the_command() {
+fn block_swap_requires_the_current_protocol() {
     let first = "01".repeat(16);
     let second = "02".repeat(16);
     let epoch = "00000000000000000000000000000001";
@@ -296,13 +247,12 @@ fn block_swap_requires_protocol_27_before_writing_the_command() {
     })
     .to_string();
     let args = ["api", "request", &command];
-    for protocol in [23, 26] {
+    for protocol in [23, 26, 27] {
         let output = scripted_host(&args, &advertised(protocol), None);
         assert!(!output.status.success());
         assert_eq!(output.stdout, [] as [u8; 0]);
         assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("block.swap requires workspace protocol 27")
+            String::from_utf8_lossy(&output.stderr).contains("Incompatible workspace protocol")
         );
     }
     assert!(
@@ -313,21 +263,12 @@ fn block_swap_requires_protocol_27_before_writing_the_command() {
 }
 
 #[test]
-fn status_reports_the_legacy_protocol_and_check_succeeds() {
-    for protocol in [23, 26] {
-        let (_, info) = advertised(protocol);
-        let output = observe_client(&["server", "check"], |listener| {
-            let mut first = support::accept_probe(listener);
-            frame::write_frame(&mut first, PROBE, &info).unwrap();
-            support::expect_eof(&mut first);
-
-            let mut second = accept_old_probe(listener, protocol);
-            frame::write_frame(&mut second, PROBE, &info).unwrap();
-            support::expect_eof(&mut second);
-        });
-        assert!(output.status.success());
+fn check_rejects_old_hosts_and_reports_their_protocol() {
+    for protocol in [23, 26, 27] {
+        let output = scripted_host(&["server", "check"], &advertised(protocol), None);
+        assert!(!output.status.success());
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(report["state"], "compatible");
+        assert_eq!(report["state"], "incompatible");
         assert_eq!(report["protocol"], protocol);
         assert_eq!(report["client_protocol"], WORKSPACE_PROTOCOL);
     }
@@ -342,25 +283,7 @@ fn window_layout_build_requires_the_current_protocol() {
     );
     assert!(!layout.status.success(), "{layout:?}");
     assert_eq!(layout.stdout, b"");
-    assert!(String::from_utf8_lossy(&layout.stderr).contains("window.build"));
-
-    let (_, info) = advertised(26);
-    observe_client(&["window", "new"], |listener| {
-        let mut first = support::accept_probe(listener);
-        frame::write_frame(&mut first, PROBE, &info).unwrap();
-        support::expect_eof(&mut first);
-
-        let mut second = accept_old_probe(listener, 26);
-        frame::write_frame(&mut second, PROBE, &info).unwrap();
-        let (kind, request) = frame::read_frame(&mut second).unwrap();
-        assert_eq!(kind, COMMAND);
-        assert_eq!(
-            serde_json::from_slice::<Value>(&request).unwrap()["op"],
-            "window.launch"
-        );
-        frame::write_frame(&mut second, b'x', &[]).unwrap();
-        support::expect_eof(&mut second);
-    });
+    assert!(String::from_utf8_lossy(&layout.stderr).contains("Incompatible workspace protocol"));
 }
 
 #[test]
@@ -874,8 +797,7 @@ fn file_edits_stop_before_writing_to_an_older_host() {
         let output = scripted_host(&["api", "request", &command], &advertised(protocol), None);
         assert!(!output.status.success());
         assert!(
-            String::from_utf8_lossy(&output.stderr)
-                .contains("window.files requires workspace protocol 28")
+            String::from_utf8_lossy(&output.stderr).contains("Incompatible workspace protocol")
         );
     }
 }

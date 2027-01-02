@@ -1,8 +1,7 @@
 //! Read the records of one reply.
 
-use super::{Reply, RequestHost, Response, read_reply, response, stream_ready};
+use super::{Reply, Response, read_reply, response, stream_ready};
 use crate::{Error, Result, Stream};
-use kade_protocol::api::discovery::WorkspaceProtocol;
 
 use kade_protocol::api::block::BlockStream;
 use kade_protocol::api::catalog::{CatalogVersion, CloseReceipt, PlacementReceipt};
@@ -15,21 +14,11 @@ use kade_protocol::{BlockId, BootId, WindowId};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use std::collections::BTreeSet;
 
-/// The result of creating a session on a compatible host.
-#[derive(Debug, serde::Serialize)]
-#[serde(untagged)]
-pub enum SessionCreation {
-    /// A current host confirms the commit and the initial windows.
-    Committed(SessionCreateReceipt),
-    /// Older hosts can only return the empty session's ID and name.
-    Legacy(SessionView),
-}
-
 /// A request owns its link until the final frame confirms the entire reply.
 pub struct WorkspaceReply<'request> {
     pub(crate) link: Stream,
     pub(crate) command: &'request ApiRequest,
-    pub(crate) host: RequestHost,
+    pub(crate) epoch: BootId,
 }
 
 fn check_initial_window(
@@ -126,40 +115,10 @@ impl WorkspaceReply<'_> {
     }
 
     fn check_run(&self, version: &CatalogVersion) -> Result<()> {
-        if self.host.epoch != version.epoch {
+        if self.epoch != version.epoch {
             return Err(Error::ReceiptRun);
         }
         Ok(())
-    }
-
-    /// Decode the creation result using the protocol agreed on this stream.
-    ///
-    /// # Errors
-    /// Reject a mismatched session or a reply in the wrong format.
-    pub fn session_creation(mut self) -> Result<SessionCreation> {
-        if matches!(
-            self.host.protocol,
-            WorkspaceProtocol::Current | WorkspaceProtocol::V27
-        ) {
-            return self.created_session().map(SessionCreation::Committed);
-        }
-        let ApiRequest::Session(SessionRequest::Create {
-            id,
-            name,
-            initial_windows,
-        }) = self.command
-        else {
-            return Err(Error::UnexpectedReply);
-        };
-        let session: SessionView = self.read_one(b't')?;
-        if !initial_windows.is_empty()
-            || session.id != *id
-            || !SessionView::valid_name(&session.name)
-            || name.as_ref().is_some_and(|name| *name != session.name)
-        {
-            return Err(Error::ReceiptTarget("session"));
-        }
-        Ok(SessionCreation::Legacy(session))
     }
 
     /// Confirm creation of a session and any initial windows.
@@ -195,7 +154,7 @@ impl WorkspaceReply<'_> {
                 expected.id(),
                 expected.pane_count(),
                 actual,
-                self.host.epoch,
+                self.epoch,
                 &mut blocks,
             )?;
         }
@@ -231,13 +190,7 @@ impl WorkspaceReply<'_> {
         if first_name.is_some_and(|expected| expected != receipt.window.terminal.name) {
             return Err(Error::ReceiptTarget("split terminal"));
         }
-        check_initial_window(
-            id,
-            pane_count,
-            &receipt.window,
-            self.host.epoch,
-            &mut blocks,
-        )?;
+        check_initial_window(id, pane_count, &receipt.window, self.epoch, &mut blocks)?;
         Ok(receipt)
     }
 

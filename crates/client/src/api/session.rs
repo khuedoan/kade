@@ -2,10 +2,10 @@
 //! Discovery belongs to one authenticated connection. The workspace can restart
 //! independently of the publisher, so the host still checks every request.
 
-use super::{open_workspace, probe};
+use super::{probe, read_probe, write_command, write_probe};
 use crate::{Error, Result};
 use kade_protocol::api::catalog::Catalog;
-use kade_protocol::api::discovery::{ProtocolPolicy, WORKSPACE_PROTOCOL, WorkspaceProtocol};
+use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
 use kade_protocol::api::error::WorkspaceError;
 use kade_protocol::api::framing::{CHECKED_COMMAND, encode_checked, launch};
 use kade_protocol::api::request::ApiRequest;
@@ -33,13 +33,18 @@ fn check_epoch(info: ServerInfo, expected: Option<BootId>) -> Result<ServerInfo>
     Ok(info)
 }
 
-/// The host run and protocol that accepted a command.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RequestHost {
-    /// The identity of the running host.
-    pub epoch: BootId,
-    /// The wire format selected before the command was sent.
-    pub protocol: WorkspaceProtocol,
+/// Check the protocol on the stream that will carry the command.
+///
+/// # Errors
+/// Reject an unreachable host, invalid reply or different protocol.
+pub fn open_workspace<R: Read, W: Write>(
+    open: impl FnOnce(&[u8]) -> Result<(R, W)>,
+) -> Result<((R, W), ServerInfo)> {
+    let mut first = [0; frame::HEADER_LEN + size_of::<u16>()];
+    write_probe(&mut first.as_mut_slice())?;
+    let mut link = open(&first)?;
+    let info = read_probe(&mut link.0).map_err(Error::Discovery)?;
+    Ok((link, info))
 }
 
 /// Workspace discovery for one authenticated transport connection.
@@ -85,7 +90,7 @@ impl CommandSession {
         );
     }
 
-    /// Send one command. Discovery can open a second stream to match an older host.
+    /// Send one command.
     /// The opener writes the supplied bytes before waiting for service admission.
     /// Return the reader, writer and server run that accepted this request.
     ///
@@ -94,11 +99,10 @@ impl CommandSession {
     /// is retried.
     pub fn request<R: Read, W: Write>(
         &self,
-        mut open: impl FnMut(&[u8]) -> Result<(R, W)>,
+        open: impl FnOnce(&[u8]) -> Result<(R, W)>,
         command: &ApiRequest,
         expected: Option<BootId>,
-        policy: ProtocolPolicy,
-    ) -> Result<(R, W, RequestHost)> {
+    ) -> Result<(R, W, BootId)> {
         let cached = self.discovery();
         let operation = command.method();
         tracing::debug!(
@@ -112,35 +116,16 @@ impl CommandSession {
         {
             return open(&first)
                 .and_then(accepted)
-                .map(|(reader, writer)| {
-                    (
-                        reader,
-                        writer,
-                        RequestHost {
-                            epoch: host.epoch,
-                            protocol: WorkspaceProtocol::Current,
-                        },
-                    )
-                })
+                .map(|(reader, writer)| (reader, writer, host.epoch))
                 .inspect_err(|_| self.refresh(Some(host), None));
         }
 
-        let ((reader, mut writer), version, info) =
-            open_workspace(open, policy, Some(command), expected)?;
+        let ((reader, mut writer), info) = open_workspace(open)?;
+        let info = check_epoch(info, expected)?;
         let epoch = info.epoch;
-        self.refresh(
-            cached.as_ref(),
-            (version == WorkspaceProtocol::Current).then_some(info),
-        );
-        super::write_compatible(&mut writer, command, version)?;
-        Ok((
-            reader,
-            writer,
-            RequestHost {
-                epoch,
-                protocol: version,
-            },
-        ))
+        self.refresh(cached.as_ref(), Some(info));
+        write_command(&mut writer, command)?;
+        Ok((reader, writer, epoch))
     }
 
     /// Open a combined launch and attachment. A lookup after a lost reply never

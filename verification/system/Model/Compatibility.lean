@@ -12,20 +12,6 @@ def permits (client : Nat) (protocol : Option Nat) : Bool :=
 def dispatch {W : Type} (client : Nat) (host : Option Nat) (perform : W → W) (state : W) : W :=
   if permits client host then perform state else state
 
-def cliPermits (host confirmed : Option Nat) (sameRun legacyCommand : Bool) : Bool :=
-  permits currentClient host ||
-    ((host == some 27 || (legacyCommand && (host == some 23 || host == some 26))) && confirmed == host && sameRun)
-
-theorem legacyRequiresSameRun (host confirmed : Option Nat) (legacyCommand : Bool)
-    (different : host ≠ some currentClient) :
-    cliPermits host confirmed false legacyCommand = false := by
-  simp [cliPermits, permits, different]
-
-theorem legacyRequiresSameProtocol (host confirmed : Option Nat) (sameRun legacyCommand : Bool)
-    (older : host ≠ some currentClient) (different : confirmed ≠ host) :
-    cliPermits host confirmed sameRun legacyCommand = false := by
-  simp [cliPermits, permits, older, different]
-
 variable {W : Type} (client : Nat) (perform : W → W) (state : W) (protocol : Nat)
 
 theorem failedDiscoveryPreservesState :

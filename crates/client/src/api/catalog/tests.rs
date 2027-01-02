@@ -2,7 +2,7 @@
 
 use super::Subscription;
 use anyhow::Result;
-use kade_protocol::api::discovery::{ProtocolPolicy, WORKSPACE_PROTOCOL};
+use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
 use kade_protocol::api::framing::{CATALOG_SUBSCRIBE, WORKSPACE_CATALOG};
 use kade_protocol::{ErrorCode, frame};
 use std::io::Cursor;
@@ -18,7 +18,6 @@ fn snapshot(revision: u64) -> Vec<u8> {
 #[test]
 fn repeated_frames_keep_the_original_scope_and_revision_order() -> Result<()> {
     let mut feed = Subscription::open(
-        ProtocolPolicy::Exact,
         || false,
         |mut request| {
             assert_eq!(
@@ -56,7 +55,6 @@ fn a_rejected_or_incomplete_update_cannot_reopen_the_stream() {
     for (op, body) in [(b'h', &[][..]), (b'e', denied.as_slice()), (b'm', &[])] {
         let mut attempts = 0;
         let result = Subscription::open(
-            ProtocolPolicy::Exact,
             || false,
             |_| {
                 attempts += 1;
@@ -95,7 +93,6 @@ fn cancellation_stops_a_heartbeat() {
 
     let connected = Cell::new(false);
     let result = Subscription::open(
-        ProtocolPolicy::Exact,
         || connected.get(),
         |_| {
             connected.set(true);

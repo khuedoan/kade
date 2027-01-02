@@ -4,7 +4,7 @@ pub(super) mod local;
 use anyhow::{Context as _, Result, bail};
 use kade_client::{Error, api};
 use kade_protocol::BootId;
-use kade_protocol::api::discovery::{ProtocolPolicy, WORKSPACE_PROTOCOL, WorkspaceProtocol};
+use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
 use kade_protocol::api::error::WorkspaceError;
 use kade_protocol::api::request::{ApiRequest, ServerRequest};
 use kade_protocol::api::server::{HostBuild, RequestRecord, ServerInfo};
@@ -78,7 +78,6 @@ impl Write for DiagnosticStream {
 #[serde(rename_all = "snake_case")]
 enum State {
     Connected,
-    Compatible,
     Offline,
     Unresponsive,
     InvalidResponse,
@@ -88,7 +87,7 @@ enum State {
 impl State {
     const fn advice(self) -> Option<&'static str> {
         match self {
-            Self::Connected | Self::Compatible => None,
+            Self::Connected => None,
             Self::Offline => Some(
                 "Cannot connect. Check KADE_SOCKET or XDG_RUNTIME_DIR and start the host with 'kade host'",
             ),
@@ -188,25 +187,18 @@ fn logs((read, write): &mut (DiagnosticStream, DiagnosticStream)) -> Result<Vec<
 
 type DiagnosticLink = (DiagnosticStream, DiagnosticStream);
 
-fn discover(
-    deadline: Instant,
-) -> Result<(DiagnosticLink, WorkspaceProtocol, ServerInfo), (State, Option<u16>)> {
+fn discover(deadline: Instant) -> Result<(DiagnosticLink, ServerInfo), (State, Option<u16>)> {
     let path = super::socket_path().map_err(|_| (State::Offline, None))?;
-    api::open_workspace(
-        |first| {
-            let mut write = DiagnosticStream::connect(&path, deadline)
-                .map_err(|error| Error::Socket(path.clone(), error))?;
-            write.write_all(first)?;
-            let read = DiagnosticStream {
-                stream: write.stream.try_clone()?,
-                deadline,
-            };
-            Ok((read, write))
-        },
-        ProtocolPolicy::Compatible,
-        None,
-        None,
-    )
+    api::open_workspace(|first| {
+        let mut write = DiagnosticStream::connect(&path, deadline)
+            .map_err(|error| Error::Socket(path.clone(), error))?;
+        write.write_all(first)?;
+        let read = DiagnosticStream {
+            stream: write.stream.try_clone()?,
+            deadline,
+        };
+        Ok((read, write))
+    })
     .map_err(|error| match error {
         Error::Discovery(WorkspaceError::Incompatible(protocol)) => {
             (State::Incompatible, Some(protocol))
@@ -282,18 +274,12 @@ pub(super) fn run(action: Server, server: Option<super::Selector>) -> Result<()>
             protocol,
             ..Report::new(state)
         },
-        Ok((mut stream, protocol, info)) => {
+        Ok((mut stream, info)) => {
             if action == Server::Logs {
                 return super::print_api(&logs(&mut stream)?);
             }
 
-            let state = match protocol {
-                WorkspaceProtocol::Current => State::Connected,
-                WorkspaceProtocol::V23 | WorkspaceProtocol::V26 | WorkspaceProtocol::V27 => {
-                    State::Compatible
-                }
-            };
-            let mut report = Report::new(state);
+            let mut report = Report::new(State::Connected);
             report.protocol = Some(info.protocol);
             report.identify(info.host_name, info.epoch, info.host_build, audience);
 

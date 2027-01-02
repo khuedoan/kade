@@ -4,7 +4,6 @@ use super::{HOST, api, serve, support};
 use anyhow::Result;
 use kade_client::api::{CommandSession, Reply, read_reply};
 use kade_protocol::api::catalog::WorkspaceSnapshot;
-use kade_protocol::api::discovery::ProtocolPolicy;
 use kade_protocol::api::framing::{CHECKED_COMMAND, PROBE};
 use kade_protocol::api::request::{ApiRequest, BlockRequest};
 use std::io::Write as _;
@@ -34,7 +33,6 @@ fn rename(
         },
         &command,
         None,
-        ProtocolPolicy::Exact,
     );
 
     assert_eq!(streams, expected_streams);

@@ -272,7 +272,7 @@ launch. After a profile change, run `kade config reload` on the host.
 
 Use `kade block rename ID "Build logs"` to change a block label. Pass an empty string to clear it. Use **Copy block ID** in the desktop command palette to get the ID.
 
-Use `kade block close FIRST SECOND` to close two panes in one tab. One `kade undo` restores them together. If you close the last pane, Undo restores the tab too. Kade rejects a selection that includes different tabs or a detached block. Placed pane close requires workspace protocol 27.
+Use `kade block close FIRST SECOND` to close two panes in one tab. One `kade undo` restores them together. If you close the last pane, Undo restores the tab too. Kade rejects a selection that includes different tabs or a detached block.
 
 Undo restores each live pane beside its closest available neighbor in the original tab. It restores the old split direction and divider share where possible. It keeps later moves and divider edits in the tab. A floating pane can return to its previous layer if the tab has room for it.
 

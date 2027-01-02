@@ -88,7 +88,7 @@ impl Session {
                     name,
                     initial_windows: windows,
                 });
-                let receipt = destination.request(&command)?.session_creation()?;
+                let receipt = destination.request(&command)?.created_session()?;
                 return super::print_api(&receipt);
             }
             Self::Rename { id, name, .. } => {

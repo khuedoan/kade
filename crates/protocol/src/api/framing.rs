@@ -6,7 +6,7 @@ pub mod launch;
 pub use checked::{CHECKED_COMMAND, accept_checked, encode_checked};
 
 use crate::api::block::BlockEvent;
-use crate::api::discovery::{ProtocolPolicy, WorkspaceProtocol, decode_with};
+use crate::api::discovery::{WORKSPACE_PROTOCOL, decode};
 use crate::api::error::{Result, WorkspaceError};
 use crate::api::request::{ApiRequest, BlockRequest};
 use crate::api::server::ServerInfo;
@@ -21,15 +21,7 @@ pub const PROBE: u8 = b'?';
 /// # Errors
 /// Return any write error.
 pub fn write_probe(writer: &mut dyn Write) -> io::Result<()> {
-    write_host_probe(writer, WorkspaceProtocol::Current)
-}
-
-/// Send the requested workspace protocol in the discovery frame.
-///
-/// # Errors
-/// Return any write error.
-pub fn write_host_probe(writer: &mut dyn Write, protocol: WorkspaceProtocol) -> io::Result<()> {
-    frame::write_frame(writer, PROBE, &protocol.number().to_be_bytes())
+    frame::write_frame(writer, PROBE, &WORKSPACE_PROTOCOL.to_be_bytes())
 }
 
 /// Decode the workspace identity.
@@ -37,22 +29,11 @@ pub fn write_host_probe(writer: &mut dyn Write, protocol: WorkspaceProtocol) -> 
 /// # Errors
 /// Reject a different protocol and missing or malformed metadata.
 pub fn read_probe(reader: &mut dyn Read) -> Result<ServerInfo> {
-    Ok(read_host_probe(reader, ProtocolPolicy::Exact)?.1)
-}
-
-/// Read the host identity and admit its protocol for this exchange.
-///
-/// # Errors
-/// Reject an unsupported protocol or missing or malformed metadata.
-pub fn read_host_probe(
-    reader: &mut dyn Read,
-    policy: ProtocolPolicy,
-) -> Result<(WorkspaceProtocol, ServerInfo)> {
     let (kind, data) = frame::read_frame(reader)?;
     if kind != PROBE {
         return Err(WorkspaceError::Invalid("workspace protocol reply"));
     }
-    decode_with(&data, policy)
+    decode(&data)
 }
 
 /// Maximum UTF-8 input size before JSON escaping.

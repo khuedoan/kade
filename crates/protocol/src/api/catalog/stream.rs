@@ -2,7 +2,7 @@
 
 use crate::api::block::{MAX_SERVICES, ServiceView, TerminalResource};
 use crate::api::catalog::{CatalogVersion, FocusRequest, WorkspaceSnapshot};
-use crate::api::discovery::{ProtocolPolicy, decode_with};
+use crate::api::discovery::decode;
 use crate::api::error::{Result, WorkspaceError};
 use crate::api::framing::{CATALOG_SUBSCRIBE, WORKSPACE_CATALOG};
 use crate::api::session::{MAX_HOSTED_SESSIONS, SessionView};
@@ -151,7 +151,6 @@ impl WorkspaceSnapshot {
 pub struct CatalogDecoder {
     last: Option<WorkspaceSnapshot>,
     partial: Option<Vec<u8>>,
-    policy: ProtocolPolicy,
 }
 
 impl CatalogDecoder {
@@ -160,19 +159,8 @@ impl CatalogDecoder {
     /// # Errors
     /// Returns an error if the request cannot be written.
     pub fn subscribe(writer: &mut dyn Write) -> Result<Self> {
-        Self::subscribe_with(writer, ProtocolPolicy::Exact)
-    }
-
-    /// Subscribe with an explicit catalog version policy.
-    ///
-    /// # Errors
-    /// Return an error if the request cannot be written.
-    pub fn subscribe_with(writer: &mut dyn Write, policy: ProtocolPolicy) -> Result<Self> {
         frame::write_frame(writer, CATALOG_SUBSCRIBE, WORKSPACE_CATALOG)?;
-        Ok(Self {
-            policy,
-            ..Self::default()
-        })
+        Ok(Self::default())
     }
 
     /// Return a complete snapshot after checking the update against the last accepted revision.
@@ -206,7 +194,7 @@ impl CatalogDecoder {
         };
 
         let snapshot = match &self.last {
-            None => decode_with(bytes, self.policy)?.1,
+            None => decode(bytes)?,
             Some(previous) => previous.updated(bytes)?,
         };
         snapshot.validate()?;

@@ -8,7 +8,7 @@ use crate::api::tests::{EPOCH, OTHER, host, process};
 use crate::api::{self, Reply, Response, read_reply};
 use anyhow::Result;
 use kade_protocol::api::block::{BlockEvent, LaunchOptions};
-use kade_protocol::api::discovery::{ProtocolPolicy, WORKSPACE_PROTOCOL};
+use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
 use kade_protocol::api::framing::{COMMAND, PROBE, accept_checked, read_command};
 use kade_protocol::api::request::{ApiRequest, BlockRequest, ServerRequest, TerminalRequest};
 use kade_protocol::api::server::{ServerInfo, WaitTarget};
@@ -51,7 +51,6 @@ fn discover(session: &CommandSession, info: &ServerInfo) -> Result<()> {
         },
         &rename(),
         Some(info.epoch),
-        ProtocolPolicy::Exact,
     )?;
     let mut bytes = writes.as_slice();
     assert_eq!(frame::read_frame(&mut bytes)?.0, COMMAND);
@@ -90,7 +89,6 @@ fn a_warm_edit_needs_one_open_and_still_requires_the_normal_reply() -> Result<()
             },
             &rename(),
             Some(EPOCH),
-            ProtocolPolicy::Exact,
         )?;
         assert!(writes.is_empty(), "extra writes after admission");
         let result = read_reply(&mut reply, &rename());
@@ -118,7 +116,6 @@ fn the_host_checks_the_epoch_and_protocol_before_dispatch() -> Result<()> {
         },
         &rename(),
         None,
-        ProtocolPolicy::Exact,
     )?;
 
     let mut incompatible: serde_json::Value = serde_json::from_slice(&request)?;
@@ -157,7 +154,6 @@ fn uncertain_writes_and_rejections_invalidate_discovery_without_retry() -> Resul
             },
             &rename(),
             None,
-            ProtocolPolicy::Exact,
         );
         result.expect_err("failed admission must not send another command");
         assert_eq!(opens, 1);
@@ -186,7 +182,6 @@ fn a_blocked_request_and_its_late_failure_leave_new_discovery_alone() -> Result<
                 },
                 &rename(),
                 None,
-                ProtocolPolicy::Exact,
             )
         });
         ready.recv_timeout(timeout)?;
@@ -206,7 +201,6 @@ fn a_blocked_request_and_its_late_failure_leave_new_discovery_alone() -> Result<
         },
         &rename(),
         None,
-        ProtocolPolicy::Exact,
     )?;
     Ok(())
 }
@@ -232,7 +226,6 @@ fn a_large_send_keeps_the_chunked_wire_format_on_an_independent_stream() -> Resu
         },
         &command,
         Some(EPOCH),
-        ProtocolPolicy::Exact,
     )?;
 
     let mut wire = writes.as_slice();
@@ -279,7 +272,6 @@ fn discovery_failures_do_not_send_a_command_or_retry() -> Result<()> {
                 },
                 &rename(),
                 Some(EPOCH),
-                ProtocolPolicy::Exact,
             )
             .expect_err("invalid discovery permitted a write");
         assert_eq!(opens, 1);
@@ -301,7 +293,6 @@ fn ordinary(command: &ApiRequest, reply: &[u8]) -> Result<Response, Error> {
             },
             command,
             None,
-            ProtocolPolicy::Exact,
         )
         .and_then(|(mut reader, _, _)| api::response(&mut reader, command));
     assert_eq!(sent, frame(COMMAND, &serde_json::to_vec(command)?));
@@ -352,7 +343,6 @@ fn discovery_context_does_not_hide_a_command_failure() {
             |_| Ok((Cursor::new(frame(PROBE, b"{")), Vec::new())),
             &command,
             None,
-            ProtocolPolicy::Exact,
         )
         .unwrap_err();
     assert_eq!(error.to_string(), "Cannot verify the workspace protocol");

@@ -8,7 +8,6 @@ use kade_client::api::{Response, Subscription, WorkspaceReply};
 use kade_client::connection::{Client, ClientPool, Destination as PeerAddress, PeerId, hosts};
 use kade_client::host::Host;
 use kade_protocol::BlockId;
-use kade_protocol::api::discovery::ProtocolPolicy;
 use kade_protocol::api::request::ApiRequest;
 use kade_protocol::api::session::UndoSelector;
 use kade_transport::iroh::address;
@@ -163,9 +162,7 @@ impl Destination {
     }
 
     pub(crate) fn catalog(&self) -> Result<Subscription> {
-        self.host()
-            .catalog_feed(ProtocolPolicy::Compatible)
-            .map_err(connection_error)
+        self.host().catalog_feed().map_err(connection_error)
     }
 
     pub(crate) fn query(&self, command: &ApiRequest) -> Result<Response> {
@@ -182,7 +179,7 @@ impl Destination {
 
     pub(super) fn request<'a>(&self, command: &'a ApiRequest) -> Result<WorkspaceReply<'a>> {
         self.host()
-            .streaming_request(command, ProtocolPolicy::Compatible)
+            .streaming_request(command)
             .map_err(connection_error)
     }
 }

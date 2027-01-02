@@ -7,7 +7,7 @@ use kade_client::connection::Client;
 use kade_client::{Error as ClientError, Stream};
 use kade_protocol::api::block::{PaneTarget, TerminalBinding};
 use kade_protocol::api::catalog::{CatalogVersion, PlacementReceipt};
-use kade_protocol::api::discovery::{ProtocolPolicy, WORKSPACE_PROTOCOL};
+use kade_protocol::api::discovery::WORKSPACE_PROTOCOL;
 use kade_protocol::api::framing::launch::{LAUNCH_ATTACH, Request};
 use kade_protocol::api::framing::{
     CATALOG_SUBSCRIBE, CHECKED_COMMAND, COMMAND, PROBE, WORKSPACE_CATALOG, accept_checked, launch,
@@ -132,7 +132,7 @@ fn rename(client: &Client, label: &str) -> Result<()> {
         label: Some(label.into()),
     });
     let version = client
-        .workspace_request(&command, Some(EPOCH), Some(TIMEOUT), ProtocolPolicy::Exact)?
+        .workspace_request(&command, Some(EPOCH), Some(TIMEOUT))?
         .version()?;
     assert_eq!(version.revision, 9);
     Ok(())
@@ -244,7 +244,7 @@ async fn a_catalog_primes_the_first_launch_only_on_its_own_connection() -> Resul
     let workspace = UnixListener::bind(private.path().join("tty.sock"))?;
     let publisher = Publisher::start(Services::new(private.path().into())).await?;
     let client = publisher.client(|client| {
-        let feed = client.subscribe_catalog(ProtocolPolicy::Exact, Some(TIMEOUT), || false)?;
+        let feed = client.subscribe_catalog(Some(TIMEOUT), || false)?;
         assert_eq!(feed.first.catalog.version.revision, 7);
 
         let request = launch_request();

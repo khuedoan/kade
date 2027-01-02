@@ -4,7 +4,6 @@ use super::{ActiveConnection, Client, OPEN_TIMEOUT, request_service};
 use crate::api::{Subscription, WorkspaceReply};
 use crate::terminal::{Attachment, Opening};
 use crate::{Error, Result, Stream};
-use kade_protocol::api::discovery::ProtocolPolicy;
 use kade_protocol::api::framing::launch;
 use kade_protocol::api::request::ApiRequest;
 use kade_protocol::{BootId, frame};
@@ -92,13 +91,12 @@ impl Client {
     /// Return transport failures or an invalid first snapshot.
     pub fn subscribe_catalog(
         &self,
-        policy: ProtocolPolicy,
         deadline: Option<Duration>,
         canceled: impl Fn() -> bool,
     ) -> Result<Subscription> {
         let until = time::Instant::now() + OPEN_TIMEOUT;
         let active = self.workspace_connection(until)?;
-        let feed = Subscription::open(policy, canceled, |request| {
+        let feed = Subscription::open(canceled, |request| {
             let (read, write) = self.open_workspace_stream(&active, until, request, deadline)?;
             Ok(Stream::new(read, write))
         })?;
@@ -116,11 +114,10 @@ impl Client {
         command: &'a ApiRequest,
         expected: Option<BootId>,
         deadline: Option<Duration>,
-        policy: ProtocolPolicy,
     ) -> Result<WorkspaceReply<'a>> {
         let until = time::Instant::now() + OPEN_TIMEOUT;
         let active = self.workspace_connection(until)?;
-        let (read, write, host) = active.workspace.request(
+        let (read, write, epoch) = active.workspace.request(
             |first| {
                 let (mut read, write) = self.open_workspace_stream(&active, until, first, None)?;
                 read.limit = deadline.map(ReadLimit::Idle);
@@ -128,12 +125,11 @@ impl Client {
             },
             command,
             expected,
-            policy,
         )?;
         Ok(WorkspaceReply {
             link: Stream::new(read, write),
             command,
-            host,
+            epoch,
         })
     }
 

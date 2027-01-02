@@ -1,25 +1,22 @@
 //! Conduct one exchange on a workspace stream. Never replay a command after sending it.
 
 mod catalog;
-mod compatibility;
 mod reply;
 mod session;
 pub mod target;
 
 use crate::{Error, Result};
 pub use catalog::{Catalog, Subscription};
-pub use compatibility::open_workspace;
-pub(crate) use compatibility::write_compatible;
 use kade_protocol::api::error::WorkspaceError;
 use kade_protocol::api::framing::{MAX_RESPONSE_BYTES, read_probe, write_command, write_probe};
 use kade_protocol::api::request::{ApiRequest, ServerRequest};
 use kade_protocol::api::server::ServerInfo;
 use kade_protocol::{CloseId, ErrorCode, Rejection, RequestId, SessionId, WindowId, frame};
-pub use reply::{SessionCreation, WorkspaceReply};
+pub use reply::WorkspaceReply;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 pub(crate) use session::probe_in_epoch;
-pub use session::{CommandSession, RequestHost, open_launch};
+pub use session::{CommandSession, open_launch, open_workspace};
 use std::io::{BufRead, Read, Write};
 use std::num::NonZeroU128;
 use uuid::Uuid;

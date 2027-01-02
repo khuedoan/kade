@@ -176,63 +176,32 @@ async fn api_requests_probe_before_admission_and_issue_one_command() -> Result<(
 }
 
 #[tokio::test]
-async fn an_older_workspace_requires_admission_on_the_matched_stream() -> Result<()> {
+async fn an_older_workspace_is_rejected_before_command_dispatch() -> Result<()> {
     const INFO: &str = r#"{"op":"server.info"}"#;
-    const LEGACY: u16 = 26;
+    const OLD_PROTOCOL: u16 = 26;
 
     time::timeout(Duration::from_secs(25), async {
         let home = tempfile::tempdir()?;
         let host = endpoint().await?;
         let info = json!({
-            "protocol": LEGACY,
+            "protocol": OLD_PROTOCOL,
             "epoch": "00000000000000000000000000000001",
             "host_build": {"version": "test"},
         });
         let mut discovery = vec![0];
         frame::write_frame(&mut discovery, PROBE, &serde_json::to_vec(&info)?)?;
 
-        for granted in [false, true] {
-            let (child, connection) = start(&host, home.path(), &["request", INFO]).await?;
-            let (mut send, mut recv) = connection.accept_bi().await?;
-            first_frame(&mut recv, PROBE, &WORKSPACE_PROTOCOL.to_be_bytes()).await?;
-            send.write_all(&discovery).await?;
-            send.finish()?;
-
-            let (mut send, mut recv) = connection.accept_bi().await?;
-            first_frame(&mut recv, PROBE, &LEGACY.to_be_bytes()).await?;
-            if granted {
-                send.write_all(&discovery).await?;
-                let mut expected = Vec::new();
-                frame::write_frame(&mut expected, COMMAND, INFO.as_bytes())?;
-                let mut command = vec![0; expected.len()];
-                recv.read_exact(&mut command).await?;
-                assert_eq!(command, expected);
-
-                let mut reply = Vec::new();
-                frame::write_frame(&mut reply, b'm', &serde_json::to_vec(&info)?)?;
-                frame::write_frame(&mut reply, b'x', &[])?;
-                send.write_all(&reply).await?;
-            } else {
-                send.write_all(&[1]).await?;
-                send.finish()?;
-            }
-            let output = child.wait_with_output().await?;
-            assert_eq!(
-                output.status.success(),
-                granted,
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            if granted {
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&output.stdout)?,
-                    json!({"records":[info], "output":[], "code":0})
-                );
-            } else {
-                assert_eq!(output.stdout, b"");
-                assert!(String::from_utf8_lossy(&output.stderr).contains("requested service"));
-            }
-        }
+        let (child, connection) = start(&host, home.path(), &["request", INFO]).await?;
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        first_frame(&mut recv, PROBE, &WORKSPACE_PROTOCOL.to_be_bytes()).await?;
+        send.write_all(&discovery).await?;
+        send.finish()?;
+        let output = child.wait_with_output().await?;
+        assert!(!output.status.success());
+        assert_eq!(output.stdout, b"");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("Incompatible workspace protocol")
+        );
         host.close().await;
         Ok(())
     })

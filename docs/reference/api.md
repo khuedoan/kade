@@ -33,24 +33,9 @@ The `content` object contains the window `id`, its `session`, a `layout` with bl
 
 ## Host compatibility
 
-Protocol 28 is the current workspace protocol. The CLI can use all protocol 27 commands on a protocol 27 host. The CLI can use the operations below on a running protocol 23 or 26 host. The same rules apply through a local socket and through an authorized Iroh publisher.
-
-| Resource | Operations on protocols 23 and 26 |
-| --- | --- |
-| Catalog | `api catalog`, `api watch`, and `window list` |
-| Server | `server.info`, `server.logs`, `server.status`, and `server.wait` |
-| Session | `session.inspect`, `session.list` for open sessions, `session.create` with no initial windows, `session.rename`, `session.delete` for an empty session, and `session.move` |
-| Window | `window.inspect`, `window.launch`, `window.focus`, `window.rename`, `window.move`, `window.transfer`, `window.resize`, `window.layer`, and `window.arrange` |
-| Block | `block.list`, `block.inspect`, `block.event`, `block.rename`, `block.focus`, and `block.zoom` |
-| Terminal | `terminal.list`, `terminal.resolve`, `terminal.capture`, and `terminal.run` |
-
-Most other workspace commands require protocol 27 or later. Examples include guarded close, Undo, `block.move`, `block.swap`, relative focus, and session creation with initial windows. Shared file panes, desktop workspace connections and the interactive `kade tty` command require protocol 28. Host updates, configuration reloads, and saved layout formats have separate version checks.
-
-The host reports its own protocol in `server.info` and catalog snapshots. An older host returns its original records. For example, `session.create` on an older host returns the session ID and name.
+The CLI, app and host must use workspace protocol 28. This applies to local sockets and remote connections. A client rejects a different protocol before it sends a command or displays a catalog.
 
 To check the host on the connection that will carry a command, send a `?` frame with an unsigned two-byte protocol number in big-endian order. The host replies with a `?` frame. Its JSON object contains `protocol`, `epoch`, `host_name`, and `host_build`. Read `protocol` first. A host closes the stream if the probe uses a different protocol.
-
-The CLI first probes for protocol 28. When the host reports protocol 23, 26, or 27 and the command supports it, the CLI opens a new stream to the same endpoint. The new stream must confirm that protocol and the original `epoch` before the CLI sends one command. The publisher checks the device's access on each stream.
 
 Stop if discovery fails. A lost reply can mean that the host applied a command. Check the catalog before you send another command.
 
@@ -80,7 +65,7 @@ Use these commands on the host. They use `KADE_SOCKET` or the default local sock
 | Command | Result |
 | --- | --- |
 | `kade server status` | Connection state, host name, process epoch, host and client versions, protocol numbers, and build source when available. The epoch is a nonzero 32-digit lowercase hexadecimal boot ID. It changes on restart. |
-| `kade server check` | The same report. Exit status is zero for `connected` on protocol 28 or `compatible` on protocol 23, 26, or 27. A failure gives advice and a nonzero exit status. |
+| `kade server check` | The same report. Exit status is zero for `connected` on protocol 28. A failure gives advice and a nonzero exit status. |
 | `kade server logs` | Up to 64 completed workspace commands in this host process. Each record has `unix_seconds`, `operation`, and `success`. The host keeps these records in memory. |
 | `kade server diagnose > kade-report.json` | A report for sharing, even if the host is offline. It contains the connection state, versions, protocol numbers, advice, and available command logs. It omits the host name, epoch, build source, socket path, request arguments, environment, terminal contents, invitations, and credentials. |
 

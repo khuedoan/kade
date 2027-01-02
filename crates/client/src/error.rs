@@ -61,16 +61,6 @@ pub enum Error {
     /// The peer failed the initial protocol check.
     #[error("Cannot verify the workspace protocol")]
     Discovery(#[source] WorkspaceError),
-    /// The legacy host cannot accept this operation under the current contract.
-    #[error("{method} requires workspace protocol {required}. The host uses {host}")]
-    CommandProtocol {
-        /// Workspace operation name.
-        method: &'static str,
-        /// Protocol reported by the host.
-        host: u16,
-        /// Protocol required for this operation.
-        required: u16,
-    },
     /// A single-record reply was empty or had extra records.
     #[error("Expected one workspace record")]
     RecordCount,

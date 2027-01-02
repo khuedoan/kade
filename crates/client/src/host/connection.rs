@@ -6,7 +6,6 @@ use crate::connection::Client;
 use crate::host::recovery::{Recovery, RetryDelay};
 use crate::terminal::{Attachment, Opening};
 use crate::{Connection, Endpoint, Error, Result, Stream, api};
-use kade_protocol::api::discovery::{ProtocolPolicy, WorkspaceProtocol};
 use kade_protocol::api::framing;
 use kade_protocol::api::framing::launch;
 use kade_protocol::api::request::ApiRequest;
@@ -249,10 +248,8 @@ impl Host {
     fn subscribe_catalog(&self, canceled: impl Fn() -> bool) -> Result<Subscription> {
         let timeout = Duration::from_secs(25);
         match self.remote_client() {
-            Some(client) => {
-                client.subscribe_catalog(ProtocolPolicy::Exact, Some(timeout), canceled)
-            }
-            None => Subscription::open(ProtocolPolicy::Exact, canceled, |request| {
+            Some(client) => client.subscribe_catalog(Some(timeout), canceled),
+            None => Subscription::open(canceled, |request| {
                 let mut link = self.control(timeout)?;
                 link.write.write_all(request)?;
                 link.write.flush()?;
@@ -307,10 +304,10 @@ impl Host {
     ///
     /// # Errors
     /// Reject failed admission or an invalid first snapshot.
-    pub fn catalog_feed(&self, policy: ProtocolPolicy) -> Result<Subscription> {
+    pub fn catalog_feed(&self) -> Result<Subscription> {
         self.remote_client().map_or_else(
-            || Subscription::open(policy, || false, |first| self.terminal_stream(first)),
-            |client| client.subscribe_catalog(policy, None, || false),
+            || Subscription::open(|| false, |first| self.terminal_stream(first)),
+            |client| client.subscribe_catalog(None, || false),
         )
     }
 
@@ -318,38 +315,26 @@ impl Host {
     ///
     /// # Errors
     /// Reject failed discovery or an incomplete write. The command is never replayed here.
-    pub fn streaming_request<'a>(
-        &self,
-        command: &'a ApiRequest,
-        policy: ProtocolPolicy,
-    ) -> Result<WorkspaceReply<'a>> {
+    pub fn streaming_request<'a>(&self, command: &'a ApiRequest) -> Result<WorkspaceReply<'a>> {
         match &self.route {
-            Route::Remote(client) => client.workspace_request(command, None, None, policy),
+            Route::Remote(client) => client.workspace_request(command, None, None),
             Route::Workspace(workspace) => {
                 let timeout = Duration::from_secs(3);
-                let ((read, mut socket), protocol, info) = api::open_workspace(
-                    |first| {
-                        let mut socket = workspace.socket(Some(timeout))?;
-                        socket.set_write_timeout(Some(timeout))?;
-                        socket.write_all(first)?;
-                        Ok((socket.try_clone()?, socket))
-                    },
-                    policy,
-                    Some(command),
-                    None,
-                )?;
+                let ((read, mut socket), info) = api::open_workspace(|first| {
+                    let mut socket = workspace.socket(Some(timeout))?;
+                    socket.set_write_timeout(Some(timeout))?;
+                    socket.write_all(first)?;
+                    Ok((socket.try_clone()?, socket))
+                })?;
                 drop(read);
                 socket.set_read_timeout(None)?;
                 socket.set_write_timeout(None)?;
                 tracing::debug!(operation = command.method(), "Sending workspace request");
-                api::write_compatible(&mut socket, command, protocol)?;
+                framing::write_command(&mut socket, command)?;
                 Ok(WorkspaceReply {
                     link: Stream::unix(socket)?,
                     command,
-                    host: api::RequestHost {
-                        epoch: info.epoch,
-                        protocol,
-                    },
+                    epoch: info.epoch,
                 })
             }
         }
@@ -366,12 +351,7 @@ impl Host {
     ) -> Result<WorkspaceReply<'a>> {
         let timeout = Duration::from_secs(30);
         if let Some(client) = self.remote_client() {
-            return client.workspace_request(
-                command,
-                expected,
-                Some(timeout),
-                ProtocolPolicy::Exact,
-            );
+            return client.workspace_request(command, expected, Some(timeout));
         }
 
         let mut link = self.control(timeout)?;
@@ -380,10 +360,7 @@ impl Host {
         Ok(WorkspaceReply {
             link,
             command,
-            host: api::RequestHost {
-                epoch: host.epoch,
-                protocol: WorkspaceProtocol::Current,
-            },
+            epoch: host.epoch,
         })
     }
 

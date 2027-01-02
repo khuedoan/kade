@@ -2,7 +2,6 @@
 
 use crate::{Error, Result, Stream};
 use kade_protocol::api::catalog::{CatalogDecoder, WorkspaceSnapshot};
-use kade_protocol::api::discovery::ProtocolPolicy;
 use kade_protocol::frame;
 use std::io::{Read, Write};
 
@@ -66,7 +65,6 @@ impl Subscription {
     /// # Errors
     /// Reject cancellation, transport failures, invalid catalogs and host errors.
     pub fn open(
-        policy: ProtocolPolicy,
         canceled: impl Fn() -> bool,
         connect: impl FnOnce(&[u8]) -> Result<Stream>,
     ) -> Result<Self> {
@@ -74,7 +72,7 @@ impl Subscription {
             return Err(Error::Canceled("Catalog subscription"));
         }
         let mut request = Vec::new();
-        let decoder = CatalogDecoder::subscribe_with(&mut request, policy)?;
+        let decoder = CatalogDecoder::subscribe(&mut request)?;
         let Stream {
             read: reader,
             write: writer,

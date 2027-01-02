@@ -6,7 +6,6 @@ use anyhow::{Context as _, Result};
 use kade_client::api::Reply;
 use kade_protocol::api::activity::{ActivityDecoder, ActivityUpdate};
 use kade_protocol::api::block::{BlockStream, TerminalBinding, TerminalInfo};
-use kade_protocol::api::discovery::ProtocolPolicy;
 use kade_protocol::api::request::{
     ApiRequest, BlockRequest, SessionRequest, TerminalRequest, WindowRequest,
 };
@@ -34,26 +33,15 @@ pub(super) fn closed_session(destination: &Destination, reference: &str) -> Resu
         .context("The host returned a close for a different session")
 }
 
-pub(super) fn binding(destination: &Destination, reference: &str) -> Result<TerminalBinding> {
-    resolve_terminal(destination, reference, ProtocolPolicy::Exact)
-}
-
 pub(super) fn terminal(destination: &Destination, reference: &str) -> Result<ProcessRef> {
-    Ok(resolve_terminal(destination, reference, ProtocolPolicy::Compatible)?.process)
+    Ok(binding(destination, reference)?.process)
 }
 
-fn resolve_terminal(
-    destination: &Destination,
-    reference: &str,
-    policy: ProtocolPolicy,
-) -> Result<TerminalBinding> {
+pub(super) fn binding(destination: &Destination, reference: &str) -> Result<TerminalBinding> {
     let command = ApiRequest::Terminal(TerminalRequest::Resolve {
         name: reference.to_owned(),
     });
-    let reply = destination
-        .host()
-        .streaming_request(&command, policy)
-        .map_err(super::destination::connection_error)?;
+    let reply = destination.request(&command)?;
     Ok(reply
         .read_all()
         .map_err(|error| TargetError::from_terminal_rejection(reference, error))?

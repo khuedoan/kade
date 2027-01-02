@@ -331,7 +331,7 @@ impl Host {
             selector,
         });
         let reply = self.workspace_request(&lookup)?;
-        let epoch = reply.host.epoch;
+        let epoch = reply.epoch;
         let target: ResolvedClose = reply.one(b'm')?;
         if target.version.epoch != epoch {
             return Err(Error::ReceiptRun);

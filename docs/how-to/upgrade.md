@@ -1,8 +1,7 @@
 # Update a workspace host
 
-You can update the CLI while a protocol 23, 26, or 27 host continues to run.
-Check the host with `kade server check`. The state `compatible` identifies an
-older host that supports a limited command set. See [Host compatibility](../reference/api.md#host-compatibility).
+Use the same [workspace protocol](../reference/api.md#host-compatibility) on the CLI, app and host.
+Run `kade server check` on the host. If it reports `incompatible`, use the matching CLI to stop the old host before you start the new one.
 
 If your saved layout uses version 8 with embedded tunnels, first open and save it with a release that supports that format. The current host rejects version 8.
 
