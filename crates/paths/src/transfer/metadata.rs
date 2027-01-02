@@ -80,9 +80,7 @@ impl ArchivePolicy {
 
     pub(super) fn read_member(self, header: &Header) -> Result<Option<FileMetadata>> {
         let policy = self.member_metadata();
-        if policy == MetadataPolicy::Discard
-            || (self == Self::Private && header.as_old().mode == [0; 8])
-        {
+        if policy == MetadataPolicy::Discard {
             return Ok(None);
         }
         FileMetadata::read_header(header, policy).map(Some)

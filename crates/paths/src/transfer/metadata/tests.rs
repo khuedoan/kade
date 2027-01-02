@@ -10,11 +10,11 @@ use std::sync::Arc;
 use tar::{EntryType, Header};
 
 #[test]
-fn private_projects_accept_legacy_members_and_reject_public_permissions() -> Result<()> {
+fn private_projects_require_metadata_and_reject_public_permissions() -> Result<()> {
     let mut header = Header::new_ustar();
     header.set_entry_type(EntryType::Regular);
     header.set_size(0);
-    assert_eq!(ArchivePolicy::Private.read_member(&header)?, None);
+    ArchivePolicy::Private.read_member(&header).unwrap_err();
     header.set_mtime(1);
     for mode in [0o700, 0o600] {
         header.set_mode(mode);
