@@ -210,6 +210,9 @@ impl<'app> Split<'app> {
         let reference = self.cx.capture_screenshot(self.window.into())?;
         ensure!(frame.image == reference, "{name} differs from a fresh draw");
         ensure!(!fresh.panes.is_empty(), "{name} rendered no panes");
+        if frame.paints.tab_lists > 0 {
+            ensure!(fresh.tab_lists > 0, "{name} did not redraw the tab list");
+        }
         Ok(frame)
     }
 }

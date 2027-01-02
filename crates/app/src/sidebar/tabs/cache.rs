@@ -3,8 +3,6 @@
 
 use super::rows::Rows;
 use crate::components::chrome;
-#[cfg(feature = "scene")]
-use crate::scene::Paints;
 use crate::theme::Ui;
 use crate::window::Desktop;
 use gpui::prelude::*;
@@ -17,8 +15,6 @@ struct Inputs<'sidebar> {
     scale_bits: u32,
     offset: Option<Point<Pixels>>,
     reduce_motion: bool,
-    #[cfg(feature = "scene")]
-    paints: Option<Paints>,
 }
 
 impl Inputs<'_> {
@@ -29,8 +25,6 @@ impl Inputs<'_> {
             scale_bits: self.scale_bits,
             offset: self.offset,
             reduce_motion: self.reduce_motion,
-            #[cfg(feature = "scene")]
-            paints: self.paints,
         }
     }
 }
@@ -69,8 +63,6 @@ pub(super) fn list(
                     .host_state(cx)
                     .map(|hosts| hosts.tab_scroll.offset()),
                 reduce_motion: cx.reduce_motion(),
-                #[cfg(feature = "scene")]
-                paints: app.workspace.surface_paints(),
             };
 
             // GPUI tracks presses and drags by entity ID, even across a title change.

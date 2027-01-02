@@ -166,6 +166,12 @@ fn round_trip(
             pane,
             HostEvent::Terminal(TerminalEvent::Replay(body.into_bytes())),
         )?;
+        // Reset restarts Find. Its first draw can show "Searching…" while the
+        // terminal must still show the previous snapshot.
+        ensure!(
+            terminal_rows(&editing) == terminal_rows(&desk.draw()?),
+            "{label} exposed partial replay on the first draw"
+        );
         let loading = report.still(desk, &format!("{label}-partial"), 1)?;
         report.save(&format!("{label}-partial"), &loading)?;
         ensure!(
